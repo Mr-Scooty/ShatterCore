@@ -449,6 +449,92 @@ class spell_uldum_draining_venom : public SpellScript
     }
 };
 
+enum ThievingLittlePluckers
+{
+    QUEST_THIEVING_LITTLE_PLUCKERS = 28250,
+    NPC_PYGMY_OAF                  = 48040,
+    NPC_PYGMY_SCOUT                = 48041,
+    NPC_PYGMY_THIEF                = 48043,
+    NPC_PLUCKER_CREDIT             = 48105,
+    SPELL_OAF_KNOCKBACK            = 89432,
+    SPELL_SCOUT_KNOCKBACK          = 89433,
+    SPELL_THIEF_KNOCKBACK          = 89434
+};
+
+// Installing both riders on spawn schedules two overlapping Ride Vehicle
+// casts on the scout. Wait until it is seated before adding the thief.
+class vehicle_uldum_pygmy_oaf : public VehicleScript
+{
+public:
+    vehicle_uldum_pygmy_oaf() : VehicleScript("vehicle_uldum_pygmy_oaf") { }
+
+    void OnInstallAccessory(Vehicle*, Creature* accessory) override
+    {
+        if (accessory->GetEntry() == NPC_PYGMY_SCOUT)
+            if (Vehicle* scout = accessory->GetVehicleKit())
+                scout->InstallAccessory(NPC_PYGMY_THIEF, 0, true, TEMPSUMMON_MANUAL_DESPAWN, 0);
+    }
+};
+
+// 89445 - Mallet! This is the impact, 300 ms after swinging the hammer.
+// Dismount top to bottom. Killing the base first kills the accessories with
+// it before they can receive their individual knockbacks or give credit.
+class spell_uldum_tahret_mallet : public SpellScript
+{
+    bool Validate(SpellInfo const*) override
+    {
+        return ValidateSpellInfo({ SPELL_OAF_KNOCKBACK, SPELL_SCOUT_KNOCKBACK, SPELL_THIEF_KNOCKBACK });
+    }
+
+    void Smash(Player* player, Creature* pygmy)
+    {
+        if (!pygmy->IsAlive())
+            return;
+
+        uint32 spell;
+        switch (pygmy->GetEntry())
+        {
+            case NPC_PYGMY_OAF:
+                spell = SPELL_OAF_KNOCKBACK;
+                break;
+            case NPC_PYGMY_SCOUT:
+                spell = SPELL_SCOUT_KNOCKBACK;
+                break;
+            case NPC_PYGMY_THIEF:
+                spell = SPELL_THIEF_KNOCKBACK;
+                break;
+            default:
+                return;
+        }
+
+        if (Vehicle* vehicle = pygmy->GetVehicleKit())
+        {
+            if (Unit* rider = vehicle->GetPassenger(0))
+                if (Creature* passenger = rider->ToCreature())
+                    Smash(player, passenger);
+            // Vehicle kits normally suppress knockbacks.
+            pygmy->ApplySpellImmune(0, IMMUNITY_EFFECT, SPELL_EFFECT_KNOCK_BACK_DEST, false);
+        }
+
+        pygmy->ExitVehicle();
+        pygmy->CastSpell(pygmy, spell, true);
+        if (!pygmy->IsAlive())
+            player->RewardPlayerAndGroupAtEvent(NPC_PLUCKER_CREDIT, player);
+        else if (pygmy->GetVehicleKit())
+            pygmy->ApplySpellImmune(0, IMMUNITY_EFFECT, SPELL_EFFECT_KNOCK_BACK_DEST, true);
+    }
+
+    void HandleHit()
+    {
+        if (Player* player = GetCaster()->ToPlayer())
+            if (player->GetQuestStatus(QUEST_THIEVING_LITTLE_PLUCKERS) == QUEST_STATUS_INCOMPLETE)
+                if (Creature* pygmy = GetHitCreature())
+                    Smash(player, pygmy);
+    }
+
+    void Register() override { OnHit.Register(&spell_uldum_tahret_mallet::HandleHit); }
+};
+
 enum UnderTheChockingSands
 {
     SPELL_SAND_BURST            = 85377,
@@ -526,5 +612,7 @@ void AddSC_uldum()
     RegisterSpellScript(spell_gobbles_initialize);
     RegisterSpellScript(spell_summon_schnottz);
     RegisterSpellScript(spell_uldum_draining_venom);
+    new vehicle_uldum_pygmy_oaf();
+    RegisterSpellScript(spell_uldum_tahret_mallet);
     RegisterSpellScript(spell_uldum_rescue_survivor);
 }
