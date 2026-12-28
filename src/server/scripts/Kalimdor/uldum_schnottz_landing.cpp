@@ -129,6 +129,88 @@ public:
         player->RemoveAurasDueToSpell(SPELL_RITUAL_PHASE);
     }
 };
+
+enum Laborers
+{
+    QUEST_MAKE_YOURSELF_USEFUL  = 27969,
+    NPC_WORKING_LABORER         = 47690,
+    MENU_SLACKING_LABORER       = 12238,
+    SPELL_DISMOUNTING_BLOW      = 14890,
+    SPELL_SLEEPING              = 32951,
+    SPELL_UNIFORM               = 88210,
+    SPELL_MOTIVATE_CREDIT       = 88241,
+    SAY_BACK_TO_WORK            = 0,
+    SAY_REFUSE                  = 1,
+    POINT_WORK                  = 1
+};
+
+struct npc_uldum_slacking_laborer : ScriptedAI
+{
+    npc_uldum_slacking_laborer(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        me->RestoreFaction();
+        me->SetReactState(REACT_AGGRESSIVE);
+        me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+        me->SetFlag(UNIT_FIELD_FLAGS_2, UNIT_FLAG2_DISABLE_TURN);
+        me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_NONE);
+    }
+
+    void WakeUp()
+    {
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+        me->RemoveFlag(UNIT_FIELD_FLAGS_2, UNIT_FLAG2_DISABLE_TURN);
+        me->RemoveAurasDueToSpell(SPELL_SLEEPING);
+        me->SetStandState(UNIT_STAND_STATE_STAND);
+    }
+
+    void JustEngagedWith(Unit* who) override
+    {
+        WakeUp();
+        DoCast(who, SPELL_DISMOUNTING_BLOW, true);
+    }
+
+    bool GossipSelect(Player* player, uint32 menuId, uint32 option) override
+    {
+        if (menuId != MENU_SLACKING_LABORER || option)
+            return false;
+
+        CloseGossipMenuFor(player);
+        if (player->GetQuestStatus(QUEST_MAKE_YOURSELF_USEFUL) != QUEST_STATUS_INCOMPLETE ||
+            !player->HasAura(SPELL_UNIFORM) || !me->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP) || me->IsEngaged())
+            return true;
+
+        WakeUp();
+        me->SetFacingToObject(player);
+        // Four grudging responses and five refusals in the original dialogue.
+        if (urand(0, 8) < 4)
+        {
+            Talk(SAY_BACK_TO_WORK, player);
+            me->SetReactState(REACT_PASSIVE);
+            DoCast(player, SPELL_MOTIVATE_CREDIT, true);
+            Position job = me->GetNearPosition(6.f, 0.f);
+            if (Creature* worker = me->FindNearestCreature(NPC_WORKING_LABORER, 30.f))
+                job = worker->GetNearPosition(2.f, worker->GetRelativeAngle(me));
+            me->GetMotionMaster()->MovePoint(POINT_WORK, job);
+            me->DespawnOrUnsummon(15s, 30s);
+        }
+        else
+        {
+            Talk(SAY_REFUSE, player);
+            // The uniform makes the player neutral to faction 1065.
+            me->SetFaction(FACTION_MONSTER);
+            AttackStart(player);
+        }
+        return true;
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == POINT_MOTION_TYPE && id == POINT_WORK)
+            me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_WORK);
+    }
+};
 }
 
 void AddSC_uldum_schnottz_landing()
@@ -138,4 +220,5 @@ void AddSC_uldum_schnottz_landing()
     RegisterSpellScript(spell_gobbles_initialize);
     RegisterSpellScript(spell_summon_schnottz);
     RegisterSpellScript(spell_uldum_gobbles_phase);
+    RegisterCreatureAI(npc_uldum_slacking_laborer);
 }
