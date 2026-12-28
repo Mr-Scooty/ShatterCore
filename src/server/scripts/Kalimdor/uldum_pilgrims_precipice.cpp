@@ -26,6 +26,7 @@
 #include "SpellScript.h"
 #include "TemporarySummon.h"
 #include "Vehicle.h"
+#include "uldum_scene.h"
 #include <array>
 #include <cmath>
 
@@ -69,25 +70,6 @@ void LeaveArtillery(Player* player)
         if (player->GetMapId() == pos->target_mapId)
             player->NearTeleportTo(pos->target_X, pos->target_Y, pos->target_Z, pos->target_Orientation);
 }
-
-class player_uldum_pilgrims_precipice : public PlayerScript
-{
-public:
-    player_uldum_pilgrims_precipice() : PlayerScript("player_uldum_pilgrims_precipice") { }
-
-    void OnPlayerLogin(Player* player) override
-    {
-        if (player->GetVehicle())
-            return;
-
-        // The seat is not restored on login. Its ride aura may already
-        // have been removed while the passenger was being detached.
-        SpellTargetPosition const* pos = sSpellMgr->GetSpellTargetPosition(SPELL_TELEPORT_CAMERA, EFFECT_0);
-        if (player->HasAura(SPELL_RIDE_ARTILLERY) || (pos && HasArtilleryQuest(player) && player->GetMapId() == pos->target_mapId &&
-            player->IsWithinDist3d(pos->target_X, pos->target_Y, pos->target_Z, 1.f)))
-            LeaveArtillery(player);
-    }
-};
 
 // The cannons are stationary. The passenger controls a separate vehicle
 // over the battlefield, so several adventurers can use the same gun.
@@ -394,6 +376,200 @@ class spell_uldum_artillery_impact : public SpellScript
         OnEffectHitTarget.Register(&spell_uldum_artillery_impact::HitSoldier, EFFECT_1, SPELL_EFFECT_DUMMY);
     }
 };
+
+enum MakersAscent
+{
+    QUEST_OTHER_SIDE                 = 28613,
+    NPC_HARRISON                    = 49112,
+    NPC_IMAGE                       = 49110,
+    NPC_SCORCH                      = 49113,
+    NPC_FALLEN_ELITE                = 49114,
+    NPC_FALLEN_INFANTRY             = 49115,
+    NPC_FOCUS                       = 49127,
+    SPELL_ASCENT_INITIALIZE         = 91549,
+    SPELL_SUMMON_CAMERA             = 91539,
+    SPELL_RIDE_CAMERA               = 84683,
+    SPELL_FIRST_CAMERA              = 91427,
+    SPELL_SUMMON_HARRISON           = 91527,
+    SPELL_SUMMON_IMAGE              = 91538,
+    SPELL_MIRROR_IMAGE              = 93996,
+    SPELL_SUMMON_FOCUS              = 91558,
+    SPELL_TRACK                     = 91553,
+    SPELL_HARRISON_LOWER_STAIRS     = 91534,
+    SPELL_HARRISON_UPPER_STAIRS     = 91570,
+    SPELL_IMAGE_UPPER_STAIRS        = 91569,
+    SPELL_SCORCH_MARK               = 90101,
+    SPELL_FADE                      = 94053,
+    SPELL_WRAP_UP                   = 91597,
+    SPELL_MEET_HARRISON             = 91598
+};
+
+void MeetHarrison(Player* player)
+{
+    player->RemoveAurasDueToSpell(SPELL_RIDE_CAMERA);
+    player->RemoveAurasDueToSpell(SPELL_ASCENT_INITIALIZE);
+    PhasingHandler::OnConditionChange(player);
+    if (SpellTargetPosition const* pos = sSpellMgr->GetSpellTargetPosition(SPELL_MEET_HARRISON, EFFECT_0))
+        if (player->GetMapId() == pos->target_mapId)
+            player->NearTeleportTo(pos->target_X, pos->target_Y, pos->target_Z, pos->target_Orientation);
+}
+
+struct npc_uldum_jones_at_gun : PassiveAI
+{
+    npc_uldum_jones_at_gun(Creature* creature) : PassiveAI(creature) { }
+
+    void QuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() != QUEST_OTHER_SIDE || player->GetVehicle())
+            return;
+
+        player->CastSpell(player, SPELL_ASCENT_INITIALIZE, true);
+        player->CastSpell(player, SPELL_SUMMON_CAMERA, true);
+    }
+};
+
+struct npc_uldum_makers_ascent : SceneCameraAI
+{
+    npc_uldum_makers_ascent(Creature* creature) : SceneCameraAI(creature, QUEST_OTHER_SIDE, SPELL_RIDE_CAMERA, MeetHarrison) { }
+
+    bool CanStart(Player const* player) const override
+    {
+        return player->GetQuestStatus(QUEST_OTHER_SIDE) == QUEST_STATUS_COMPLETE;
+    }
+
+    void Board(Player* player) override
+    {
+        player->CastSpell(me, SPELL_RIDE_CAMERA, true);
+    }
+
+    void Track(uint32 entry)
+    {
+        if (Creature* actor = Actor(entry))
+        {
+            me->CastStop();
+            me->SetFacingToObject(actor, false);
+            me->CastSpell(actor, SPELL_TRACK, true);
+        }
+    }
+
+    void ShowAftermath()
+    {
+        static Position const groups[] =
+        {
+            { -8578.f, -118.f, 212.4f, 5.43f }, { -8564.f, -82.f, 224.9f, 3.82f },
+            { -8576.f,   70.f, 283.3f, 1.61f }, { -8624.f,  82.f, 301.2f, 4.82f },
+            { -8646.f,  130.f, 313.6f, 1.78f }, { -8664.f, 164.f, 326.1f, 2.39f }
+        };
+        for (Position const& center : groups)
+        {
+            if (Creature* mark = Spawn(NPC_SCORCH, center))
+                mark->CastSpell(mark, SPELL_SCORCH_MARK, true);
+
+            for (uint8 i = 0; i < 6; ++i)
+            {
+                float angle = center.GetOrientation() + i * float(M_PI) / 3;
+                float distance = 2.f + (i % 3) * 1.5f;
+                float x = center.GetPositionX() + distance * std::cos(angle);
+                float y = center.GetPositionY() + distance * std::sin(angle);
+                float z = me->GetMap()->GetHeight(me->GetPhaseShift(), x, y, center.GetPositionZ() + 4.f, true, 10.f);
+                if (z > INVALID_HEIGHT)
+                    if (Creature* body = Spawn(i ? NPC_FALLEN_INFANTRY : NPC_FALLEN_ELITE, { x, y, z + 0.05f, angle }))
+                        body->SetStandState(UNIT_STAND_STATE_DEAD);
+            }
+        }
+    }
+
+    void Start(Player* /*player*/) override
+    {
+        DoCastSelf(SPELL_FIRST_CAMERA, true);
+        At(2200ms, [this](Player* player)
+        {
+            // The ride aura changes phase when the passenger reaches the stairs.
+            PhasingHandler::InheritPhaseShift(me, player);
+            ShowAftermath();
+            if (Creature* focus = SpawnAtSpell(SPELL_SUMMON_FOCUS))
+                focus->SetDisableGravity(true);
+            Track(NPC_FOCUS);
+            if (Creature* harrison = SpawnAtSpell(SPELL_SUMMON_HARRISON))
+                harrison->CastSpell(harrison, SPELL_HARRISON_LOWER_STAIRS, true);
+            if (Creature* image = SpawnAtSpell(SPELL_SUMMON_IMAGE))
+            {
+                player->CastSpell(image, SPELL_MIRROR_IMAGE, true);
+                image->SetDisplayId(player->GetNativeDisplayId());
+                image->NearTeleportTo(-8554.f, -99.f, 214.8f, 0.9f);
+            }
+        });
+        At(5s, [this](Player*)
+        {
+            Track(NPC_HARRISON);
+            if (Creature* harrison = Actor(NPC_HARRISON))
+                harrison->GetMotionMaster()->MovePoint(0, -8540.f, -66.f, 237.f, true, 7.f);
+            if (Creature* image = Actor(NPC_IMAGE))
+                image->GetMotionMaster()->MovePoint(0, -8543.f, -65.f, 236.7f, true, 7.f);
+            me->GetMotionMaster()->MovePoint(0, -8573.f, -74.f, 243.f, false, 8.f);
+        });
+        At(10s, [](Player* player) { player->CastSpell(player, SPELL_FADE, true); });
+        At(12s, [this](Player*)
+        {
+            me->CastStop();
+            me->NearTeleportTo(-8554.f,  98.f, 301.f, 3.8f);
+            if (Creature* harrison = Actor(NPC_HARRISON))
+                harrison->CastSpell(harrison, SPELL_HARRISON_UPPER_STAIRS, true);
+            if (Creature* image = Actor(NPC_IMAGE))
+                image->CastSpell(image, SPELL_IMAGE_UPPER_STAIRS, true);
+        });
+        At(12500ms, [this](Player*) { UpperStairs(); });
+        At(36s, [this](Player*) { DoCastSelf(SPELL_WRAP_UP, true); });
+        EndAt(39s);
+    }
+
+    void UpperStairs()
+    {
+        // The route turns back onto the upper steps before climbing to
+        // the arch. Let the two runners follow the ramps under the camera.
+        static Position const path[] =
+        {
+            { -8579.f,  42.f, 310.f }, { -8603.f,  47.f, 316.f },
+            { -8624.f, 119.f, 329.f }, { -8643.f, 153.f, 342.f },
+            { -8666.f, 186.f, 349.f }
+        };
+
+        if (Creature* harrison = Actor(NPC_HARRISON))
+            harrison->GetMotionMaster()->MovePoint(0, -8681.f, 204.f, 338.89f, true, 8.8f);
+        if (Creature* image = Actor(NPC_IMAGE))
+            image->GetMotionMaster()->MovePoint(0, -8679.f, 201.f, 338.3f, true, 8.6f);
+
+        Track(NPC_HARRISON);
+        me->GetMotionMaster()->MoveSmoothPath(0, path, std::size(path), false, true, 11.f);
+    }
+};
+
+class player_uldum_pilgrims_precipice : public PlayerScript
+{
+public:
+    player_uldum_pilgrims_precipice() : PlayerScript("player_uldum_pilgrims_precipice") { }
+
+    void OnPlayerLogin(Player* player) override
+    {
+        if (player->GetVehicle())
+            return;
+
+        if (player->GetQuestStatus(QUEST_OTHER_SIDE) == QUEST_STATUS_COMPLETE && player->GetMapId() == 1 &&
+            (player->HasAura(SPELL_ASCENT_INITIALIZE) || player->HasAura(SPELL_RIDE_CAMERA)) &&
+            player->GetExactDist2d(-8500.f, 0.f) < 350.f)
+        {
+            MeetHarrison(player);
+            return;
+        }
+
+        // The seat is not restored on login. Its ride aura may already
+        // have been removed while the passenger was being detached.
+        SpellTargetPosition const* pos = sSpellMgr->GetSpellTargetPosition(SPELL_TELEPORT_CAMERA, EFFECT_0);
+        if (player->HasAura(SPELL_RIDE_ARTILLERY) || (pos && HasArtilleryQuest(player) && player->GetMapId() == pos->target_mapId &&
+            player->IsWithinDist3d(pos->target_X, pos->target_Y, pos->target_Z, 1.f)))
+            LeaveArtillery(player);
+    }
+};
 }
 
 void AddSC_uldum_pilgrims_precipice()
@@ -403,4 +579,6 @@ void AddSC_uldum_pilgrims_precipice()
     RegisterCreatureAI(npc_uldum_artillery_spotter);
     RegisterCreatureAI(npc_uldum_artillery_field);
     RegisterSpellScript(spell_uldum_artillery_impact);
+    RegisterCreatureAI(npc_uldum_jones_at_gun);
+    RegisterCreatureAI(npc_uldum_makers_ascent);
 }
