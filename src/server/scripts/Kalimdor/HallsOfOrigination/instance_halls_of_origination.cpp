@@ -177,7 +177,8 @@ class instance_halls_of_origination : public InstanceMapScript
                     case GO_REORIGINATION_MECHANISM_3:
                     case GO_REORIGINATION_MECHANISM_4:
                     case GO_REORIGINATION_MECHANISM_5:
-                        go->SetGoState(GO_STATE_ACTIVE);
+                        // The repository event activates the machines once the peak opens.
+                        go->SetVisibilityDistanceOverride(VisibilityDistanceType::Infinite);
                         break;
                     case GO_BEACON_OF_LIGHT_NORMAL_1:
                     case GO_BEACON_OF_LIGHT_NORMAL_2:
