@@ -54,6 +54,16 @@ bool HasArtilleryQuest(Player const* player)
         player->GetQuestStatus(QUEST_FIRE_FROM_THE_SKY_DAILY) == QUEST_STATUS_INCOMPLETE;
 }
 
+bool GetArtilleryExit(Player const* player, Position& position)
+{
+    SpellTargetPosition const* pos = sSpellMgr->GetSpellTargetPosition(SPELL_LEAVE_ARTILLERY, EFFECT_0);
+    if (!pos || player->GetMapId() != pos->target_mapId)
+        return false;
+
+    position.Relocate(pos->target_X, pos->target_Y, pos->target_Z, pos->target_Orientation);
+    return true;
+}
+
 void LeaveArtillery(Player* player)
 {
     if (player->GetSession()->PlayerLogout())
@@ -66,9 +76,9 @@ void LeaveArtillery(Player* player)
 
     // The return spell normally targets the seat's summoner. On a manual
     // exit the vehicle can already be gone when the passenger is detached.
-    if (SpellTargetPosition const* pos = sSpellMgr->GetSpellTargetPosition(SPELL_LEAVE_ARTILLERY, EFFECT_0))
-        if (player->GetMapId() == pos->target_mapId)
-            player->NearTeleportTo(pos->target_X, pos->target_Y, pos->target_Z, pos->target_Orientation);
+    Position position;
+    if (GetArtilleryExit(player, position))
+        player->NearTeleportTo(position);
 }
 
 // The cannons are stationary. The passenger controls a separate vehicle
@@ -97,6 +107,11 @@ struct npc_uldum_artillery_spotter : PassiveAI
         player->RemoveAurasByType(SPELL_AURA_MOUNTED);
         player->CastSpell(player, SPELL_ARTILLERY_SETUP, true);
         player->CastSpell(me, SPELL_RIDE_ARTILLERY, true);
+    }
+
+    bool GetPassengerSavePosition(Player const* passenger, Position& position) const override
+    {
+        return passenger->GetGUID() == _owner && GetArtilleryExit(passenger, position);
     }
 
     void PassengerBoarded(Unit* passenger, int8 /*seat*/, bool apply) override

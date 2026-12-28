@@ -74,6 +74,17 @@ public:
         });
     }
 
+    bool GetPassengerSavePosition(Player const* passenger, Position& position) const override
+    {
+        // The camera does not survive logout. Save the rider at the start
+        // of the scene so a disconnect cannot leave them suspended in air.
+        if (passenger->GetGUID() != _owner)
+            return false;
+
+        position = _origin;
+        return true;
+    }
+
     void PassengerBoarded(Unit* passenger, int8 /*seat*/, bool apply) override
     {
         if (_finished || passenger->GetGUID() != _owner || apply == _boarded)

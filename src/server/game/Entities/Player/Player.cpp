@@ -19198,15 +19198,20 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create /* = false
         stmt->setUInt8(index++, GetByteValue(PLAYER_BYTES_2, PLAYER_BYTES_2_OFFSET_REST_STATE));
         stmt->setUInt32(index++, GetUInt32Value(PLAYER_FLAGS));
 
+        uint32 saveZoneId = GetZoneId();
         if (!IsBeingTeleported())
         {
+            Position position = GetPosition();
+            if (Creature* vehicle = GetVehicleCreatureBase(); vehicle && vehicle->IsAIEnabled() && vehicle->AI()->GetPassengerSavePosition(this, position))
+                saveZoneId = GetMap()->GetZoneId(GetPhaseShift(), position);
+
             stmt->setUInt16(index++, (uint16)GetMapId());
             stmt->setUInt32(index++, (uint32)GetInstanceId());
             stmt->setUInt8(index++, (uint8(GetDungeonDifficulty()) | uint8(GetRaidDifficulty()) << 4));
-            stmt->setFloat(index++, finiteAlways(GetPositionX()));
-            stmt->setFloat(index++, finiteAlways(GetPositionY()));
-            stmt->setFloat(index++, finiteAlways(GetPositionZ()));
-            stmt->setFloat(index++, finiteAlways(GetOrientation()));
+            stmt->setFloat(index++, finiteAlways(position.GetPositionX()));
+            stmt->setFloat(index++, finiteAlways(position.GetPositionY()));
+            stmt->setFloat(index++, finiteAlways(position.GetPositionZ()));
+            stmt->setFloat(index++, finiteAlways(position.GetOrientation()));
         }
         else
         {
@@ -19249,7 +19254,7 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create /* = false
         stmt->setUInt16(index++, (uint16)m_ExtraFlags);
         stmt->setUInt8(index++,  m_stableSlots);
         stmt->setUInt16(index++, (uint16)m_atLoginFlags);
-        stmt->setUInt16(index++, GetZoneId());
+        stmt->setUInt16(index++, saveZoneId);
         stmt->setUInt32(index++, uint32(m_deathExpireTime));
 
         ss.str("");
