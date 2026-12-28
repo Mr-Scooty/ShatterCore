@@ -190,6 +190,7 @@ void AddSC_uldum_obelisk_of_the_moon();
 void AddSC_uldum_chamber_of_the_moon();
 void AddSC_uldum_pilgrims_precipice();
 void AddSC_uldum_fortune_and_glory();
+void AddSC_uldum_temple();
 
 // The name of this function should match:
 // void Add${NameOfDirectory}Scripts()
@@ -369,5 +370,6 @@ void AddKalimdorScripts()
     AddSC_uldum_chamber_of_the_moon();
     AddSC_uldum_pilgrims_precipice();
     AddSC_uldum_fortune_and_glory();
+    AddSC_uldum_temple();
 }
 

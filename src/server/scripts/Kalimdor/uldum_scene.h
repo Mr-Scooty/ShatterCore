@@ -18,6 +18,7 @@
 #ifndef SHATTERCORE_ULDUM_SCENE_H
 #define SHATTERCORE_ULDUM_SCENE_H
 
+#include "CreatureTextMgr.h"
 #include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
@@ -189,8 +190,10 @@ protected:
 
     void Speak(uint32 entry, uint8 line, Player* player)
     {
+        // Camera paths can take the rider beyond normal say range.
+        // Keep both dialogue and sound with the owner of this scene.
         if (Creature* actor = Actor(entry))
-            actor->AI()->Talk(line, player);
+            sCreatureTextMgr->SendChat(actor, line, player, CHAT_MSG_ADDON, LANG_ADDON, TEXT_RANGE_PERSONAL);
     }
 
     void Focus(uint32 entry)
