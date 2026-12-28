@@ -51,12 +51,9 @@ class boss_mutanus_the_devourer : public CreatureScript
 public:
     boss_mutanus_the_devourer() : CreatureScript("boss_mutanus_the_devourer") { }
 
-    struct boss_mutanus_the_devourerAI : public ScriptedAI
+    struct boss_mutanus_the_devourerAI : public BossAI
     {
-        boss_mutanus_the_devourerAI(Creature* creature) : ScriptedAI(creature)
-        {
-            instance = creature->GetInstanceScript();
-        }
+        boss_mutanus_the_devourerAI(Creature* creature) : BossAI(creature, DATA_MUTANUS_THE_DEVOURER) { }
 
         void IsSummonedBy(Unit* /*summoner*/) override
         {
@@ -75,21 +72,12 @@ public:
             DoZoneInCombat();
         }
 
-        void Reset() override
+        void JustEngagedWith(Unit* who) override
         {
-            events.Reset();
-        }
-
-        void JustEngagedWith(Unit* /*who*/) override
-        {
+            BossAI::JustEngagedWith(who);
             events.ScheduleEvent(EVENT_THUNDERCRACK, Seconds(9), Seconds(14));
             events.ScheduleEvent(EVENT_TERRIFY, Seconds(15), Seconds(20));
             events.ScheduleEvent(EVENT_NARALEXS_NIGHTMARE, Seconds(25), Seconds(30));
-        }
-
-        void JustDied(Unit* /*killer*/) override
-        {
-            instance->SetData(DATA_MUTANUS_THE_DEVOURER, DONE);
         }
 
         void UpdateAI(uint32 diff) override
@@ -111,7 +99,7 @@ public:
                         events.Repeat(Seconds(12), Seconds(18));
                         break;
                     case EVENT_TERRIFY:
-                        if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 30.0f, true))
+                        if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 5.0f, true))
                             DoCast(target, SPELL_TERRIFY);
                         events.Repeat(Seconds(18), Seconds(25));
                         break;
@@ -130,10 +118,6 @@ public:
 
             DoMeleeAttackIfReady();
         }
-
-    private:
-        EventMap events;
-        InstanceScript* instance;
     };
 
     CreatureAI* GetAI(Creature* creature) const override

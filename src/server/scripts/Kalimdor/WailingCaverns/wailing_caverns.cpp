@@ -15,20 +15,9 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-/* ScriptData
-SDName: Wailing Caverns
-SD%Complete: 95
-SDComment: Need to add skill usage for Disciple of Naralex
-SDCategory: Wailing Caverns
-EndScriptData */
-
-/* ContentData
-EndContentData */
-
 #include "ScriptMgr.h"
 #include "InstanceScript.h"
 #include "MotionMaster.h"
-#include "ObjectAccessor.h"
 #include "Player.h"
 #include "ScriptedEscortAI.h"
 #include "ScriptedGossip.h"
@@ -43,7 +32,6 @@ namespace WailingCaverns
 {
 enum Enums
 {
-    SAY_AT_LAST                   = 0,
     SAY_MAKE_PREPARATIONS         = 1,
     SAY_TEMPLE_OF_PROMISE         = 2,
     SAY_MUST_CONTINUE             = 3,
@@ -66,10 +54,55 @@ enum Enums
     NPC_TEXT_NARALEX_SLEEPS_AGAIN = 698,
     NPC_TEXT_FANGLORDS_ARE_DEAD   = 699,
 
-    SPELL_MARK_OF_THE_WILD_RANK_2 = 5232,
+    SPELL_MARK_OF_THE_WILD        = 1126,
     SPELL_SERPENTINE_CLEANSING    = 6270,
     SPELL_NARALEXS_AWAKENING      = 6271,
     SPELL_FLIGHT_FORM             = 33943
+};
+
+enum Events
+{
+    EVENT_PURIFIED = 1,
+    EVENT_BEGIN_RITUAL,
+    EVENT_MOCCASINS,
+    EVENT_ECTOPLASMS,
+    EVENT_MUTANUS,
+    EVENT_WAKE_UP,
+    EVENT_THANK_YOU,
+    EVENT_FAREWELL,
+    EVENT_TAKE_OFF,
+    EVENT_LEAVE
+};
+
+Position const RavagerPositions[] =
+{
+    { -82.1763f, 227.874f, -93.3233f },
+    { -72.9506f, 216.645f, -93.6756f }
+};
+
+Position const ViperPositions[] =
+{
+    { -61.5261f, 273.676f, -92.8442f },
+    { -58.4658f, 280.799f, -92.8393f },
+    { -50.002f,  278.578f, -92.8442f }
+};
+
+Position const MoccasinPositions[] =
+{
+    { 135.943f, 199.701f, -103.529f },
+    { 151.08f,  221.13f,  -103.609f },
+    { 128.007f, 227.428f, -97.421f }
+};
+
+Position const EctoplasmPositions[] =
+{
+    { 133.413f, 207.188f, -102.469f },
+    { 142.857f, 218.645f, -102.905f },
+    { 105.102f, 227.211f, -102.752f },
+    { 153.372f, 235.149f, -102.826f },
+    { 149.524f, 251.113f, -102.558f },
+    { 136.208f, 266.466f, -102.977f },
+    { 126.167f, 274.759f, -102.962f }
 };
 
 // After the awakening both fly up through the chamber toward the exit passages
@@ -92,53 +125,49 @@ public:
 
     struct npc_disciple_of_naralexAI : public EscortAI
     {
-        npc_disciple_of_naralexAI(Creature* creature) : EscortAI(creature)
+        explicit npc_disciple_of_naralexAI(Creature* creature) : EscortAI(creature), instance(creature->GetInstanceScript())
         {
-            instance = creature->GetInstanceScript();
-            eventTimer = 0;
-            currentEvent = 0;
-            eventProgress = 0;
             me->setActive(true);
             me->SetFarVisible(true);
-            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
+        }
+
+        void JustAppeared() override
+        {
+            _events.Reset();
+            _ritual = false;
+        }
+
+        bool CanStart()
+        {
+            return !me->IsEngaged() && !HasEscortState(STATE_ESCORT_ESCORTING) && !_ritual &&
+                instance->GetData(DATA_FANGLORDS_DEFEATED) && instance->GetBossState(DATA_MUTANUS_THE_DEVOURER) != DONE;
         }
 
         bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 gossipListId) override
         {
             uint32 const action = player->PlayerTalkClass->GetGossipOptionAction(gossipListId);
             ClearGossipMenuFor(player);
+            CloseGossipMenuFor(player);
 
-            if (action == GOSSIP_ACTION_INFO_DEF + 1)
-            {
-                CloseGossipMenuFor(player);
-                instance->SetData(DATA_NARALEX_EVENT, IN_PROGRESS);
+            // Two group members can have the same menu open.
+            if (action != GOSSIP_ACTION_INFO_DEF + 1 || !CanStart())
+                return true;
 
-                Talk(SAY_MAKE_PREPARATIONS);
-
-                me->SetFaction(FACTION_ESCORTEE_N_NEUTRAL_ACTIVE);
-                me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
-
-                Start(false, false, player->GetGUID());
-                SetDespawnAtFar(false);
-                SetDespawnAtEnd(false);
-            }
+            Start(false, true, player->GetGUID());
+            SetDespawnAtFar(false);
+            SetDespawnAtEnd(false);
+            me->SetFaction(FACTION_ESCORTEE_N_NEUTRAL_ACTIVE);
+            Talk(SAY_MAKE_PREPARATIONS);
             return true;
         }
 
         bool GossipHello(Player* player) override
         {
-            me->CastSpell(player, SPELL_MARK_OF_THE_WILD_RANK_2, true);
-            if ((instance->GetBossState(DATA_LORD_COBRAHN) == DONE) && (instance->GetBossState(DATA_LORD_PYTHAS) == DONE) &&
-                (instance->GetBossState(DATA_LADY_ANACONDRA) == DONE) && (instance->GetBossState(DATA_LORD_SERPENTIS) == DONE))
+            me->CastSpell(player, SPELL_MARK_OF_THE_WILD, true);
+            if (CanStart())
             {
                 AddGossipItemFor(player, GOSSIP_OPTION_LET_EVENT_BEGIN, 0, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
                 SendGossipMenuFor(player, NPC_TEXT_FANGLORDS_ARE_DEAD, me->GetGUID());
-
-                if (!instance->GetData(DATA_NARALEX_YELLED))
-                {
-                    Talk(SAY_AT_LAST);
-                    instance->SetData(DATA_NARALEX_YELLED, 1);
-                }
             }
             else
                 SendGossipMenuFor(player, NPC_TEXT_NARALEX_SLEEPS_AGAIN, me->GetGUID());
@@ -150,33 +179,29 @@ public:
             switch (waypointId)
             {
                 case 4:
-                    eventProgress = 1;
-                    currentEvent = DATA_NARALEX_PART1;
-                    instance->SetData(DATA_NARALEX_PART1, IN_PROGRESS);
+                    Talk(SAY_TEMPLE_OF_PROMISE);
+                    SummonWave(NPC_DEVIATE_RAVAGER, RavagerPositions, 5s);
                     break;
                 case 5:
                     Talk(SAY_MUST_CONTINUE);
-                    instance->SetData(DATA_NARALEX_PART1, DONE);
                     break;
                 case 11:
-                    eventProgress = 1;
-                    currentEvent = DATA_NARALEX_PART2;
-                    instance->SetData(DATA_NARALEX_PART2, IN_PROGRESS);
+                    Talk(SAY_BANISH_THE_SPIRITS);
+                    DoCastSelf(SPELL_SERPENTINE_CLEANSING);
+                    SummonWave(NPC_DEVIATE_VIPER, ViperPositions, 5s);
+                    _events.ScheduleEvent(EVENT_PURIFIED, 30s);
                     break;
                 case 19:
                     Talk(SAY_BEYOND_THIS_CORRIDOR);
                     break;
                 case 24:
-                    eventProgress = 1;
-                    currentEvent = DATA_NARALEX_PART3;
-                    instance->SetData(DATA_NARALEX_PART3, IN_PROGRESS);
+                    _ritual = true;
+                    me->SetReactState(REACT_PASSIVE);
+                    me->SetStandState(UNIT_STAND_STATE_KNEEL);
+                    Talk(SAY_EMERALD_DREAM);
+                    _events.ScheduleEvent(EVENT_BEGIN_RITUAL, 4s);
                     break;
             }
-        }
-
-        void Reset() override
-        {
-
         }
 
         void JustEngagedWith(Unit* who) override
@@ -184,196 +209,113 @@ public:
             Talk(SAY_ATTACKED, who);
         }
 
-        void JustDied(Unit* /*killer*/) override
+        template <std::size_t N>
+        void SummonWave(uint32 entry, Position const (&positions)[N], Milliseconds corpseDelay)
         {
-            instance->SetData(DATA_NARALEX_EVENT, FAIL);
-            instance->SetData(DATA_NARALEX_PART1, FAIL);
-            instance->SetData(DATA_NARALEX_PART2, FAIL);
-            instance->SetData(DATA_NARALEX_PART3, FAIL);
+            for (Position const& pos : positions)
+                if (Creature* summon = me->SummonCreature(entry, pos, TEMPSUMMON_CORPSE_TIMED_DESPAWN, corpseDelay))
+                    summon->AI()->AttackStart(me);
         }
 
-        void JustSummoned(Creature* summoned) override
+        void SummonedCreatureDies(Creature* summon, Unit* /*killer*/) override
         {
-            if (summoned->GetEntry() == NPC_MUTANUS_THE_DEVOURER)
-                return; // handles his own emergence and engage (boss_mutanus_the_devourer)
-
-            summoned->AI()->AttackStart(me);
+            if (summon->GetEntry() == NPC_MUTANUS_THE_DEVOURER && me->IsAlive())
+                _events.ScheduleEvent(EVENT_WAKE_UP, 1ms);
         }
 
         void UpdateAI(uint32 diff) override
         {
-            if (currentEvent != DATA_NARALEX_PART3)
+            if (!_ritual)
                 EscortAI::UpdateAI(diff);
 
-            if (eventTimer <= diff)
+            _events.Update(diff);
+            while (uint32 eventId = _events.ExecuteEvent())
             {
-                eventTimer = 0;
-                if (instance->GetData(currentEvent) == IN_PROGRESS)
+                Creature* naralex = instance->GetCreature(DATA_NARALEX);
+                switch (eventId)
                 {
-                    switch (currentEvent)
-                    {
-                        case DATA_NARALEX_PART1:
-                            if (eventProgress == 1)
-                            {
-                                ++eventProgress;
-                                Talk(SAY_TEMPLE_OF_PROMISE);
-                                me->SummonCreature(NPC_DEVIATE_RAVAGER, -82.1763f, 227.874f, -93.3233f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 5000);
-                                me->SummonCreature(NPC_DEVIATE_RAVAGER, -72.9506f, 216.645f, -93.6756f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 5000);
-                            }
+                    case EVENT_PURIFIED:
+                        Talk(SAY_CAVERNS_PURIFIED);
                         break;
-                        case DATA_NARALEX_PART2:
-                            if (eventProgress == 1)
-                            {
-                                ++eventProgress;
-                                Talk(SAY_BANISH_THE_SPIRITS);
-                                DoCast(me, SPELL_SERPENTINE_CLEANSING);
-                                //CAST_AI(npc_escort::npc_escortAI, me->AI())->SetCanDefend(false);
-                                eventTimer = 30000;
-                                me->SummonCreature(NPC_DEVIATE_VIPER, -61.5261f, 273.676f, -92.8442f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 5000);
-                                me->SummonCreature(NPC_DEVIATE_VIPER, -58.4658f, 280.799f, -92.8393f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 5000);
-                                me->SummonCreature(NPC_DEVIATE_VIPER, -50.002f,  278.578f, -92.8442f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 5000);
-                            }
-                            else
-                            if (eventProgress == 2)
-                            {
-                                //CAST_AI(npc_escort::npc_escortAI, me->AI())->SetCanDefend(true);
-                                Talk(SAY_CAVERNS_PURIFIED);
-                                instance->SetData(DATA_NARALEX_PART2, DONE);
-                                if (me->HasAura(SPELL_SERPENTINE_CLEANSING))
-                                    me->RemoveAura(SPELL_SERPENTINE_CLEANSING);
-                            }
+                    case EVENT_BEGIN_RITUAL:
+                        DoCastSelf(SPELL_NARALEXS_AWAKENING, true);
+                        Talk(EMOTE_AWAKENING_RITUAL);
+                        _events.ScheduleEvent(EVENT_MOCCASINS, 15s);
                         break;
-                        case DATA_NARALEX_PART3:
-                            if (eventProgress == 1)
-                            {
-                                ++eventProgress;
-                                eventTimer = 4000;
-                                me->SetStandState(UNIT_STAND_STATE_KNEEL);
-                                Talk(SAY_EMERALD_DREAM);
-                            }
-                            else
-                            if (eventProgress == 2)
-                            {
-                                ++eventProgress;
-                                eventTimer = 15000;
-                                //CAST_AI(npc_escort::npc_escortAI, me->AI())->SetCanDefend(false);
-                                if (Creature* naralex = ObjectAccessor::GetCreature(*me, instance->GetGuidData(DATA_NARALEX)))
-                                    DoCast(naralex, SPELL_NARALEXS_AWAKENING, true);
-                                Talk(EMOTE_AWAKENING_RITUAL);
-                            }
-                            else
-                            if (eventProgress == 3)
-                            {
-                                ++eventProgress;
-                                eventTimer = 15000;
-                                if (Creature* naralex = ObjectAccessor::GetCreature(*me, instance->GetGuidData(DATA_NARALEX)))
-                                    naralex->AI()->Talk(EMOTE_TROUBLED_SLEEP);
-                                me->SummonCreature(NPC_DEVIATE_MOCCASIN, 135.943f, 199.701f, -103.529f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 15000);
-                                me->SummonCreature(NPC_DEVIATE_MOCCASIN, 151.08f,  221.13f,  -103.609f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 15000);
-                                me->SummonCreature(NPC_DEVIATE_MOCCASIN, 128.007f, 227.428f, -97.421f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 15000);
-                            }
-                            else
-                            if (eventProgress == 4)
-                            {
-                                ++eventProgress;
-                                eventTimer = 30000;
-                                if (Creature* naralex = ObjectAccessor::GetCreature(*me, instance->GetGuidData(DATA_NARALEX)))
-                                    naralex->AI()->Talk(EMOTE_WRITHE_IN_AGONY);
-                                me->SummonCreature(NPC_NIGHTMARE_ECTOPLASM, 133.413f, 207.188f, -102.469f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 15000);
-                                me->SummonCreature(NPC_NIGHTMARE_ECTOPLASM, 142.857f, 218.645f, -102.905f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 15000);
-                                me->SummonCreature(NPC_NIGHTMARE_ECTOPLASM, 105.102f, 227.211f, -102.752f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 15000);
-                                me->SummonCreature(NPC_NIGHTMARE_ECTOPLASM, 153.372f, 235.149f, -102.826f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 15000);
-                                me->SummonCreature(NPC_NIGHTMARE_ECTOPLASM, 149.524f, 251.113f, -102.558f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 15000);
-                                me->SummonCreature(NPC_NIGHTMARE_ECTOPLASM, 136.208f, 266.466f, -102.977f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 15000);
-                                me->SummonCreature(NPC_NIGHTMARE_ECTOPLASM, 126.167f, 274.759f, -102.962f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 15000);
-                            }
-                            else
-                            if (eventProgress == 5)
-                            {
-                                ++eventProgress;
-                                if (Creature* naralex = ObjectAccessor::GetCreature(*me, instance->GetGuidData(DATA_NARALEX)))
-                                    naralex->AI()->Talk(EMOTE_HORRENDOUS_VISION);
-                                if (Creature* mutanus = me->SummonCreature(NPC_MUTANUS_THE_DEVOURER, 150.872f, 262.905f, -103.503f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 300000))
-                                    Talk(SAY_MUTANUS_THE_DEVOURER, mutanus); // text contains $n - needs a chat target to resolve
-                                instance->SetData(DATA_MUTANUS_THE_DEVOURER, IN_PROGRESS);
-                            }
-                            else
-                            if (eventProgress == 6 && instance->GetData(DATA_MUTANUS_THE_DEVOURER) == DONE)
-                            {
-                                ++eventProgress;
-                                eventTimer = 3000;
-                                if (Creature* naralex = ObjectAccessor::GetCreature(*me, instance->GetGuidData(DATA_NARALEX)))
-                                {
-                                    if (me->HasAura(SPELL_NARALEXS_AWAKENING))
-                                        me->RemoveAura(SPELL_NARALEXS_AWAKENING);
-                                    naralex->SetStandState(UNIT_STAND_STATE_STAND);
-                                    naralex->AI()->Talk(SAY_I_AM_AWAKE);
-                                }
-                                Talk(SAY_NARALEX_AWAKES);
-                            }
-                            else
-                            if (eventProgress == 7)
-                            {
-                                ++eventProgress;
-                                eventTimer = 6000;
-                                if (Creature* naralex = ObjectAccessor::GetCreature(*me, instance->GetGuidData(DATA_NARALEX)))
-                                    naralex->AI()->Talk(SAY_THANK_YOU);
-                            }
-                            else
-                            if (eventProgress == 8)
-                            {
-                                ++eventProgress;
-                                eventTimer = 8000;
-                                if (Creature* naralex = ObjectAccessor::GetCreature(*me, instance->GetGuidData(DATA_NARALEX)))
-                                {
-                                    naralex->AI()->Talk(SAY_FAREWELL);
-                                    naralex->AddAura(SPELL_FLIGHT_FORM, naralex);
-                                }
-                                SetRun();
-                                me->SetStandState(UNIT_STAND_STATE_STAND);
-                                me->AddAura(SPELL_FLIGHT_FORM, me);
-                            }
-                            else
-                            if (eventProgress == 9)
-                            {
-                                ++eventProgress;
-                                eventTimer = 1500;
-                                if (Creature* naralex = ObjectAccessor::GetCreature(*me, instance->GetGuidData(DATA_NARALEX)))
-                                {
-                                    naralex->SetCanFly(true);
-                                    naralex->SetDisableGravity(true);
-                                }
-                                me->SetCanFly(true);
-                                me->SetDisableGravity(true);
-                            }
-                            else
-                            if (eventProgress == 10)
-                            {
-                                ++eventProgress;
-                                eventTimer = 8000;
-                                if (Creature* naralex = ObjectAccessor::GetCreature(*me, instance->GetGuidData(DATA_NARALEX)))
-                                    naralex->GetMotionMaster()->MoveSmoothPath(0, NaralexFlightPath, 2, false, true);
-                                me->GetMotionMaster()->MoveSmoothPath(26, MuyohFlightPath, 2, false, true);
-                            }
-                            else
-                            if (eventProgress == 11)
-                            {
-                                if (Creature* naralex = ObjectAccessor::GetCreature(*me, instance->GetGuidData(DATA_NARALEX)))
-                                    naralex->DespawnOrUnsummon(0, Seconds(7 * DAY));
-                                instance->SetData(DATA_NARALEX_PART3, DONE);
-                                me->DespawnOrUnsummon(0, Seconds(7 * DAY));
-                            }
+                    case EVENT_MOCCASINS:
+                        if (naralex)
+                            naralex->AI()->Talk(EMOTE_TROUBLED_SLEEP);
+                        SummonWave(NPC_DEVIATE_MOCCASIN, MoccasinPositions, 15s);
+                        _events.ScheduleEvent(EVENT_ECTOPLASMS, 15s);
                         break;
-                    }
+                    case EVENT_ECTOPLASMS:
+                        if (naralex)
+                            naralex->AI()->Talk(EMOTE_WRITHE_IN_AGONY);
+                        SummonWave(NPC_NIGHTMARE_ECTOPLASM, EctoplasmPositions, 15s);
+                        _events.ScheduleEvent(EVENT_MUTANUS, 30s);
+                        break;
+                    case EVENT_MUTANUS:
+                        if (Creature* mutanus = me->SummonCreature(NPC_MUTANUS_THE_DEVOURER, 150.872f, 262.905f, -103.503f, 0, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 300000))
+                        {
+                            if (naralex)
+                                naralex->AI()->Talk(EMOTE_HORRENDOUS_VISION);
+                            Talk(SAY_MUTANUS_THE_DEVOURER, mutanus);
+                        }
+                        else
+                            _events.Repeat(5s);
+                        break;
+                    case EVENT_WAKE_UP:
+                        me->RemoveAurasDueToSpell(SPELL_NARALEXS_AWAKENING);
+                        if (naralex)
+                        {
+                            naralex->SetStandState(UNIT_STAND_STATE_STAND);
+                            naralex->AI()->Talk(SAY_I_AM_AWAKE);
+                        }
+                        Talk(SAY_NARALEX_AWAKES);
+                        _events.ScheduleEvent(EVENT_THANK_YOU, 3s);
+                        break;
+                    case EVENT_THANK_YOU:
+                        if (naralex)
+                            naralex->AI()->Talk(SAY_THANK_YOU);
+                        _events.ScheduleEvent(EVENT_FAREWELL, 6s);
+                        break;
+                    case EVENT_FAREWELL:
+                        if (naralex)
+                        {
+                            naralex->AI()->Talk(SAY_FAREWELL);
+                            naralex->AddAura(SPELL_FLIGHT_FORM, naralex);
+                        }
+                        me->SetStandState(UNIT_STAND_STATE_STAND);
+                        me->AddAura(SPELL_FLIGHT_FORM, me);
+                        _events.ScheduleEvent(EVENT_TAKE_OFF, 8s);
+                        break;
+                    case EVENT_TAKE_OFF:
+                        if (naralex)
+                        {
+                            naralex->SetCanFly(true);
+                            naralex->SetDisableGravity(true);
+                        }
+                        me->SetCanFly(true);
+                        me->SetDisableGravity(true);
+                        _events.ScheduleEvent(EVENT_LEAVE, 1500ms);
+                        break;
+                    case EVENT_LEAVE:
+                        if (naralex)
+                        {
+                            naralex->GetMotionMaster()->MoveSmoothPath(0, NaralexFlightPath, 2, false, true);
+                            naralex->DespawnOrUnsummon(8s, Seconds(7 * DAY));
+                        }
+                        me->GetMotionMaster()->MoveSmoothPath(26, MuyohFlightPath, 2, false, true);
+                        me->DespawnOrUnsummon(8s, Seconds(7 * DAY));
+                        break;
                 }
-            } else eventTimer -= diff;
+            }
         }
 
-        private:
-            uint32 eventTimer;
-            uint32 currentEvent;
-            uint32 eventProgress;
-            InstanceScript* instance;
+    private:
+        InstanceScript* const instance;
+        EventMap _events;
+        bool _ritual = false;
     };
 
     CreatureAI* GetAI(Creature* creature) const override

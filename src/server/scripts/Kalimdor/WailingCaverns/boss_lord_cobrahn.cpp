@@ -86,16 +86,17 @@ public:
                         events.ScheduleEvent(EVENT_LIGHTNING_BOLT, Seconds(1), 0, PHASE_NORMAL);
                         break;
                     case EVENT_DRUID_SLUMBER:
-                        if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
+                        if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 30.0f, true))
                             DoCast(target, SPELL_DRUID_SLUMBER);
                         break;
                     case EVENT_COBRAHN_SERPENT_FORM:
                         events.SetPhase(PHASE_SERPENT_FORM);
                         DoCastSelf(SPELL_COBRAHN_SERPENT_FORM);
-                        events.ScheduleEvent(EVENT_POISON, Seconds(13), PHASE_SERPENT_FORM);
+                        events.ScheduleEvent(EVENT_POISON, Seconds(13), 0, PHASE_SERPENT_FORM);
                         break;
                     case EVENT_POISON:
                         DoCastVictim(SPELL_POISON);
+                        events.Repeat(15s);
                         break;
                     default:
                         break;

@@ -43,6 +43,7 @@ public:
         void JustEngagedWith(Unit* who) override
         {
             BossAI::JustEngagedWith(who);
+            _fled = false;
 
             events.ScheduleEvent(EVENT_CHAINED_BOLT, Seconds(3), Seconds(4));
         }
@@ -50,6 +51,17 @@ public:
         void UpdateAI(uint32 diff) override
         {
             if (!UpdateVictim())
+                return;
+
+            if (!_fled && me->HealthBelowPct(15))
+            {
+                _fled = true;
+                me->InterruptNonMeleeSpells(false);
+                me->DoFleeToGetAssistance();
+                return;
+            }
+
+            if (me->HasUnitState(UNIT_STATE_FLEEING))
                 return;
 
             events.Update(diff);
@@ -75,6 +87,9 @@ public:
 
             DoMeleeAttackIfReady();
         }
+
+    private:
+        bool _fled = false;
     };
 
     CreatureAI* GetAI(Creature* creature) const override

@@ -25,24 +25,22 @@ namespace WailingCaverns
     constexpr char const* DataHeader = "WC";
 #define WCScriptName "instance_wailing_caverns"
 
-uint32 const EncounterCount = 8;
-
 enum Data
 {
+    // Preserve the four Fanglord slots in existing instance saves.
+    DATA_KRESH                 = 0,
     DATA_LORD_COBRAHN          = 1,
     DATA_LORD_PYTHAS           = 2,
     DATA_LADY_ANACONDRA        = 3,
     DATA_LORD_SERPENTIS        = 4,
-    DATA_NARALEX_EVENT         = 5,
-    DATA_NARALEX_PART1         = 6,
-    DATA_NARALEX_PART2         = 7,
-    DATA_NARALEX_PART3         = 8,
-    DATA_MUTANUS_THE_DEVOURER  = 9,
-    DATA_NARALEX_YELLED        = 10,
-    DATA_NARALEX               = 11,
-    DATA_SKUM                  = 12,
-    DATA_KRESH                 = 13,
-    DATA_VERDAN_THE_EVERLIVING = 14
+    DATA_SKUM                  = 5,
+    DATA_VERDAN_THE_EVERLIVING = 6,
+    DATA_MUTANUS_THE_DEVOURER  = 7,
+    EncounterCount,
+
+    DATA_NARALEX,
+    DATA_MUYOH,
+    DATA_FANGLORDS_DEFEATED
 };
 
 enum Creatures
@@ -56,6 +54,7 @@ enum Creatures
     NPC_LORD_SERPENTIS           = 3673,
     NPC_VERDAN_THE_EVERLIVING    = 5775,
     NPC_MUTANUS_THE_DEVOURER     = 3654,
+    NPC_MUYOH                    = 3678,
     NPC_NARALEX                  = 3679,
 
     // Adds
