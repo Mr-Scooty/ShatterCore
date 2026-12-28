@@ -34,381 +34,320 @@
 #include "TemporarySummon.h"
 #include "Unit.h"
 #include "Vehicle.h"
+#include "uldum_scene.h"
 
 namespace Uldum
 {
-enum UldumIntro
+enum EasyMoney
 {
-    // Phase IDs
-    PHASE_ENTRANCE_TO_ULDUM             = 298,
+    QUEST_EASY_MONEY               = 27003,
 
-    // Spells
-    SPELL_SUMMON_CAMERA_BUNNY           = 86792,
-    SPELL_PING_ALL_ACTORS_00            = 86843,
-    SPELL_SUMMON_ADARRAH                = 86751,
-    SPELL_SUMMON_CARAVAN                = 86752,
-    SPELL_SUMMON_LADY_HUMPS             = 86753,
-    SPELL_SUMMON_PACK_MULE              = 86754,
-    SPELL_SUMMON_BUDDS_CAMEL            = 86755,
-    SPELL_SUMMON_SAMIRS_CAMEL           = 86756,
-    SPELL_SUMMON_MACKS_CAMEL            = 86757,
-    SPELL_SUMMON_ADARRAHS_CAMEL         = 86758,
-    SPELL_SUMMON_CLONED_IMAGE           = 86782,
-    SPELL_SUMMON_BEAM_TARGET_BUNNY      = 86942,
-    SPELL_SUMMON_BEAM_TARGET_BUNNY_02   = 86964,
-    SPELL_SUMMON_SKARF                  = 87012,
+    SPELL_INITIALIZE_INTRO         = 86748,
+    SPELL_SUMMON_CAMERA            = 86792,
+    SPELL_MIRROR_IMAGE             = 86784,
+    SPELL_COPY_WEAPON              = 41055,
+    SPELL_COPY_OFFHAND             = 45206,
+    SPELL_FADE_TO_BLACK            = 88267,
+    SPELL_FADE_TO_BLACK_LONG       = 94642,
+    SPELL_IMPRISONED               = 96180,
+
+    NPC_ADARRAH                    = 46533,
+    NPC_LADY_HUMPS                 = 46536,
+    NPC_PACK_MULE                  = 46537,
+    NPC_BUDDS_CAMEL                = 46538,
+    NPC_BUDD                       = 46539,
+    NPC_SAMIRS_CAMEL               = 46540,
+    NPC_MACKS_CAMEL                = 46543,
+    NPC_ADARRAHS_CAMEL             = 46546,
+    NPC_CLONED_IMAGE               = 46554,
+    NPC_HARNESS                    = 46596,
+    NPC_BEAM_TARGET                = 46661,
+    NPC_BEAM_TARGET_02             = 46674,
+    NPC_SKARF                      = 46679,
+    NPC_SULTAN_OOGAH               = 46680,
+    NPC_PYGMY_AMBUSHER             = 46720,
+    NPC_FINAL_PYGMY                = 46777,
+    NPC_JAILER                     = 46780
 };
 
-// 86748 - Intialize Uldum Intro
-class spell_uldum_initialize_uldum_intro : public SpellScript
+// 86750 - Player Prep (Lady Humps)
+class spell_uldum_caravan_prep : public SpellScript
 {
     bool Validate(SpellInfo const* /*spellInfo*/) override
     {
-        return ValidateSpellInfo(
+        return ValidateSpellInfo({ SPELL_INITIALIZE_INTRO, SPELL_SUMMON_CAMERA, SPELL_IMPRISONED });
+    }
+
+    SpellCastResult CheckCast()
+    {
+        Player* player = GetCaster()->ToPlayer();
+        if (!player || player->GetQuestStatus(QUEST_EASY_MONEY) != QUEST_STATUS_INCOMPLETE)
+            return SPELL_FAILED_BAD_TARGETS;
+        if (player->IsInCombat())
+            return SPELL_FAILED_AFFECTING_COMBAT;
+        if (player->GetVehicle() || player->HasAura(SPELL_SUMMON_CAMERA) || player->HasAura(SPELL_INITIALIZE_INTRO))
+            return SPELL_FAILED_NOT_READY;
+        return SPELL_CAST_OK;
+    }
+
+    void Prepare()
+    {
+        Player* player = GetCaster()->ToPlayer();
+        if (!player)
+            return;
+
+        player->CastSpell(player, SPELL_INITIALIZE_INTRO, true);
+        player->m_Events.AddEventAtOffset([player]()
+        {
+            if (player->IsAlive() && !player->GetVehicle() && player->GetQuestStatus(QUEST_EASY_MONEY) == QUEST_STATUS_INCOMPLETE)
+                player->CastSpell(player, SPELL_SUMMON_CAMERA, true);
+        }, 1100ms);
+    }
+
+    void Register() override
+    {
+        OnCheckCast.Register(&spell_uldum_caravan_prep::CheckCast);
+        AfterCast.Register(&spell_uldum_caravan_prep::Prepare);
+    }
+};
+
+struct npc_uldum_caravan_camera : SceneCameraAI
+{
+    npc_uldum_caravan_camera(Creature* creature) : SceneCameraAI(creature, QUEST_EASY_MONEY, SPELL_SUMMON_CAMERA) { }
+
+    void Board(uint32 rider, uint32 mount, int8 seat = 0)
+    {
+        if (Creature* vehicle = Actor(mount))
+        {
+            Creature* passenger = Actor(rider);
+            if (!passenger)
+                passenger = Spawn(rider, *vehicle);
+            if (passenger)
+                passenger->EnterVehicle(vehicle, seat);
+        }
+    }
+
+    void Clone(Player* player, Position const& pos)
+    {
+        if (Creature* image = Spawn(NPC_CLONED_IMAGE, pos))
+        {
+            player->AddAura(SPELL_MIRROR_IMAGE, image);
+            image->CastSpell(player, SPELL_COPY_WEAPON, true);
+            image->CastSpell(player, SPELL_COPY_OFFHAND, true);
+        }
+    }
+
+    void Start(Player* player) override
+    {
+        // Times are relative to the first all-actors ping in the 15595 capture.
+        for (uint32 spell : { 86751, 86752, 86753, 86754, 86755, 86756, 86757, 86758, 86942 })
+            SpawnAtSpell(spell);
+
+        Clone(player, _start);
+        Board(NPC_BUDD, NPC_BUDDS_CAMEL);
+        Board(46541, NPC_SAMIRS_CAMEL);
+        Board(46542, NPC_MACKS_CAMEL);
+        Board(46544, NPC_HARNESS);
+        Board(46547, NPC_HARNESS, 2);
+        Board(46548, NPC_HARNESS, 3);
+        Board(46534, NPC_HARNESS, 4);
+        Board(46545, NPC_HARNESS, 5);
+        Focus(NPC_CLONED_IMAGE);
+
+        At(400ms, [this](Player*) { Move(NPC_ADARRAH, { -8926.04f, -2263.39f, 9.002f }, 6.0f); });
+        At(1200ms, [this](Player* player)
+        {
+            Speak(NPC_ADARRAH, 0, player);
+            if (Creature* image = Actor(NPC_CLONED_IMAGE))
+                if (Creature* adarrah = Actor(NPC_ADARRAH))
+                    image->SetFacingToObject(adarrah);
+        });
+        At(4800ms, [this](Player* player) { Speak(NPC_ADARRAH, 1, player); });
+        At(8500ms, [this](Player*) { Move(NPC_ADARRAH, { -8936.73f, -2274.35f, 9.003f }, 7.0f); });
+        At(10500ms, [this](Player*) { Board(NPC_ADARRAH, NPC_ADARRAHS_CAMEL); });
+        At(11s, [this](Player*)
+        {
+            me->GetMotionMaster()->MoveAlongSplineChain(0, 1, true);
+            if (Creature* image = Actor(NPC_CLONED_IMAGE))
             {
-                SPELL_SUMMON_ADARRAH,
-                SPELL_SUMMON_CARAVAN,
-                SPELL_SUMMON_LADY_HUMPS,
-                SPELL_SUMMON_PACK_MULE,
-                SPELL_SUMMON_BUDDS_CAMEL,
-                SPELL_SUMMON_SAMIRS_CAMEL,
-                SPELL_SUMMON_MACKS_CAMEL,
-                SPELL_SUMMON_ADARRAHS_CAMEL,
-                SPELL_SUMMON_CLONED_IMAGE,
-                SPELL_SUMMON_BEAM_TARGET_BUNNY
+                image->SetFacingTo(3.944444f);
+                image->HandleEmoteCommand(EMOTE_ONESHOT_QUESTION);
+            }
+        });
+        At(17s, [this](Player*) { Move(NPC_CLONED_IMAGE, { -8922.09f, -2270.60f, 9.002f }, 2.5f); });
+        At(25500ms, [this](Player*) { Move(NPC_CLONED_IMAGE, { -8929.25f, -2269.74f, 9.002f }, 6.0f); });
+        At(27s, [this](Player*) { Board(NPC_CLONED_IMAGE, NPC_HARNESS, 1); });
+        At(30400ms, [this](Player* player) { Speak(NPC_BUDD, 0, player); });
+
+        struct CaravanPath
+        {
+            uint32 Entry;
+            Milliseconds Departure;
+            Position First;
+            Position Second;
+            Position AmbushStart;
+            Position AmbushEnd;
+        };
+
+        static CaravanPath const paths[] =
+        {
+            { NPC_ADARRAHS_CAMEL, 10600ms, { -8931.88f, -2249.08f, 9.0f }, { -8942.33f, -2190.52f, 9.0f }, { -8971, -1727, 94.45f, 1.57f }, { -8976.28f, -1612.19f, 94.58f } },
+            { NPC_MACKS_CAMEL,    13400ms, { -8919.02f, -2248.40f, 9.0f }, { -8935.07f, -2190.94f, 9.0f }, { -8956, -1735, 94.45f, 1.57f }, { -8956.64f, -1614.71f, 94.58f } },
+            { NPC_SAMIRS_CAMEL,   13400ms, { -8923.14f, -2255.77f, 9.0f }, { -8930.85f, -2208.77f, 9.5f }, { -8958, -1744, 94.45f, 1.57f }, { -8956.91f, -1622.85f, 94.58f } },
+            { NPC_PACK_MULE,      13400ms, { -8922.56f, -2250.76f, 9.0f }, { -8934.89f, -2199.31f, 9.0f }, { -8960, -1728, 94.45f, 1.57f }, { -8960.71f, -1616.34f, 94.58f } },
+            { NPC_LADY_HUMPS,     13400ms, { -8931.92f, -2234.18f, 9.0f }, { -8947.44f, -2170.03f, 9.0f }, { -8965, -1720, 94.45f, 1.57f }, { -8967.16f, -1607.32f, 94.58f } },
+            { NPC_HARNESS,        17000ms, { -8935.14f, -2234.49f, 9.0f }, { -8939.94f, -2211.02f, 9.0f }, { -8965, -1735, 94.45f, 1.57f }, { -8966.66f, -1627.04f, 94.58f } },
+            { NPC_BUDDS_CAMEL,    21900ms, { -8933.07f, -2249.24f, 9.0f }, { -8937.89f, -2211.88f, 9.0f }, { -8968, -1746, 94.45f, 1.57f }, { -8967.31f, -1641.22f, 94.58f } }
+        };
+
+        for (CaravanPath const& path : paths)
+        {
+            At(path.Departure, [this, path](Player*) { Move(path.Entry, path.First, 3.0f); });
+            At(path.Departure + 12s, [this, path](Player*) { Move(path.Entry, path.Second, 3.0f); });
+            At(47s, [this, path](Player*)
+            {
+                if (Creature* actor = Actor(path.Entry))
+                {
+                    actor->StopMoving();
+                    actor->NearTeleportTo(path.AmbushStart);
+                }
             });
-    }
-
-    void HandleScript(SpellEffIndex /*effIndex*/)
-    {
-        Unit* target = GetHitUnit();
-        PhasingHandler::AddPhase(target, PHASE_ENTRANCE_TO_ULDUM, true);
-        target->CastSpell(target, SPELL_SUMMON_ADARRAH, true);
-        target->CastSpell(target, SPELL_SUMMON_CARAVAN, true);
-        target->CastSpell(target, SPELL_SUMMON_LADY_HUMPS, true);
-        target->CastSpell(target, SPELL_SUMMON_PACK_MULE, true);
-        target->CastSpell(target, SPELL_SUMMON_BUDDS_CAMEL, true);
-        target->CastSpell(target, SPELL_SUMMON_SAMIRS_CAMEL, true);
-        target->CastSpell(target, SPELL_SUMMON_MACKS_CAMEL, true);
-        target->CastSpell(target, SPELL_SUMMON_ADARRAHS_CAMEL, true);
-        target->CastSpell(target, SPELL_SUMMON_CLONED_IMAGE, true);
-        target->CastSpell(target, SPELL_SUMMON_BEAM_TARGET_BUNNY, true);
-    }
-
-    void Register() override
-    {
-        OnEffectHitTarget.Register(&spell_uldum_initialize_uldum_intro::HandleScript, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
-    }
-};
-
-// 86848 - Master Ping all Actors
-class spell_uldum_master_ping_all_actors : public SpellScript
-{
-    bool Validate(SpellInfo const* /*spellInfo*/) override
-    {
-        return ValidateSpellInfo({ SPELL_PING_ALL_ACTORS_00 });
-    }
-
-    void HandleScript(SpellEffIndex /*effIndex*/)
-    {
-        GetHitUnit()->CastSpell(GetHitUnit(), SPELL_PING_ALL_ACTORS_00, true);
-    }
-
-    void Register() override
-    {
-        OnEffectHitTarget.Register(&spell_uldum_master_ping_all_actors::HandleScript, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
-    }
-};
-
-// 86960 - Master Summon Beam Target 02
-class spell_uldum_master_summon_beam_target_02 : public SpellScript
-{
-    bool Validate(SpellInfo const* /*spellInfo*/) override
-    {
-        return ValidateSpellInfo({ SPELL_SUMMON_BEAM_TARGET_BUNNY_02 });
-    }
-
-    void HandleScript(SpellEffIndex /*effIndex*/)
-    {
-        GetHitUnit()->CastSpell(GetHitUnit(), SPELL_SUMMON_BEAM_TARGET_BUNNY_02, true);
-    }
-
-    void Register() override
-    {
-        OnEffectHitTarget.Register(&spell_uldum_master_summon_beam_target_02::HandleScript, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
-    }
-};
-
-// 87010 - Master Summon Skarf
-class spell_uldum_master_summon_skarf : public SpellScript
-{
-    bool Validate(SpellInfo const* /*spellInfo*/) override
-    {
-        return ValidateSpellInfo({ SPELL_SUMMON_SKARF });
-    }
-
-    void HandleScript(SpellEffIndex /*effIndex*/)
-    {
-        GetHitUnit()->CastSpell(GetHitUnit(), SPELL_SUMMON_SKARF, true);
-    }
-
-    void Register() override
-    {
-        OnEffectHitTarget.Register(&spell_uldum_master_summon_skarf::HandleScript, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
-    }
-};
-
-// 95747 - Player Summon Camera
-class spell_uldum_player_summon_camera : public SpellScript
-{
-    bool Validate(SpellInfo const* /*spellInfo*/) override
-    {
-        return ValidateSpellInfo({ SPELL_SUMMON_CAMERA_BUNNY });
-    }
-
-    void HandleScript(SpellEffIndex /*effIndex*/)
-    {
-        GetHitUnit()->CastSpell(GetHitUnit(), SPELL_SUMMON_CAMERA_BUNNY, true);
-    }
-
-    void Register() override
-    {
-        OnEffectHitTarget.Register(&spell_uldum_player_summon_camera::HandleScript, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
-    }
-};
-
-enum UldumCameraBunny
-{
-    // Spells
-    SPELL_PING_CAMERA_00                        = 86815,
-    SPELL_PING_CAMERA_01                        = 86943,
-    SPELL_PING_CAMERA_02                        = 86970,
-    SPELL_PING_BEAM_TARGET                      = 86944,
-    SPELL_INVISIBLE_BEAM                        = 86822,
-    SPELL_MASTER_PING_ALL_ACTORS                = 86848,
-    SPELL_REVERSE_CAST_RIDE_VEHICLE             = 82721,
-    SPELL_REVERSE_CAST_RIDE_SEAT_2              = 82315,
-    SPELL_REVERSE_CAST_RIDE_CAMERA_BUNNY_SEAT_3 = 84301,
-    SPELL_REVERSE_CAST_RIDE_CAMERA_BUNNY_SEAT_4 = 84318,
-    SPELL_FADE_TO_BLACK                         = 88267,
-    SPELL_TELEPORT_CAMERA                       = 86952,
-    SPELL_MASTER_SUMMON_BEAM_TARGET_02          = 86960,
-    SPELL_MASTER_SUMMON_SKARF                   = 87010,
-
-    // Events
-    EVENT_MOVE_PATH_1                           = 1,
-    EVENT_PING_BEAM_TARGET                      = 2,
-    EVENT_FADE_TO_BLACK_1                       = 3,
-    EVENT_TELEPORT_CAMERA_1                     = 4,
-    EVENT_TARGET_BEAM_BUNNY_2                   = 5,
-    EVENT_TARGET_SKARF                          = 6,
-    EVENT_TARGET_CLONED_IMAGE                   = 7,
-    EVENT_MOVE_ARROUND_CARAVAN                  = 8,
-
-    // Move Points
-    POINT_NONE                                  = 0,
-    POINT_FOCUS_CLONED_IMAGE                    = 1,
-    POINT_SUMMON_AMBUSH                         = 2,
-
-    // Spline Chains
-    SPLINE_CHAIN_ID_CAMERA_PATH_1               = 1, // Uldum Camera Bunny 04 - Move behind next to the caravan
-    SPLINE_CHAIN_ID_CAMERA_PATH_2               = 2, // Uldum Camera Bunny 04 - Move behind the caravan
-    SPLINE_CHAIN_ID_CAMERA_PATH_3               = 3, // Uldum Camera Bunny 04 - Move along the statue
-    SPLINE_CHAIN_ID_CAMERA_PATH_4               = 4, // Uldum Camera Bunny 04 - Move behind the caravan
-    SPLINE_CHAIN_ID_BEAM_TARGET_PATH_1          = 1, // Beam Target Bunny - Move up
-    SPLINE_CHAIN_ID_BEAM_TARGET_2_PATH_1        = 1, // Beam Target Bunny 02 - Move down
-
-    // Ping Counter
-    PING_INDEX_PING_ALL_ACTORS                  = 1, // 2nd ping spell - master ping all actors, get caster into the vehicle, schedule movement
-    PING_INDEX_PING_BEAM_TARGET                 = 2  // 3rd ping spell - ping beam target in 3.6s
-};
-
-Position const TeleportGridPosition1 = { -8958.0f, -1658.0f };
-
-struct npc_uldum_uldum_camera_bunny_04 : public ScriptedAI
-{
-    npc_uldum_uldum_camera_bunny_04(Creature* creature) : ScriptedAI(creature)
-    {
-        Initialize();
-    }
-
-    void Initialize()
-    {
-        _pingCount = 0;
-    }
-
-    void SpellHit(WorldObject* caster, SpellInfo const* spell) override
-    {
-        if (!caster || !caster->IsUnit())
-            return;
-
-        Unit* unitCaster = caster->ToUnit();
-
-        switch (spell->Id)
-        {
-            case SPELL_PING_CAMERA_00:
-                if (_pingCount == PING_INDEX_PING_ALL_ACTORS)
-                {
-                    _clonedImageGUID = unitCaster->GetGUID();
-                    DoCast(unitCaster, SPELL_INVISIBLE_BEAM);
-                    DoCastSelf(SPELL_REVERSE_CAST_RIDE_VEHICLE, true);
-                    DoCastSelf(SPELL_MASTER_PING_ALL_ACTORS, true);
-                    _events.ScheduleEvent(EVENT_MOVE_PATH_1, 11s);
-                }
-                else if (_pingCount == PING_INDEX_PING_BEAM_TARGET)
-                    _events.ScheduleEvent(EVENT_PING_BEAM_TARGET, 3s + 600ms);
-
-                _pingCount++;
-                break;
-            case SPELL_PING_CAMERA_01:
-                me->CastStop();
-                DoCast(unitCaster, SPELL_INVISIBLE_BEAM, true);
-                me->GetMotionMaster()->MoveAlongSplineChain(POINT_NONE, SPLINE_CHAIN_ID_CAMERA_PATH_2, true);
-                unitCaster->GetMotionMaster()->MoveAlongSplineChain(POINT_NONE, SPLINE_CHAIN_ID_BEAM_TARGET_PATH_1, false);
-                _events.ScheduleEvent(EVENT_FADE_TO_BLACK_1, 8s + 500ms);
-                break;
-            case SPELL_PING_CAMERA_02:
-                _beamBunnyGUID = caster->GetGUID();
-                _events.ScheduleEvent(EVENT_TARGET_BEAM_BUNNY_2, 1s + 500ms);
-                break;
-            default:
-                break;
+            At(55s, [this, path](Player*) { Move(path.Entry, path.AmbushEnd, 4.1f); });
         }
-    }
 
-    void SpellHitTarget(WorldObject* target, SpellInfo const* spell) override
-    {
-        if (spell->Id == SPELL_PING_BEAM_TARGET)
-            target->CastSpell(me, SPELL_PING_CAMERA_01, true);
-    }
-
-    void MovementInform(uint32 motionType, uint32 pointId) override
-    {
-        if (motionType != SPLINE_CHAIN_MOTION_TYPE)
-            return;
-
-        switch (pointId)
+        At(34s, [this](Player*)
         {
-            case POINT_FOCUS_CLONED_IMAGE:
-                if (Creature* image = ObjectAccessor::GetCreature(*me, _clonedImageGUID))
-                {
-                    me->CastStop();
-                    DoCast(image, SPELL_INVISIBLE_BEAM, true);
-                    me->GetMotionMaster()->MoveAlongSplineChain(POINT_SUMMON_AMBUSH, SPLINE_CHAIN_ID_CAMERA_PATH_4, false);
-                }
-                break;
-            case POINT_SUMMON_AMBUSH:
-                DoCastSelf(SPELL_MASTER_SUMMON_SKARF, true);
-                break;
-            default:
-                break;
-        }
+            Focus(NPC_BEAM_TARGET);
+            if (Creature* beam = Actor(NPC_BEAM_TARGET))
+                beam->GetMotionMaster()->MoveAlongSplineChain(0, 1, false);
+            me->GetMotionMaster()->MoveAlongSplineChain(0, 2, true);
+        });
+        At(42500ms, [this](Player*)
+        {
+            me->GetMap()->LoadGrid(-8958.f, -1658.f);
+            DoCastSelf(SPELL_FADE_TO_BLACK, true);
+        });
+        At(43500ms, [this](Player* player)
+        {
+            me->CastStop();
+            player->ChangeSeat(1);
+            me->NearTeleportTo(-8892.82f, -1759.05f, 270.f, 1.44862f);
+            SpawnAtSpell(86964);
+        });
+        At(47500ms, [this](Player* player)
+        {
+            player->ChangeSeat(2);
+            Focus(NPC_BEAM_TARGET_02);
+            me->GetMotionMaster()->MoveAlongSplineChain(0, 3, false);
+            if (Creature* beam = Actor(NPC_BEAM_TARGET_02))
+                beam->GetMotionMaster()->MoveAlongSplineChain(0, 1, false);
+        });
+        At(59400ms, [this](Player*)
+        {
+            Focus(NPC_CLONED_IMAGE);
+            me->GetMotionMaster()->MoveAlongSplineChain(0, 4, false);
+        });
+        Ambush();
     }
 
-    void UpdateAI(uint32 diff) override
+    void Ambush()
     {
-        _events.Update(diff);
-
-        while (uint32 eventId = _events.ExecuteEvent())
+        At(76s, [this](Player*)
         {
-            switch (eventId)
+            SpawnAtSpell(87012);
+            Board(NPC_SULTAN_OOGAH, NPC_SKARF);
+        });
+        At(78s, [this](Player* player)
+        {
+            player->ChangeSeat(3);
+            Focus(NPC_SKARF);
+            Speak(NPC_SULTAN_OOGAH, 0, player);
+        });
+        At(79700ms, [this](Player*)
+        {
+            if (Creature* skarf = Actor(NPC_SKARF))
             {
-                case EVENT_MOVE_PATH_1:
-                    me->GetMotionMaster()->MoveAlongSplineChain(POINT_NONE, SPLINE_CHAIN_ID_CAMERA_PATH_1, true);
-                    break;
-                case EVENT_PING_BEAM_TARGET:
-                    DoCastAOE(SPELL_PING_BEAM_TARGET, true);
-                    break;
-                case EVENT_FADE_TO_BLACK_1:
-                    // Pre-load grid to avoid getting stuck on the next location
-                    me->GetMap()->LoadGrid(TeleportGridPosition1.GetPositionX(), TeleportGridPosition1.GetPositionY());
-                    DoCastSelf(SPELL_FADE_TO_BLACK, true);
-                    _events.ScheduleEvent(EVENT_TELEPORT_CAMERA_1, 1s);
-                    break;
-                case EVENT_TELEPORT_CAMERA_1:
-                    me->CastStop();
-                    DoCastSelf(SPELL_REVERSE_CAST_RIDE_SEAT_2, true);
-                    DoCastSelf(SPELL_TELEPORT_CAMERA, true);
-                    DoCastSelf(SPELL_MASTER_SUMMON_BEAM_TARGET_02, true);
-                    DoCastSelf(SPELL_MASTER_PING_ALL_ACTORS, true);
-                    break;
-                case EVENT_TARGET_BEAM_BUNNY_2:
-                    if (Creature* bunny = ObjectAccessor::GetCreature(*me, _beamBunnyGUID))
-                    {
-                        DoCastSelf(SPELL_REVERSE_CAST_RIDE_CAMERA_BUNNY_SEAT_3, true);
-                        DoCast(bunny, SPELL_INVISIBLE_BEAM, true);
-                        me->GetMotionMaster()->MoveAlongSplineChain(POINT_FOCUS_CLONED_IMAGE, SPLINE_CHAIN_ID_CAMERA_PATH_3, false);
-                        bunny->GetMotionMaster()->MoveAlongSplineChain(POINT_NONE, SPLINE_CHAIN_ID_BEAM_TARGET_2_PATH_1, false);
-                    }
-                    break;
-                case EVENT_TARGET_CLONED_IMAGE:
-                    if (Creature* image = ObjectAccessor::GetCreature(*me, _clonedImageGUID))
-                    {
-                        me->CastStop();
-                        DoCast(image, SPELL_INVISIBLE_BEAM, true);
-                    }
-                    _events.ScheduleEvent(EVENT_MOVE_ARROUND_CARAVAN, 6s);
-                    break;
-                case EVENT_MOVE_ARROUND_CARAVAN:
-                    DoCastSelf(SPELL_REVERSE_CAST_RIDE_CAMERA_BUNNY_SEAT_3, true);
-                    if (Creature* image = ObjectAccessor::GetCreature(*me, _clonedImageGUID))
-                    {
-                        me->CastStop();
-                        DoCast(image, SPELL_INVISIBLE_BEAM, true);
-                    }
-                    break;
-                default:
-                    break;
+                skarf->PlayDirectSound(22585);
+                skarf->GetMotionMaster()->MoveJump({ -9005.86f, -1657.31f, 107.515f }, 20.f, 15.f);
             }
-        }
+            for (uint32 spell : { 87036, 87037, 87039, 87040, 87041, 87042, 87044, 87045, 87046, 87047, 87049, 87050, 87051, 87078, 87079 })
+                if (Creature* actor = SpawnAtSpell(spell))
+                {
+                    Position dest = actor->GetPosition();
+                    dest.m_positionX = (dest.GetPositionX() + 3 * -8965.f) / 4;
+                    dest.m_positionY = (dest.GetPositionY() + 3 * -1627.f) / 4;
+                    dest.m_positionZ = 94.58f;
+                    actor->GetMotionMaster()->MovePoint(0, dest);
+                }
+        });
+        At(84s, [this](Player*)
+        {
+            Focus(NPC_CLONED_IMAGE);
+            for (uint32 camel : { NPC_MACKS_CAMEL, NPC_SAMIRS_CAMEL, NPC_ADARRAHS_CAMEL })
+                if (Creature* actor = Actor(camel))
+                    if (Vehicle* vehicle = actor->GetVehicleKit())
+                        vehicle->RemoveAllPassengers();
+
+            Move(NPC_MACKS_CAMEL, { -8907.16f, -1644.48f, 96.05f }, 7.f);
+            Move(NPC_SAMIRS_CAMEL, { -8889.91f, -1617.43f, 97.52f }, 7.f);
+            Move(NPC_ADARRAHS_CAMEL, { -9044.94f, -1613.99f, 94.55f }, 7.f);
+            Move(NPC_LADY_HUMPS, { -9030.65f, -1549.04f, 94.58f }, 7.f);
+            Move(NPC_PACK_MULE, { -8953.83f, -1501.06f, 94.58f }, 7.f);
+        });
+        At(90s, [this](Player* player)
+        {
+            player->ChangeSeat(2);
+            me->GetMotionMaster()->MoveAlongSplineChain(0, 5, false);
+        });
+        At(102s, [this](Player* player) { Speak(NPC_PYGMY_AMBUSHER, 0, player); });
+        At(111s, [this](Player*)
+        {
+            me->GetMap()->LoadGrid(-10995.f, -1258.f);
+            DoCastSelf(SPELL_FADE_TO_BLACK_LONG, true);
+        });
+        At(114500ms, [this](Player* player)
+        {
+            ClearActors();
+            me->NearTeleportTo(-11027.4f, -1288.01f, 23.3145f, 1.44862f);
+            Clone(player, { -10994.9f, -1255.9f, 13.24f, 1.57f });
+            for (uint32 spell : { 87120, 87121, 87123, 87124, 87128, 87129, 87130, 87131, 87150, 87157 })
+                SpawnAtSpell(spell);
+            Spawn(46774, { -11002.9f, -1248.02f, 13.3259f, 4.66f });
+            Spawn(NPC_JAILER, { -11006.8f, -1265.6f, 13.3259f, 1.57f });
+            Focus(NPC_JAILER);
+            me->GetMotionMaster()->MovePoint(0, -11001.f, -1265.f, 16.f, false, 3.f);
+        });
+        At(120s, [this](Player* player) { Speak(NPC_FINAL_PYGMY, 0, player); });
+        At(124s, [this](Player*) { Focus(NPC_CLONED_IMAGE); });
+        EndAt(128s);
+    }
+
+    void Complete(Player* player) override
+    {
+        // The client spell combines Adarrah credit and the cage destination.
+        player->CastSpell(player, SPELL_IMPRISONED, true);
     }
 
 private:
-    EventMap _events;
-    uint8 _pingCount;
-    ObjectGuid _beamBunnyGUID;
-    ObjectGuid _clonedImageGUID;
+    Position const _start = { -8926.f, -2266.5f, 9.002f, 3.94f };
 };
 
-struct npc_uldum_uldum_skarf : public ScriptedAI
+class player_uldum_caravan : public PlayerScript
 {
-    npc_uldum_uldum_skarf(Creature* creature) : ScriptedAI(creature) { }
+public:
+    player_uldum_caravan() : PlayerScript("player_uldum_caravan") { }
 
-    void Reset() override
+    void OnLogin(Player* player, bool /*firstLogin*/) override
     {
-        _events.ScheduleEvent(EVENT_TARGET_SKARF, 2s);
+        // The camera cannot survive a disconnect. Its ten-minute disguise
+        // can, and the saved location may be hundreds of yards in the air.
+        if (!player->HasAura(SPELL_SUMMON_CAMERA) || player->GetVehicle())
+            return;
+
+        player->RemoveAurasDueToSpell(SPELL_SUMMON_CAMERA);
+        if (player->GetMapId() == 1 && player->GetQuestStatus(QUEST_EASY_MONEY) == QUEST_STATUS_INCOMPLETE)
+            player->NearTeleportTo(-8926.f, -2266.5f, 9.002f, 3.94f);
     }
-
-    void UpdateAI(uint32 diff) override
-    {
-        _events.Update(diff);
-
-        while (uint32 eventId = _events.ExecuteEvent())
-        {
-            switch (eventId)
-            {
-                case EVENT_TARGET_SKARF:
-                    if (TempSummon* summon = me->ToTempSummon())
-                    {
-                        if (Unit* summoner = summon->GetSummoner())
-                        {
-                            if (Creature* vehicle = summoner->GetVehicleCreatureBase())
-                            {
-                                vehicle->CastStop();
-                                vehicle->CastSpell(me, SPELL_INVISIBLE_BEAM, true);
-                                vehicle->CastSpell(vehicle, SPELL_REVERSE_CAST_RIDE_CAMERA_BUNNY_SEAT_4, true);
-                            }
-                        }
-                    }
-                    break;
-                default:
-                    break;
-            }
-        }
-    }
-
-private:
-    EventMap _events;
 };
 
 // Gobbles! Quest
@@ -557,15 +496,9 @@ class spell_uldum_rescue_survivor : public SpellScript
 void AddSC_uldum()
 {
     using namespace Uldum;
-    /*
-    RegisterCreatureAI(npc_uldum_uldum_camera_bunny_04);
-    RegisterCreatureAI(npc_uldum_uldum_skarf);
-    RegisterSpellScript(spell_uldum_initialize_uldum_intro);
-    RegisterSpellScript(spell_uldum_master_ping_all_actors);
-    RegisterSpellScript(spell_uldum_master_summon_beam_target_02);
-    RegisterSpellScript(spell_uldum_master_summon_skarf);
-    RegisterSpellScript(spell_uldum_player_summon_camera);
-    */
+    new player_uldum_caravan();
+    RegisterCreatureAI(npc_uldum_caravan_camera);
+    RegisterSpellScript(spell_uldum_caravan_prep);
     RegisterSpellScript(spell_gobbles_initialize);
     RegisterSpellScript(spell_summon_schnottz);
     RegisterSpellScript(spell_uldum_draining_venom);
