@@ -239,6 +239,7 @@ struct npc_uldum_firing_squad_camera : SceneCameraAI
         At(41s, [this](Player* player) { Speak(NPC_COMMANDER, SAY_FORTUNATE, player); });
         At(46s, [this](Player* player)
         {
+            player->ChangeSeat(1);
             Speak(NPC_COMMANDER, SAY_REPORT, player);
             Track(NPC_EMISSARY_LEFT);
             me->GetMotionMaster()->MovePoint(0, -10535.f, 972.f, 47.f, false, 4.f);
@@ -332,8 +333,9 @@ struct npc_uldum_firing_squad_camera : SceneCameraAI
             if (Creature* harrison = Actor(NPC_HARRISON))
                 harrison->HandleEmoteCommand(EMOTE_ONESHOT_KICK);
         });
-        At(77s, [this](Player*)
+        At(77s, [this](Player* player)
         {
+            player->ChangeSeat(2);
             if (Creature* harrison = Actor(NPC_HARRISON))
             {
                 harrison->CastSpell(harrison, SPELL_DUST_EXPLOSION, true);
@@ -376,6 +378,7 @@ struct npc_uldum_firing_squad_camera : SceneCameraAI
         });
         At(82s, [this](Player* player)
         {
+            player->ChangeSeat(0);
             Track(NPC_COMMANDER);
             Speak(NPC_COMMANDER, YELL_LAST_OF_ME, player);
         });

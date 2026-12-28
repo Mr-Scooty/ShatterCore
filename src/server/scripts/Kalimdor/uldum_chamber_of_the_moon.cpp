@@ -194,8 +194,9 @@ struct npc_uldum_jones_arrival : SceneCameraAI
             me->CastStop();
             me->CastSpell(me, SPELL_CAMERA_AT_CROSSROADS, true);
         });
-        At(7s, [this](Player*)
+        At(7s, [this](Player* player)
         {
+            player->ChangeSeat(1);
             if (Creature* jones = Actor(NPC_JONES_ARRIVAL))
             {
                 me->SetFacingToObject(jones);
@@ -598,11 +599,6 @@ struct npc_uldum_moon_activation : SceneCameraAI
         return player->GetQuestStatus(QUEST_ILL_DO_IT_BY_HAND) == QUEST_STATUS_REWARDED;
     }
 
-    void Board(Player* player) override
-    {
-        player->CastSpell(me, SPELL_RIDE_CAMERA, true);
-    }
-
     void Start(Player* player) override
     {
         Creature* pool = SpawnAtSpell(SPELL_TARGET_POOL);
@@ -634,8 +630,9 @@ struct npc_uldum_moon_activation : SceneCameraAI
             me->CastStop();
             DoCastSelf(SPELL_CAMERA_AT_OBELISK, true);
         });
-        At(14s, [this](Player*)
+        At(14s, [this](Player* player)
         {
+            player->ChangeSeat(1);
             Position const top = { -8998.3f, -10.6f, 297.6f };
             if (GameObject* beam = me->SummonGameObject(GO_OBELISK_BEAM, top, QuaternionData(), 12))
             {

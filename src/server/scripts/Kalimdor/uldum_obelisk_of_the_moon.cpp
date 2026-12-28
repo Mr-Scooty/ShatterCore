@@ -45,7 +45,6 @@ enum Moon
     SPELL_TELEPORT_CAMERA         = 94056,
     SPELL_SUMMON_RUN_TARGET       = 94059,
     SPELL_SUMMON_OVERSEER         = 94060,
-    SPELL_RIDE_CAMERA             = 94066,
     SPELL_SUMMON_TROOPER          = 94071,
     SPELL_SUMMON_MYZERIAN         = 94080,
     SPELL_DRAGON_TRANSFORM        = 94094,
@@ -120,7 +119,9 @@ struct npc_uldum_moon_camera : SceneCameraAI
 
     void Board(Player* player) override
     {
-        player->CastSpell(me, SPELL_RIDE_CAMERA, true);
+        // Seat two tracks the moving actors. The other seats provide
+        // close-ups and a fixed view of the troopers from the north.
+        player->EnterVehicle(me, 1);
     }
 
     static void ReturnToHarrison(Player* player)
@@ -236,8 +237,9 @@ struct npc_uldum_moon_camera : SceneCameraAI
             PrepareAlert();
         });
 
-        At(11s, [this](Player*)
+        At(11s, [this](Player* player)
         {
+            player->ChangeSeat(2);
             if (Creature* overseer = Actor(NPC_OVERSEER))
             {
                 Track(overseer);
@@ -245,23 +247,30 @@ struct npc_uldum_moon_camera : SceneCameraAI
             }
         });
         At(13s, [this](Player* player) { Speak(NPC_OVERSEER, 0, player); });
-        At(16s, [this](Player*) { SendTroopers(); });
-        At(22s, [this](Player*)
+        At(16s, [this](Player* player)
         {
+            player->ChangeSeat(3);
+            SendTroopers();
+        });
+        At(22s, [this](Player* player)
+        {
+            player->ChangeSeat(1);
             me->CastStop();
             me->GetMotionMaster()->MovePoint(0, -8992.f, 84.f, 147.f, false, 15.f);
             SpawnAtSpell(SPELL_SUMMON_MYZERIAN);
         });
-        At(27500ms, [this](Player*)
+        At(27500ms, [this](Player* player)
         {
+            player->ChangeSeat(0);
             if (Creature* dragon = Actor(NPC_MYZERIAN_VISAGE))
             {
                 Track(dragon);
                 dragon->CastSpell(dragon, SPELL_DRAGON_TRANSFORM, true);
             }
         });
-        At(29500ms, [this](Player*)
+        At(29500ms, [this](Player* player)
         {
+            player->ChangeSeat(1);
             if (Creature* dragon = Actor(NPC_MYZERIAN_VISAGE))
             {
                 dragon->SetDisplayId(DISPLAY_BLACK_DRAGON);
