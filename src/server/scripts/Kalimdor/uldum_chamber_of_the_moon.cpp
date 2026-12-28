@@ -16,6 +16,7 @@
  */
 
 #include "ScriptMgr.h"
+#include "GameObject.h"
 #include "Group.h"
 #include "ScriptedCreature.h"
 #include "ScriptedGossip.h"
@@ -31,6 +32,7 @@ enum Chamber
     QUEST_SCHNOTTZ_SO_FAST         = 28402,
     QUEST_BAD_DATAS               = 28403,
     QUEST_ILL_DO_IT_BY_HAND       = 28404,
+    QUEST_SULLAHS_GIFT            = 28482,
     NPC_ANCESTRAL_GUARDIAN        = 48518,
     NPC_JONES_ARRIVAL             = 49462,
     SPELL_ESCORT_INITIALIZE        = 84473,
@@ -39,9 +41,20 @@ enum Chamber
     SPELL_SCHNOTTZ_SO_FAST        = 94189,
     SPELL_CAMERA_AT_CROSSROADS    = 94190,
     SPELL_SUMMON_JONES            = 94201,
-    SPELL_FADE_TO_BLACK           = 94053
+    SPELL_FADE_TO_BLACK           = 94053,
+    NPC_POOL_TARGET               = 51144,
+    GO_OBELISK_BEAM               = 206986,
+    SPELL_MOON_CAMERA             = 94238,
+    SPELL_TARGET_POOL             = 94242,
+    SPELL_SUMMON_IMAGE            = 94243,
+    SPELL_MIRROR_IMAGE            = 93996,
+    SPELL_JONES_AT_POOL           = 94249,
+    SPELL_CAMERA_AT_OBELISK       = 94250,
+    SPELL_SEE_POOL_BEAM           = 94259,
+    SPELL_JONES_DEPARTS           = 90727
 };
 
+Position const SullahPosition = { -9097.f, -171.5f, 142.55f, 2.35f };
 Position const Crossroads = { -8868.f, 199.f, -21.77f, 0.872665f };
 
 // The chamber troopers have already been fighting for some time. The
@@ -115,6 +128,16 @@ public:
     {
         if (player->GetQuestStatus(QUEST_BAD_DATAS) == QUEST_STATUS_INCOMPLETE)
             player->RemoveAurasDueToSpell(SPELL_ESCORT_INITIALIZE);
+
+        // A disconnect can leave the player at the camera's position above the obelisk.
+        if (player->HasAura(SPELL_MOON_CAMERA) && !player->GetVehicle())
+        {
+            player->RemoveAurasDueToSpell(SPELL_MOON_CAMERA);
+            player->RemoveAurasDueToSpell(SPELL_SEE_POOL_BEAM);
+            if (player->GetMapId() == 1 && player->GetExactDist2d(-8997.f, -10.f) < 180.f &&
+                player->GetQuestStatus(QUEST_ILL_DO_IT_BY_HAND) == QUEST_STATUS_REWARDED && player->GetQuestStatus(QUEST_SULLAHS_GIFT) == QUEST_STATUS_NONE)
+                player->NearTeleportTo(SullahPosition);
+        }
     }
 
     void OnQuestStatusChange(Player* player, uint32 questId) override
@@ -548,6 +571,130 @@ class spell_uldum_lunar_strike : public SpellScript
         OnObjectAreaTargetSelect.Register(&spell_uldum_lunar_strike::Filter, EFFECT_0, TARGET_UNIT_DEST_AREA_ENEMY);
     }
 };
+
+// 94237 - I'll Do It By Hand. The reward starts the scene, even if the
+// player finishes the encounter a long time before returning to the pool.
+class spell_uldum_activate_the_moon : public SpellScript
+{
+    void Activate(SpellEffIndex /*index*/)
+    {
+        if (Player* player = GetHitPlayer())
+            if (player->GetQuestStatus(QUEST_ILL_DO_IT_BY_HAND) == QUEST_STATUS_REWARDED && !player->GetVehicle() && !player->HasAura(SPELL_MOON_CAMERA))
+                player->CastSpell(player, SPELL_MOON_CAMERA, true);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget.Register(&spell_uldum_activate_the_moon::Activate, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
+struct npc_uldum_moon_activation : SceneCameraAI
+{
+    npc_uldum_moon_activation(Creature* creature) : SceneCameraAI(creature, QUEST_ILL_DO_IT_BY_HAND, SPELL_MOON_CAMERA, MeetSullah) { }
+
+    bool CanStart(Player const* player) const override
+    {
+        return player->GetQuestStatus(QUEST_ILL_DO_IT_BY_HAND) == QUEST_STATUS_REWARDED;
+    }
+
+    void Board(Player* player) override
+    {
+        player->CastSpell(me, SPELL_RIDE_CAMERA, true);
+    }
+
+    void Start(Player* player) override
+    {
+        Creature* pool = SpawnAtSpell(SPELL_TARGET_POOL);
+        if (Creature* image = SpawnAtSpell(SPELL_SUMMON_IMAGE))
+        {
+            player->CastSpell(image, SPELL_MIRROR_IMAGE, true);
+            image->SetDisplayId(player->GetNativeDisplayId());
+            if (pool)
+                image->SetFacingToObject(pool);
+        }
+        if (Creature* jones = SpawnAtSpell(SPELL_JONES_AT_POOL))
+        {
+            if (pool)
+                jones->SetFacingToObject(pool);
+            jones->HandleEmoteCommand(EMOTE_ONESHOT_USE_STANDING);
+        }
+        Focus(NPC_POOL_TARGET);
+        At(1s, [this](Player*)
+        {
+            me->GetMotionMaster()->MovePoint(0, -8993.f, 13.f, -10.f, false, 3.f);
+        });
+        // The light in the pool is part of the invisibility aura on 48606.
+        // Reveal the existing beam only to the player watching the scene.
+        At(4s, [](Player* player) { player->CastSpell(player, SPELL_SEE_POOL_BEAM, true); });
+        At(11s, [](Player* player) { player->CastSpell(player, SPELL_FADE_TO_BLACK, true); });
+        At(13s, [this](Player* player)
+        {
+            player->RemoveAurasDueToSpell(SPELL_SEE_POOL_BEAM);
+            me->CastStop();
+            DoCastSelf(SPELL_CAMERA_AT_OBELISK, true);
+        });
+        At(14s, [this](Player*)
+        {
+            Position const top = { -8998.3f, -10.6f, 297.6f };
+            if (GameObject* beam = me->SummonGameObject(GO_OBELISK_BEAM, top, QuaternionData(), 12))
+            {
+                beam->SetPrivateObjectOwner(me->GetPrivateObjectOwner());
+                beam->SetVisibilityDistanceOverride(VisibilityDistanceType::Gigantic);
+            }
+            me->SetFacingTo(me->GetAngle(top));
+        });
+        At(15s, [this](Player*)
+        {
+            me->GetMotionMaster()->MovePoint(0, -9060.f, -108.f, 276.f, false, 8.f);
+        });
+        At(23s, [](Player* player) { player->CastSpell(player, SPELL_FADE_TO_BLACK, true); });
+        EndAt(25s);
+    }
+
+    void ClearActors() override
+    {
+        me->RemoveAllGameObjects();
+        if (Player* player = ObjectAccessor::GetPlayer(*me, me->GetPrivateObjectOwner()))
+            player->RemoveAurasDueToSpell(SPELL_SEE_POOL_BEAM);
+        SceneCameraAI::ClearActors();
+    }
+
+    static void MeetSullah(Player* player)
+    {
+        player->RemoveAurasDueToSpell(SPELL_MOON_CAMERA);
+        player->NearTeleportTo(SullahPosition);
+    }
+};
+
+struct npc_uldum_sullah_at_obelisk : PassiveAI
+{
+    npc_uldum_sullah_at_obelisk(Creature* creature) : PassiveAI(creature) { }
+
+    void QuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == QUEST_SULLAHS_GIFT)
+            player->CastSpell(player, SPELL_JONES_DEPARTS, true);
+    }
+};
+
+struct npc_uldum_jones_to_precipice : PassiveAI
+{
+    npc_uldum_jones_to_precipice(Creature* creature) : PassiveAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        me->SetPrivateObjectOwner(summoner->GetGUID());
+        me->SetFacingToObject(summoner);
+        Talk(0, summoner);
+        me->HandleEmoteCommand(EMOTE_ONESHOT_WAVE);
+        me->m_Events.AddEventAtOffset([this]()
+        {
+            me->GetMotionMaster()->MovePoint(0, -9062.f, -174.f, 142.44f);
+        }, 1500ms);
+        me->DespawnOrUnsummon(7s);
+    }
+};
 }
 
 void AddSC_uldum_chamber_of_the_moon()
@@ -562,4 +709,8 @@ void AddSC_uldum_chamber_of_the_moon()
     RegisterCreatureAI(npc_uldum_guardian_of_the_moon);
     RegisterCreatureAI(npc_uldum_lunar_crystal);
     RegisterSpellScript(spell_uldum_lunar_strike);
+    RegisterSpellScript(spell_uldum_activate_the_moon);
+    RegisterCreatureAI(npc_uldum_moon_activation);
+    RegisterCreatureAI(npc_uldum_sullah_at_obelisk);
+    RegisterCreatureAI(npc_uldum_jones_to_precipice);
 }
