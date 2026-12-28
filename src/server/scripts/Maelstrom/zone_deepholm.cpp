@@ -17,11 +17,13 @@
 
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
+#include "SpellPackets.h"
 #include "SpellScript.h"
 #include "MotionMaster.h"
 #include "PassiveAI.h"
 #include "Player.h"
 #include "Vehicle.h"
+#include <cmath>
 
 namespace Deepholm
 {
@@ -37,7 +39,10 @@ enum MastersGate
     QUEST_FLY_OVER_HORDE                = 27008,
     QUEST_FIGHT_FIRE_ALLIANCE           = 27042,
     QUEST_FIGHT_FIRE_HORDE              = 27043,
+    QUEST_WRONG_SEQUENCE_ALLIANCE       = 27058,
+    QUEST_WRONG_SEQUENCE_HORDE          = 27059,
 
+    NPC_WAYGATE_TRIGGER                 = 24110,
     NPC_BOUND_AIR_ELEMENTAL             = 44885,
     NPC_BOUND_WATER_ELEMENTAL           = 44886,
     NPC_BOUND_FIRE_ELEMENTAL            = 44887,
@@ -178,6 +183,49 @@ struct npc_deepholm_haethen_kaul : ScriptedAI
 private:
     Milliseconds _timer = 0ms;
     uint8 _bolt = 0;
+};
+
+// The Wrong Sequence. The normal goober interaction credits nearby party
+// members too. Only show the collapse to players who received that credit.
+class player_deepholm_waygate : public PlayerScript
+{
+public:
+    player_deepholm_waygate() : PlayerScript("player_deepholm_waygate") { }
+
+    void OnPlayerQuestStatusChange(Player* player, uint32 questId) override
+    {
+        if ((questId != QUEST_WRONG_SEQUENCE_ALLIANCE && questId != QUEST_WRONG_SEQUENCE_HORDE) ||
+            !player->IsInWorld() || player->GetMapId() != 646 || player->GetQuestStatus(questId) != QUEST_STATUS_COMPLETE)
+            return;
+
+        // Three columns of six existing triggers run from the base of the
+        // gate to its crown. Play the impact visuals of 83880/83881 in waves.
+        static Position const base = { 266.2f, 1073.4f, 60.9f };
+        std::list<Creature*> triggers;
+        player->GetCreatureListWithEntryInGrid(triggers, NPC_WAYGATE_TRIGGER, 150.0f);
+        for (Creature* trigger : triggers)
+        {
+            if (!trigger->IsWithinDist3d(&base, 47.0f))
+                continue;
+
+            Position pos = trigger->GetPosition();
+            Milliseconds delay(250 + int32(std::abs(pos.GetPositionZ() - base.GetPositionZ()) * 40));
+            player->m_Events.AddEventAtOffset([player, questId, pos]()
+            {
+                if (!player->IsInWorld() || player->GetMapId() != 646 || player->GetQuestStatus(questId) != QUEST_STATUS_COMPLETE)
+                    return;
+
+                for (int32 visual : { 14572, 10929 })
+                {
+                    WorldPackets::Spells::PlaySpellVisual impact;
+                    impact.Source = player->GetGUID();
+                    impact.TargetPosition = pos;
+                    impact.SpellVisualID = visual;
+                    player->SendDirectMessage(impact.Write());
+                }
+            }, delay);
+        }
+    }
 };
 
 enum Xariona
@@ -441,6 +489,7 @@ void AddSC_deepholm()
     RegisterCreatureAI(npc_deepholm_masters_gate);
     RegisterCreatureAI(npc_deepholm_bound_elemental);
     RegisterCreatureAI(npc_deepholm_haethen_kaul);
+    new player_deepholm_waygate();
     RegisterCreatureAI(npc_deepholm_xariona);
     RegisterCreatureAI(npc_deepholm_wyvern);
     RegisterSpellScript(spell_deepholm_twilight_buffet_targeting);
