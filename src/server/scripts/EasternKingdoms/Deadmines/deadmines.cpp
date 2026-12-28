@@ -23,6 +23,7 @@
 #include "WorldSession.h"
 #include "GameObjectAI.h"
 #include "GameObject.h"
+#include "Map.h"
 #include "Vehicle.h"
 #include "MotionMaster.h"
 #include "InstanceScript.h"
@@ -38,10 +39,13 @@ enum DefiasWatcher
     SPELL_EXPLOSIVE_SUICIDE = 91738,
     SPELL_ENERGIZE          = 89132,
     SPELL_CLEAVE            = 90980,
+    SPELL_ENERGIZE_SELF     = 90978,
+    SPELL_WATCH             = 90099,
 
     FACTION_CONTROLLABLE    = 1816,
 
-    EVENT_CLEAVE            = 1
+    EVENT_CLEAVE            = 1,
+    EVENT_SPECIAL_ABILITY
 };
 
 struct npc_deadmines_defias_watcher : public ScriptedAI
@@ -51,40 +55,63 @@ struct npc_deadmines_defias_watcher : public ScriptedAI
     void JustEngagedWith(Unit* /*who*/) override
     {
         _events.ScheduleEvent(EVENT_CLEAVE, 3s + 500ms);
+        if (!IsHeroic())
+            _events.ScheduleEvent(EVENT_SPECIAL_ABILITY, 7s, 10s);
     }
 
     void Reset() override
     {
+        _events.Reset();
+        if (_isOnFire)
+            return;
+
         me->SetFullHealth();
+        if (!IsHeroic())
+            me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
     }
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
         if (!_isOnFire && me->HealthBelowPctDamaged(30, damage))
         {
+            _isOnFire = true;
+            _events.Reset();
             me->GetThreatManager().ClearAllThreat();
             me->CombatStop();
             me->SetFaction(FACTION_CONTROLLABLE);
-            _isOnFire = true;
             me->setRegeneratingHealth(false);
             // Even a lethal hit during Cleave must deliver this machine's charge.
             me->InterruptNonMeleeSpells(true);
             DoCastSelf(SPELL_ON_FIRE, true);
             DoCastAOE(SPELL_ENERGIZE, true);
+            if (!IsHeroic())
+            {
+                me->SetPower(POWER_ENERGY, 0);
+                me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+            }
         }
     }
 
     void UpdateAI(uint32 diff) override
     {
-        if (!UpdateVictim())
+        if (_isOnFire || !UpdateVictim())
             return;
 
         _events.Update(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
 
         while (uint32 eventId = _events.ExecuteEvent())
         {
             switch (eventId)
             {
+                case EVENT_SPECIAL_ABILITY:
+                    if (me->GetEntry() == NPC_DEFIAS_WATCHER)
+                        DoCastVictim(SPELL_WATCH);
+                    else
+                        DoCastSelf(SPELL_ENERGIZE_SELF);
+                    _events.Repeat(16s, 20s);
+                    break;
                 case EVENT_CLEAVE:
                     DoCastVictim(SPELL_CLEAVE);
                     _events.Repeat(4s, 5s);
@@ -99,6 +126,68 @@ struct npc_deadmines_defias_watcher : public ScriptedAI
 private:
     bool _isOnFire;
     EventMap _events;
+};
+
+// 90094 - Go Bananas (Ball and Chain)
+class spell_deadmines_go_bananas : public SpellScript
+{
+    enum
+    {
+        NPC_MINING_MONKEY_1 = 48278,
+        NPC_MINING_MONKEY_2 = 48440,
+        NPC_MINING_MONKEY_3 = 48441,
+        NPC_MINING_MONKEY_4 = 48442,
+        NPC_GOBLIN_OVERSEER = 48279,
+        FACTION_FREED_MONKEY = 2263 // Actor Good, hostile to the overseers' Actor Evil faction
+    };
+
+    bool Load() override
+    {
+        return GetGObjCaster() && !GetGObjCaster()->GetMap()->IsHeroic();
+    }
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        // Several chains overlap the spell's radius. Each releases one monkey.
+        GameObject* chain = GetGObjCaster();
+        Creature* closest = nullptr;
+        float distance = 3.0f;
+        for (WorldObject* object : targets)
+        {
+            Creature* monkey = object->ToCreature();
+            if (!monkey || (monkey->GetEntry() != NPC_MINING_MONKEY_1 && monkey->GetEntry() != NPC_MINING_MONKEY_2 &&
+                monkey->GetEntry() != NPC_MINING_MONKEY_3 && monkey->GetEntry() != NPC_MINING_MONKEY_4))
+                continue;
+
+            float dist = chain->GetExactDist(monkey);
+            if (dist < distance)
+            {
+                closest = monkey;
+                distance = dist;
+            }
+        }
+
+        targets.clear();
+        if (closest && closest->IsAlive() && !closest->IsInCombat() && closest->GetFaction() != FACTION_FREED_MONKEY)
+            targets.push_back(closest);
+    }
+
+    void ReleaseMonkey()
+    {
+        if (Creature* monkey = GetHitCreature())
+        {
+            monkey->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_ONESHOT_NONE);
+            monkey->SetFaction(FACTION_FREED_MONKEY);
+            if (Creature* overseer = monkey->FindNearestCreature(NPC_GOBLIN_OVERSEER, 30.0f))
+                monkey->AI()->AttackStart(overseer);
+        }
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_deadmines_go_bananas::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
+        AfterHit.Register(&spell_deadmines_go_bananas::ReleaseMonkey);
+    }
 };
 
 enum VanessasTrapBunny
@@ -671,6 +760,7 @@ void AddSC_deadmines()
     new npc_deadmines_helix_nightmare();
     new go_deadmines_defias_cannon();
     RegisterSpellScript(spell_deadmines_on_fire);
+    RegisterSpellScript(spell_deadmines_go_bananas);
     new spell_deadmines_ride_magma_vehicle();
     new spell_deadmines_magma_trap_throw_to_location();
     new spell_deadmines_bloodbath();
