@@ -309,9 +309,9 @@ struct npc_ammunae_bloodpetal_blossom : public ScriptedAI
                     me->RemoveAurasDueToSpell(SPELL_SUBMERGE);
                     DoCastSelf(SPELL_EMERGE);
                     me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
-                    _events.ScheduleEvent(SPELL_THORN_SLASH, 3s);
+                    _events.ScheduleEvent(EVENT_THORN_SLASH, 3s);
                     break;
-                case SPELL_THORN_SLASH:
+                case EVENT_THORN_SLASH:
                     DoCastVictim(SPELL_THORN_SLASH);
                     _events.Repeat(8s);
                     break;
