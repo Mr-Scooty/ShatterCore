@@ -16,11 +16,14 @@
  */
 
 #include "ScriptMgr.h"
+#include "GameObject.h"
 #include "MotionMaster.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
 #include "ScriptedGossip.h"
+#include "SpellScript.h"
 #include "uldum_scene.h"
+#include <set>
 
 namespace Uldum::Ramkahen
 {
@@ -292,6 +295,376 @@ private:
     uint8 _guards = 0;
     Milliseconds _checkTimer = 0ms;
 };
+
+enum PitOfScales
+{
+    QUEST_THE_PIT_OF_SCALES    = 27738,
+
+    NPC_CAIMAS                 = 46276,
+    NPC_GOREBITE               = 46278,
+    NPC_THARTEP                = 46280,
+    NPC_KHAMEN                 = 46281,
+    NPC_YOUNG_CROCOLISK        = 46279,
+    NPC_YOUNG_CROCOLISK_PIT    = 46477,
+    GO_CROC_EGGS               = 206112,
+
+    SPELL_TAHET_IMPRISONED     = 101422,
+    SPELL_TAHET_FREED          = 86747,
+    SPELL_TINY_TEETH           = 86569,
+    SPELL_SHAKE_OFF_CROCS      = 86573,
+    SPELL_RIDE_CROC            = 86577,
+    SPELL_TINY_TEETH_CAIMAS    = 86593,
+    SPELL_ACTIVATE_EGG         = 86594,
+    SPELL_CAIMAS_PERIODIC      = 86595,
+
+    ACTION_CAIMAS_JUMP         = 1,
+    POINT_CAIMAS_LAND          = 1
+};
+
+struct npc_uldum_tahet : PassiveAI
+{
+    npc_uldum_tahet(Creature* creature) : PassiveAI(creature), _summons(creature) { }
+
+    enum Stage
+    {
+        CHAINED,
+        GOREBITE,
+        PAIR,
+        CAIMAS,
+        FREED
+    };
+
+    enum Events
+    {
+        EVENT_FEEDING = 1,
+        EVENT_GOREBITE,
+        EVENT_PAIR,
+        EVENT_JUMP,
+        EVENT_CHECK_PIT,
+        EVENT_LEAVE
+    };
+
+    void ResetPit()
+    {
+        _stage = CHAINED;
+        _events.Reset();
+        _beasts.clear();
+        _summons.DespawnAll();
+        _caimas.Clear();
+        me->setActive(false);
+        me->SetStandState(UNIT_STAND_STATE_STAND);
+        me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP | UNIT_NPC_FLAG_QUESTGIVER);
+        if (!me->HasAura(SPELL_TAHET_IMPRISONED))
+            DoCastSelf(SPELL_TAHET_IMPRISONED, true);
+    }
+
+    void JustAppeared() override { ResetPit(); }
+
+    bool GossipHello(Player* player) override
+    {
+        if (player->GetQuestStatus(QUEST_THE_PIT_OF_SCALES) != QUEST_STATUS_INCOMPLETE)
+            return false;
+
+        if (_stage != CHAINED)
+            return true;
+
+        Creature* caimas = me->SummonCreature(NPC_CAIMAS, { -11424.4f, -1170.67f, 1.07f, 3.14f }, TEMPSUMMON_MANUAL_DESPAWN);
+        if (!caimas)
+            return true;
+
+        _caimas = caimas->GetGUID();
+        _summons.Summon(caimas);
+        _stage = GOREBITE;
+        me->setActive(true);
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP | UNIT_NPC_FLAG_QUESTGIVER);
+        me->RemoveAurasDueToSpell(SPELL_TAHET_IMPRISONED);
+        me->SetStandState(UNIT_STAND_STATE_SLEEP);
+        caimas->AI()->Talk(0, player);
+        _events.ScheduleEvent(EVENT_FEEDING, 6500ms);
+        _events.ScheduleEvent(EVENT_GOREBITE, 10s);
+        _events.ScheduleEvent(EVENT_CHECK_PIT, 5s);
+        return true;
+    }
+
+    void SendBeast(uint32 entry, Position const& pos, Player* player)
+    {
+        if (Creature* beast = me->SummonCreature(entry, pos, TEMPSUMMON_DEAD_DESPAWN))
+        {
+            _summons.Summon(beast);
+            _beasts.insert(beast->GetGUID());
+            beast->AI()->AttackStart(player);
+        }
+    }
+
+    // Taming Gorebite despawns the original creature without a death event.
+    void BeastGone(Creature* beast)
+    {
+        if (!_beasts.erase(beast->GetGUID()) || !_beasts.empty())
+            return;
+
+        if (Creature* caimas = ObjectAccessor::GetCreature(*me, _caimas))
+        {
+            if (_stage == GOREBITE)
+            {
+                _stage = PAIR;
+                caimas->AI()->Talk(2);
+                _events.ScheduleEvent(EVENT_PAIR, 3s);
+            }
+            else if (_stage == PAIR)
+            {
+                _stage = CAIMAS;
+                caimas->AI()->Talk(3);
+                _events.ScheduleEvent(EVENT_JUMP, 2500ms);
+            }
+        }
+    }
+
+    void SummonedCreatureDies(Creature* summon, Unit*) override
+    {
+        _summons.Despawn(summon);
+        if (summon->GetGUID() != _caimas)
+        {
+            BeastGone(summon);
+            return;
+        }
+
+        if (_stage != CAIMAS)
+        {
+            ResetPit();
+            return;
+        }
+
+        _stage = FREED;
+        _events.Reset();
+        me->SetStandState(UNIT_STAND_STATE_STAND);
+        DoCastSelf(SPELL_TAHET_FREED, true);
+        Talk(0);
+        _events.ScheduleEvent(EVENT_LEAVE, 6s);
+        summon->DespawnOrUnsummon(20s);
+    }
+
+    void SummonedCreatureDespawn(Creature* summon) override
+    {
+        _summons.Despawn(summon);
+        BeastGone(summon);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_stage == CHAINED)
+            return;
+
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            if (eventId == EVENT_LEAVE)
+            {
+                me->DespawnOrUnsummon();
+                return;
+            }
+
+            Creature* caimas = ObjectAccessor::GetCreature(*me, _caimas);
+            Player* player = FindParticipant(me, QUEST_THE_PIT_OF_SCALES, 80.f);
+            if (!caimas || !player)
+            {
+                ResetPit();
+                return;
+            }
+
+            switch (eventId)
+            {
+                case EVENT_FEEDING:
+                    caimas->AI()->Talk(1);
+                    break;
+                case EVENT_GOREBITE:
+                    SendBeast(NPC_GOREBITE, { -11442.6f, -1191.65f, -2.64f, 1.92f }, player);
+                    if (_beasts.empty())
+                        ResetPit();
+                    break;
+                case EVENT_PAIR:
+                    SendBeast(NPC_THARTEP, { -11423.2f, -1174.2f, 1.07f, 3.14f }, player);
+                    SendBeast(NPC_KHAMEN, { -11423.2f, -1167.1f, 1.07f, 3.14f }, player);
+                    if (_beasts.empty())
+                        ResetPit();
+                    break;
+                case EVENT_JUMP:
+                    caimas->AI()->DoAction(ACTION_CAIMAS_JUMP);
+                    break;
+                case EVENT_CHECK_PIT:
+                    for (ObjectGuid const& guid : _beasts)
+                        if (Creature* beast = ObjectAccessor::GetCreature(*me, guid))
+                            if (beast->IsAlive() && !beast->IsInCombat())
+                                beast->AI()->AttackStart(player);
+                    _events.Repeat(5s);
+                    break;
+            }
+        }
+    }
+
+private:
+    EventMap _events;
+    SummonList _summons;
+    ObjectGuid _caimas;
+    std::set<ObjectGuid> _beasts;
+    Stage _stage = CHAINED;
+};
+
+struct npc_uldum_caimas : ScriptedAI
+{
+    npc_uldum_caimas(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _tahet = summoner->GetGUID();
+        me->SetReactState(REACT_PASSIVE);
+        me->SetImmuneToAll(true);
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action != ACTION_CAIMAS_JUMP)
+            return;
+
+        // The ledge vehicle has a single seat. Tiny Teeth supplies a
+        // separate eight-seat kit for the young crocolisks in the arena.
+        me->RemoveVehicleKit();
+        me->GetMotionMaster()->MoveJump({ -11449.f, -1177.f, -2.56f }, 15.f, 12.f, POINT_CAIMAS_LAND);
+        _land = 3500ms;
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == EFFECT_MOTION_TYPE && id == POINT_CAIMAS_LAND && _land > 0ms)
+            Land();
+    }
+
+    void Land()
+    {
+        _land = 0ms;
+        _fighting = true;
+        me->SetHomePosition(*me);
+        me->SetImmuneToAll(false);
+        me->SetReactState(REACT_AGGRESSIVE);
+        DoCastSelf(SPELL_CAIMAS_PERIODIC, true);
+        if (Creature* tahet = ObjectAccessor::GetCreature(*me, _tahet))
+            if (Player* player = FindParticipant(tahet, QUEST_THE_PIT_OF_SCALES, 80.f))
+            {
+                Talk(4, player);
+                AttackStart(player);
+            }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_land > 0ms && (_land -= Milliseconds(diff)) <= 0ms)
+            Land();
+
+        if (!_fighting)
+            return;
+
+        if (_check <= Milliseconds(diff))
+        {
+            _check = 250ms;
+            // Environmental traps normally only detect players. Caimas
+            // also triggers the eggs, with his own damage and slow aura.
+            if (GameObject* eggs = me->FindNearestGameObject(GO_CROC_EGGS, 2.f))
+                if (eggs->isSpawned() && eggs->getLootState() == GO_READY)
+                    DoCastSelf(SPELL_ACTIVATE_EGG, true);
+        }
+        else
+            _check -= Milliseconds(diff);
+
+        if (UpdateVictim())
+            DoMeleeAttackIfReady();
+    }
+
+private:
+    ObjectGuid _tahet;
+    Milliseconds _land = 0ms;
+    Milliseconds _check = 0ms;
+    bool _fighting = false;
+};
+
+// 86569 and 86593 - Tiny Teeth!
+class spell_uldum_tiny_teeth : public AuraScript
+{
+    bool Validate(SpellInfo const*) override
+    {
+        return ValidateSpellInfo({ SPELL_RIDE_CROC, SPELL_SHAKE_OFF_CROCS });
+    }
+
+    void CheckVehicle(AuraEffect const*, AuraEffectHandleModes)
+    {
+        // A rider with a vehicle kit of their own cannot take passengers
+        // from the eggs. Don't replace or uninstall their existing kit.
+        if (GetTarget()->GetVehicleKit())
+        {
+            _blocked = true;
+            PreventDefaultAction();
+        }
+    }
+
+    void Hatch(AuraEffect const*, AuraEffectHandleModes)
+    {
+        Unit* target = GetTarget();
+        if (_blocked || !target->GetVehicleKit())
+            return;
+
+        bool player = target->IsPlayer();
+        target->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_PLAYER_VEHICLE | UNIT_NPC_FLAG_SPELLCLICK);
+        for (int8 seat = 0; seat < 4; ++seat)
+            if (Creature* croc = target->SummonCreature(player ? NPC_YOUNG_CROCOLISK : NPC_YOUNG_CROCOLISK_PIT,
+                *target, TEMPSUMMON_TIMED_DESPAWN, player ? 31s : 10s))
+            {
+                croc->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
+                if (player)
+                {
+                    if (!seat)
+                        croc->AI()->Talk(0, target);
+                    croc->CastSpell(target, SPELL_RIDE_CROC, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellMod(SPELLVALUE_BASE_POINT2, seat + 1));
+                }
+                else
+                    croc->EnterVehicle(target, seat);
+            }
+    }
+
+    void CheckRemoval(AuraEffect const*, AuraEffectHandleModes)
+    {
+        if (_blocked)
+            PreventDefaultAction();
+    }
+
+    void Register() override
+    {
+        OnEffectApply.Register(&spell_uldum_tiny_teeth::CheckVehicle, EFFECT_0, SPELL_AURA_SET_VEHICLE_ID, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectApply.Register(&spell_uldum_tiny_teeth::Hatch, EFFECT_0, SPELL_AURA_SET_VEHICLE_ID, AURA_EFFECT_HANDLE_REAL);
+        OnEffectRemove.Register(&spell_uldum_tiny_teeth::CheckRemoval, EFFECT_0, SPELL_AURA_SET_VEHICLE_ID, AURA_EFFECT_HANDLE_REAL);
+    }
+
+    bool _blocked = false;
+};
+
+struct npc_uldum_young_crocolisk : PassiveAI
+{
+    npc_uldum_young_crocolisk(Creature* creature) : PassiveAI(creature) { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (Unit* host = me->GetVehicleBase())
+        {
+            if (host->IsPlayer() && host->IsFalling() && host->HasAura(SPELL_TINY_TEETH))
+            {
+                host->CastSpell(host, SPELL_SHAKE_OFF_CROCS, true);
+                host->RemoveAurasDueToSpell(SPELL_TINY_TEETH);
+            }
+        }
+        else if ((_unseated += Milliseconds(diff)) >= 1s)
+            me->DespawnOrUnsummon();
+    }
+
+private:
+    Milliseconds _unseated = 0ms;
+};
 }
 
 void AddSC_uldum_ramkahen()
@@ -299,4 +672,8 @@ void AddSC_uldum_ramkahen()
     using namespace Uldum::Ramkahen;
     RegisterCreatureAI(npc_uldum_post_orsis_camera);
     RegisterCreatureAI(npc_uldum_ramkahen_prisoner);
+    RegisterCreatureAI(npc_uldum_tahet);
+    RegisterCreatureAI(npc_uldum_caimas);
+    RegisterCreatureAI(npc_uldum_young_crocolisk);
+    RegisterSpellScript(spell_uldum_tiny_teeth);
 }
