@@ -305,6 +305,113 @@ public:
             player->NearTeleportTo(-8949.8f, -1546.1f, 94.45f, 0.6f);
     }
 };
+
+// 84437 - The launch spell searches a 100-yard area. Only the party
+// that tapped the hyena should receive a quest offer.
+class spell_uldum_launch_hyena_quest : public SpellScript
+{
+    void Filter(std::list<WorldObject*>& targets)
+    {
+        Creature* hyena = GetCaster()->ToCreature();
+        targets.remove_if([hyena](WorldObject* obj)
+        {
+            Player* player = obj->ToPlayer();
+            return !hyena || !player || !hyena->isTappedBy(player);
+        });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_uldum_launch_hyena_quest::Filter, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
+    }
+};
+
+enum OnToSomething
+{
+    QUEST_ON_TO_SOMETHING          = 27196,
+    MENU_HARRISON_AT_OBELISK       = 11967,
+    SPELL_SEE_HARRISON             = 84347,
+    SPELL_ESCORT_INITIALIZE        = 84473,
+    SPELL_SUMMON_HARRISON_ESCORT   = 84475,
+    SPELL_CREDIT_ESCORT            = 84565
+};
+
+struct npc_uldum_harrison_at_obelisk : PassiveAI
+{
+    npc_uldum_harrison_at_obelisk(Creature* creature) : PassiveAI(creature) { }
+
+    bool GossipSelect(Player* player, uint32 menuId, uint32 option) override
+    {
+        if (menuId != MENU_HARRISON_AT_OBELISK || option != 0)
+            return false;
+
+        CloseGossipMenuFor(player);
+        if (player->GetQuestStatus(QUEST_ON_TO_SOMETHING) == QUEST_STATUS_INCOMPLETE &&
+            player->HasAura(SPELL_SEE_HARRISON) && !player->HasAura(SPELL_ESCORT_INITIALIZE))
+            player->CastSpell(player, SPELL_SUMMON_HARRISON_ESCORT, true);
+        return true;
+    }
+};
+
+struct npc_uldum_harrison_to_chamber : PassiveAI
+{
+    npc_uldum_harrison_to_chamber(Creature* creature) : PassiveAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player || player->GetQuestStatus(QUEST_ON_TO_SOMETHING) != QUEST_STATUS_INCOMPLETE)
+        {
+            me->DespawnOrUnsummon(1ms);
+            return;
+        }
+
+        me->SetPrivateObjectOwner(player->GetGUID());
+        // Hide only this player's stationary quest giver until the escort
+        // reaches the entrance. An interrupted escort becomes available again.
+        DoCast(player, SPELL_ESCORT_INITIALIZE, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellMod(SPELLVALUE_DURATION, 8000));
+        Talk(0, player);
+        _scheduler.Schedule(1s, [this](TaskContext)
+        {
+            me->GetMotionMaster()->MovePoint(1, -9206.f, -1544.f, 65.45f, false, 5.f);
+        });
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != POINT_MOTION_TYPE || id != 1)
+            return;
+
+        _scheduler.Schedule(300ms, [this](TaskContext)
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, me->GetPrivateObjectOwner());
+            if (!player || !me->IsWithinDistInMap(player, 40.f) ||
+                player->GetQuestStatus(QUEST_ON_TO_SOMETHING) != QUEST_STATUS_INCOMPLETE)
+            {
+                if (player)
+                    player->RemoveAurasDueToSpell(SPELL_ESCORT_INITIALIZE);
+                me->DespawnOrUnsummon();
+                return;
+            }
+
+            Talk(1, player);
+            DoCastSelf(SPELL_CREDIT_ESCORT, true);
+            me->SetFacingTo(0.05f);
+            me->HandleEmoteCommand(EMOTE_ONESHOT_KNEEL);
+            _scheduler.Schedule(4s, [this](TaskContext)
+            {
+                Talk(2);
+                me->GetMotionMaster()->MoveJumpWithGravity({ -9183.f, -1548.f, 24.f }, 18.f, 19.29f);
+                me->DespawnOrUnsummon(2600ms);
+            });
+        });
+    }
+
+    void UpdateAI(uint32 diff) override { _scheduler.Update(diff); }
+
+private:
+    TaskScheduler _scheduler;
+};
 }
 
 void AddSC_uldum_khartut()
@@ -314,4 +421,7 @@ void AddSC_uldum_khartut()
     RegisterSpellScript(spell_uldum_powder_keg);
     RegisterCreatureAI(npc_uldum_powder_keg_camera);
     new player_uldum_khartut();
+    RegisterSpellScript(spell_uldum_launch_hyena_quest);
+    RegisterCreatureAI(npc_uldum_harrison_at_obelisk);
+    RegisterCreatureAI(npc_uldum_harrison_to_chamber);
 }
