@@ -30,6 +30,7 @@
 #include "TemporarySummon.h"
 #include "Vehicle.h"
 #include "WorldSession.h"
+#include <iterator>
 #include <map>
 
 namespace Uldum
@@ -149,8 +150,9 @@ protected:
 
     Creature* Actor(uint32 entry) const
     {
-        auto itr = _actors.find(entry);
-        return itr != _actors.end() ? ObjectAccessor::GetCreature(*me, itr->second) : nullptr;
+        // Address the most recent instance, but keep the entire cast for cleanup.
+        auto range = _actors.equal_range(entry);
+        return range.first == range.second ? nullptr : ObjectAccessor::GetCreature(*me, std::prev(range.second)->second);
     }
 
     Creature* Spawn(uint32 entry, Position const& pos)
@@ -161,7 +163,7 @@ protected:
             actor->SetReactState(REACT_PASSIVE);
             actor->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
             actor->setActive(true);
-            _actors[entry] = actor->GetGUID();
+            _actors.emplace(entry, actor->GetGUID());
         }
         return actor;
     }
@@ -237,7 +239,7 @@ private:
     ObjectGuid _owner;
     Position _origin;
     TaskScheduler _scheduler;
-    std::map<uint32, ObjectGuid> _actors;
+    std::multimap<uint32, ObjectGuid> _actors;
     Milliseconds _unseated = 0ms;
     bool _boarded = false;
     bool _finished = false;
