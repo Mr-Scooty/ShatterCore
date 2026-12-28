@@ -1,0 +1,38 @@
+-- Crisis Management. Keep the original conversations and place the
+-- second set of visitors in the courtyard and hostel around Laurent.
+UPDATE `creature` SET `PhaseId`=313 WHERE `guid`=266596 AND `id`=47700;
+UPDATE `creature` SET `PhaseId`=0,`PhaseGroup`=531,`orientation`=3.493
+WHERE `guid`=338489 AND `id`=47707;
+UPDATE `creature_template_addon` SET `auras`='29266' WHERE `entry`=47515;
+UPDATE `creature_template_addon` SET `emote`=431 WHERE `entry` IN (47519,47708);
+
+DELETE FROM `creature` WHERE `guid` BETWEEN 9100076 AND 9100097 AND `id` IN (47515,47516,47519,47520,47703,47708,47701,47704,47705,47706);
+INSERT INTO `creature` (`guid`,`id`,`map`,`zoneId`,`areaId`,`PhaseGroup`,`position_x`,`position_y`,`position_z`,`orientation`,`spawntimesecs`) VALUES
+(9100076,47515,1,5034,5602,531,-10671,1060,23.999,5.7500,60),
+(9100077,47516,1,5034,5602,531,-10665,1056,23.896,2.5536,60),
+(9100078,47516,1,5034,5700,531,-10680,1081,25.387,1.3258,60),
+(9100079,47516,1,5034,5602,531,-10673,1048,23.334,1.4056,60),
+(9100080,47519,1,5034,5602,531,-10668,1064,24.028,4.0689,60),
+(9100081,47519,1,5034,5700,531,-10674,1089,25.202,3.8163,60),
+(9100082,47520,1,5034,5602,531,-10674,1060,23.886,0.0000,60),
+(9100083,47703,1,5034,5602,531,-10671,1056,23.748,1.5708,60),
+(9100084,47703,1,5034,5602,531,-10639,1052,26.171,0.4636,60),
+(9100085,47708,1,5034,5602,531,-10674,1064,23.962,5.3559,60),
+(9100086,47708,1,5034,5700,531,-10684,1086,25.543,6.0858,60),
+(9100087,47701,1,5034,5602,531,-10630,1037,25.931,1.9832,60),
+(9100088,47704,1,5034,5602,531,-10671,1060,23.974,1.7162,60),
+(9100089,47705,1,5034,5602,531,-10668,1058,24.010,0.7096,60),
+(9100090,47706,1,5034,5602,531,-10664,1058,24.090,3.7423,60),
+(9100091,47705,1,5034,5602,531,-10660,1056,24.147,0.1117,60),
+(9100092,47706,1,5034,5602,531,-10657,1055,24.368,2.8404,60),
+(9100093,47704,1,5034,5602,531,-10653,1056,25.625,5.6878,60),
+(9100094,47706,1,5034,5602,531,-10649,1054,26.256,2.0800,60),
+(9100095,47705,1,5034,5602,531,-10644,1055,26.258,1.6494,60),
+(9100096,47704,1,5034,5602,531,-10640,1053,26.196,4.6507,60),
+(9100097,47706,1,5034,5602,531,-10637,1050,26.044,2.6613,60);
+
+-- The private bodyguard is summoned by the reward spell just before
+-- the player switches to the active statue attack. Keep him in sight.
+DELETE FROM `smart_scripts` WHERE `entryorguid`=47364 AND `source_type`=0 AND `id`=3;
+INSERT INTO `smart_scripts` (`entryorguid`,`source_type`,`id`,`event_type`,`action_type`,`action_param1`,`action_param2`,`target_type`,`comment`) VALUES
+(47364,0,3,54,44,324,1,1,'Schnottz''s Bodyguard - On summon - Join the battle phase');
