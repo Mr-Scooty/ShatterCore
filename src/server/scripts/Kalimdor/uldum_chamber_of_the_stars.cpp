@@ -104,6 +104,194 @@ struct npc_uldum_schnottz_scout : PassiveAI
         return true;
     }
 };
+
+enum LightOfTheStars
+{
+    QUEST_BY_THE_LIGHT_OF_THE_STARS = 27549,
+    NPC_INDENTURED_PROTECTOR        = 45949,
+    SPELL_SAPPHIRE_SIGHT            = 85697
+};
+
+// 85688 - Linked trap on Suspended Starlight. Picking up the loot
+// removes this aura (92028), so alert the sentries when the chest opens.
+class spell_uldum_aggro_protectors : public AuraScript
+{
+    void Alert(AuraEffect const*, AuraEffectHandleModes)
+    {
+        Player* player = GetTarget()->ToPlayer();
+        if (!player || player->GetQuestStatus(QUEST_BY_THE_LIGHT_OF_THE_STARS) != QUEST_STATUS_INCOMPLETE ||
+            !player->HasAura(SPELL_SAPPHIRE_SIGHT))
+            return;
+
+        std::list<Creature*> sentries;
+        player->GetCreatureListWithEntryInGrid(sentries, NPC_INDENTURED_PROTECTOR, 30.f);
+        for (Creature* sentry : sentries)
+        {
+            if (!sentry->IsAlive() || sentry->IsInCombat() || !sentry->IsWithinLOSInMap(player) || !player->CanSeeOrDetect(sentry))
+                continue;
+
+            sentry->AI()->Talk(0, player);
+            sentry->AI()->AttackStart(player);
+        }
+    }
+
+    void Register() override
+    {
+        AfterEffectApply.Register(&spell_uldum_aggro_protectors::Alert, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+enum ChamberScenes
+{
+    QUEST_TIPPING_THE_BALANCE     = 27431,
+    QUEST_DO_THE_HONORS           = 27669,
+
+    NPC_HARRISON_THROW            = 45275,
+    NPC_STAFF_TARGET              = 45281,
+    NPC_HARRISON_STAFF            = 45299,
+    NPC_NORTH_WEST_WATCHER        = 45507,
+    NPC_NORTH_EAST_WATCHER        = 46097,
+    NPC_SOUTH_EAST_WATCHER        = 46110,
+    NPC_SOUTH_WEST_WATCHER        = 46115,
+
+    SPELL_THROW_STAFF             = 84602,
+    SPELL_SUMMON_STAFF_TARGET     = 84624,
+    SPELL_STAFF_IMPACT            = 84639,
+    SPELL_MOONBEAM                = 84660,
+    SPELL_SUMMON_STAFF_CAMERA     = 84672,
+    SPELL_CHAMBER_PHASE           = 84676,
+    SPELL_WATCHER_BEAM            = 84750,
+    SPELL_STATUE_ANIM_KIT         = 83702
+};
+
+struct Watcher
+{
+    uint32 Entry;
+    uint32 SummonSpell;
+    uint32 MountSpell;
+    float Facing;
+};
+
+static constexpr Watcher Watchers[] =
+{
+    { NPC_NORTH_WEST_WATCHER, 85019, 85142, 3.83972f },
+    { NPC_NORTH_EAST_WATCHER, 85885, 85887, 2.40855f },
+    { NPC_SOUTH_EAST_WATCHER, 85895, 85896, 0.69813f },
+    { NPC_SOUTH_WEST_WATCHER, 85907, 85908, 5.55015f }
+};
+
+static void StartChamberScene(Player* player, uint32 spell)
+{
+    if (player->GetVehicle() || player->HasAura(SPELL_CHAMBER_PHASE))
+        return;
+
+    player->CastSpell(player, SPELL_CHAMBER_PHASE, true);
+    if (player->CastSpell(player, spell, true) != SPELL_CAST_OK)
+        player->RemoveAurasDueToSpell(SPELL_CHAMBER_PHASE);
+}
+
+// 84625 - Reward spell of By the Light of the Stars.
+class spell_uldum_reveal_watchers : public SpellScript
+{
+    void Start(SpellEffIndex /*index*/)
+    {
+        if (Player* player = GetHitPlayer())
+            if (player->GetQuestStatus(QUEST_BY_THE_LIGHT_OF_THE_STARS) == QUEST_STATUS_REWARDED)
+                StartChamberScene(player, SPELL_SUMMON_STAFF_CAMERA);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget.Register(&spell_uldum_reveal_watchers::Start, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
+struct ChamberCameraAI : SceneCameraAI
+{
+    using SceneCameraAI::SceneCameraAI;
+
+    void SpawnWatchers()
+    {
+        for (Watcher const& watcher : Watchers)
+            if (Creature* actor = SpawnAtSpell(watcher.SummonSpell))
+            {
+                actor->SetFacingTo(watcher.Facing);
+                actor->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                actor->CastSpell(actor, SPELL_STATUE_ANIM_KIT, true);
+            }
+    }
+
+    void LightStaff()
+    {
+        if (Creature* staff = Actor(NPC_HARRISON_STAFF))
+        {
+            staff->CastSpell(staff, SPELL_STAFF_IMPACT, true);
+            staff->CastSpell(staff, SPELL_MOONBEAM, true);
+            for (Watcher const& watcher : Watchers)
+                if (Creature* actor = Actor(watcher.Entry))
+                    actor->CastSpell(staff, SPELL_WATCHER_BEAM, true);
+        }
+    }
+};
+
+struct npc_uldum_staff_camera : ChamberCameraAI
+{
+    npc_uldum_staff_camera(Creature* creature) : ChamberCameraAI(creature, QUEST_BY_THE_LIGHT_OF_THE_STARS, SPELL_CHAMBER_PHASE, Complete) { }
+
+    bool CanStart(Player const* player) const override
+    {
+        return player->GetQuestStatus(QUEST_BY_THE_LIGHT_OF_THE_STARS) == QUEST_STATUS_REWARDED;
+    }
+
+    void Start(Player* player) override
+    {
+        SpawnWatchers();
+        if (Creature* target = SpawnAtSpell(SPELL_SUMMON_STAFF_TARGET))
+            target->SetDisableGravity(true);
+        Spawn(NPC_HARRISON_THROW, { -9186.f, -1554.f, -172.56f, 3.14f });
+        Speak(NPC_HARRISON_THROW, 0, player);
+        Focus(NPC_HARRISON_THROW);
+        At(1500ms, [this](Player*)
+        {
+            Move(NPC_HARRISON_THROW, { -9208.82f, -1554.2f, -169.26f }, 5.f);
+            me->GetMotionMaster()->MovePoint(0, -9196.f, -1566.f, -161.f, false, 6.f);
+        });
+        At(6500ms, [this](Player*)
+        {
+            if (Creature* harrison = Actor(NPC_HARRISON_THROW))
+            {
+                harrison->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK_THROWN);
+                harrison->CastSpell(harrison, SPELL_THROW_STAFF, true);
+            }
+            Focus(NPC_STAFF_TARGET);
+        });
+        At(7500ms, [this](Player* player)
+        {
+            player->ChangeSeat(1);
+            me->GetMotionMaster()->MovePoint(0, -9217.f, -1551.f, -144.f, false, 18.f);
+            if (Creature* target = Actor(NPC_STAFF_TARGET))
+                if (Creature* staff = Spawn(NPC_HARRISON_STAFF, target->GetPosition()))
+                    staff->SetDisableGravity(true);
+        });
+        At(10s, [this](Player*)
+        {
+            LightStaff();
+            Focus(NPC_HARRISON_STAFF);
+        });
+        At(13s, [this](Player* player)
+        {
+            player->ChangeSeat(2);
+            Focus(NPC_NORTH_WEST_WATCHER);
+        });
+        At(16s, [this](Player*) { Focus(NPC_HARRISON_STAFF); });
+        EndAt(19s);
+    }
+
+    static void Complete(Player* player)
+    {
+        player->NearTeleportTo(-9184.f, -1550.f, -172.56f, 3.18f);
+    }
+};
 }
 
 void AddSC_uldum_chamber_of_the_stars()
@@ -111,4 +299,7 @@ void AddSC_uldum_chamber_of_the_stars()
     using namespace Uldum::Stars;
     new at_uldum_chamber_of_the_stars();
     RegisterCreatureAI(npc_uldum_schnottz_scout);
+    RegisterSpellScript(spell_uldum_aggro_protectors);
+    RegisterSpellScript(spell_uldum_reveal_watchers);
+    RegisterCreatureAI(npc_uldum_staff_camera);
 }
