@@ -181,6 +181,7 @@ void AddSC_uldum_neferset_city();
 void AddSC_uldum_khartut();
 void AddSC_uldum_chamber_of_the_stars();
 void AddSC_uldum_obelisk_of_the_sun();
+void AddSC_uldum_tailgunner();
 
 // The name of this function should match:
 // void Add${NameOfDirectory}Scripts()
@@ -351,5 +352,6 @@ void AddKalimdorScripts()
     AddSC_uldum_khartut();
     AddSC_uldum_chamber_of_the_stars();
     AddSC_uldum_obelisk_of_the_sun();
+    AddSC_uldum_tailgunner();
 }
 

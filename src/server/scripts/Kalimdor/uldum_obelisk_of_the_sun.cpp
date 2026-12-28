@@ -22,6 +22,7 @@
 #include "Player.h"
 #include "QuestDef.h"
 #include "ScriptedCreature.h"
+#include "ScriptedGossip.h"
 #include "SpellAuraEffects.h"
 #include "SpellScript.h"
 #include "TaskScheduler.h"
@@ -33,7 +34,10 @@ namespace Uldum::Sun
 {
 enum Airfield
 {
-    NPC_BURLY_SEA_TROOPER  = 46980
+    QUEST_TAILGUNNER          = 27905,
+    NPC_BURLY_SEA_TROOPER     = 46980,
+    MENU_HARRISON             = 12170,
+    SPELL_START_TAILGUNNER    = 87664
 };
 
 // The fight is still in progress when the player returns from the
@@ -41,6 +45,16 @@ enum Airfield
 struct npc_uldum_airfield_brawl : PassiveAI
 {
     npc_uldum_airfield_brawl(Creature* creature) : PassiveAI(creature) { }
+
+    bool GossipSelect(Player* player, uint32 menuId, uint32 option) override
+    {
+        if (menuId != MENU_HARRISON || option)
+            return false;
+        CloseGossipMenuFor(player);
+        if (player->GetQuestStatus(QUEST_TAILGUNNER) == QUEST_STATUS_INCOMPLETE)
+            player->CastSpell(player, SPELL_START_TAILGUNNER, true);
+        return true;
+    }
 
     void UpdateAI(uint32 diff) override
     {
@@ -393,6 +407,22 @@ static void ReturnToHarrison(Player* player)
         player->NearTeleportTo(dest->target_X, dest->target_Y, dest->target_Z, dest->target_Orientation);
 }
 
+class player_uldum_ignition : public PlayerScript
+{
+public:
+    player_uldum_ignition() : PlayerScript("player_uldum_ignition") { }
+
+    void OnPlayerLogin(Player* player) override
+    {
+        if (!player->HasAura(SPELL_IGNITION_AURA) || player->GetVehicle())
+            return;
+
+        player->RemoveAurasDueToSpell(SPELL_IGNITION_AURA);
+        if (player->GetMapId() == 1 && player->GetQuestStatus(QUEST_IGNITION) == QUEST_STATUS_REWARDED)
+            ReturnToHarrison(player);
+    }
+};
+
 struct npc_uldum_ignition_camera : SceneCameraAI
 {
     npc_uldum_ignition_camera(Creature* creature) : SceneCameraAI(creature, QUEST_IGNITION, SPELL_IGNITION_AURA, ReturnToHarrison) { }
@@ -445,6 +475,7 @@ struct npc_uldum_ignition_camera : SceneCameraAI
 void AddSC_uldum_obelisk_of_the_sun()
 {
     using namespace Uldum::Sun;
+    new player_uldum_ignition();
     RegisterCreatureAI(npc_uldum_airfield_brawl);
     RegisterSpellScript(spell_uldum_activate_guardian);
     RegisterCreatureAI(npc_uldum_solar_meteor);
