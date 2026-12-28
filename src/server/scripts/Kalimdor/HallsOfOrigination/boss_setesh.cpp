@@ -15,511 +15,583 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "halls_of_origination.h"
-#include "Map.h"
 #include "ScriptMgr.h"
+#include "Containers.h"
+#include "InstanceScript.h"
+#include "Map.h"
+#include "MotionMaster.h"
+#include "ObjectAccessor.h"
+#include "PassiveAI.h"
+#include "Player.h"
 #include "ScriptedCreature.h"
 #include "SpellScript.h"
-#include "InstanceScript.h"
-#include "MotionMaster.h"
-#include "SpellInfo.h"
+#include "halls_of_origination.h"
 
 namespace HallsOfOrigination::Setesh
 {
 enum Spells
 {
-    SPELL_CHAOS_BOLT                    = 77069,
-    SPELL_CHAOS_BLAST                   = 76674, // Forcecast player to summon npc that Setesh fires missle at.
-    SPELL_SEED_OF_CHAOS                 = 76888,
-    SPELL_REIGN_OF_CHAOS                = 77023,
-    SPELL_CHANNEL_CHAOS_PORTAL          = 76784,
+    SPELL_CHAOS_BOLT               = 77069,
+    SPELL_CHAOS_BLAST              = 76674,
+    SPELL_CHAOS_BLAST_MISSILE      = 76676,
+    SPELL_CHAOS_BLAST_AURA         = 76681,
+    SPELL_SEED_OF_CHAOS            = 76888,
+    SPELL_SEED_OF_CHAOS_VISUAL     = 76865,
+    SPELL_SEED_OF_CHAOS_EXPLOSION  = 76870,
+    SPELL_REIGN_OF_CHAOS           = 77023,
+    SPELL_REIGN_OF_CHAOS_AURA      = 77026,
+    SPELL_CHANNEL_CHAOS_PORTAL     = 76784,
+    SPELL_NIGHTMARE_PORTAL_VISUAL  = 76714,
+    SPELL_SUMMON_VOID_SENTINEL     = 77242,
+    SPELL_SUMMON_VOID_SEEKER       = 77271,
+    SPELL_SUMMON_VOID_WURM_1       = 77272,
+    SPELL_SUMMON_VOID_WURM_2       = 79439,
+    SPELL_VOID_BARRIER             = 76959,
+    SPELL_CHARGED_FISTS            = 77238,
+    SPELL_ANTI_MAGIC_PRISON        = 76903
+};
 
-    // Chaos Blast
-    SPELL_CHAOS_BLAST_ME                = 76737, // Tells Setesh to launch missle at it.
-    SPELL_CHAOS_BLAST_MISSLE            = 76676,
-    SPELL_CHAOS_BLAST_AURA              = 76681,
-
-    // Seed of Chaos
-    SPELL_SEED_OF_CHAOS_DUMMY           = 76865,
-    SPELL_SEED_OF_CHAOS_EXPLOSION       = 76870,
-
-    // Void Rift
-    SPELL_VOID_RIFT                     = 73699,
-
-    // Chaos Portal
-    SPELL_DUMMY_AURA                    = 94562, // Using random dummy aura without effect - for Setesh to target the correct portal.
-    SPELL_NIGHTMARE_PORTAL_VISUAL       = 76714,
-    SPELL_SUMMON_VOID_SENTINEL          = 77242, // summons 41208
-    SPELL_SUMMON_VOID_SEEKER            = 77271, // summons 41148
-    SPELL_SUMMON_VOID_WYRM_1            = 77272, // summons 41212
-    SPELL_SUMMON_VOID_WYRM_2            = 79439, // summons 41212
-
-    // Add Stalker
-    SPELL_CHANNEL_SUMMON_ADDS           = 77607
+enum Creatures
+{
+    NPC_REIGN_OF_CHAOS             = 41168,
+    NPC_VOID_SENTINEL              = 41208,
+    NPC_VOID_SEEKER                = 41148,
+    NPC_VOID_WURM                  = 41212
 };
 
 enum Events
 {
-    // Ammunae
     EVENT_CHAOS_PORTAL = 1,
-    EVENT_CONTINUE_FIGHT,
     EVENT_CHAOS_BLAST,
     EVENT_SEED_OF_CHAOS,
-    EVENT_REIGN_OF_CHAOS,    
-
-    // Chaos Portal
-    EVENT_CAST_VISUAL,
-    EVENT_SUMMON_WAVE_1,
-    EVENT_SUMMON_WAVE_2,
-    EVENT_SUMMON_WAVE_3,
-    EVENT_SUMMON_WAVE_RANDOM
+    EVENT_REIGN_OF_CHAOS,
+    EVENT_SECOND_WAVE,
+    EVENT_THIRD_WAVE,
+    EVENT_EXTRA_WAVE,
+    EVENT_CHARGED_FISTS,
+    EVENT_ANTI_MAGIC_PRISON
 };
 
 enum Actions
 {
-    ACTION_SETESH_ATTACK
-};
-enum Faction
-{
-    FACTION_ENEMY_14        = 14,
-    FACTION_ENEMY_16        = 16
-};
-
-enum Phases
-{
-    PHASE_FIGHT             = 1,
-    PHASE_CHAOS_PORTAL      = 2
-};
-
-enum Points
-{
-    POINT_CHANNEL_CHAOS_PORTAL,
-    POINT_GROUND
+    ACTION_OPEN_PORTAL = 1,
+    ACTION_CLOSE_PORTAL
 };
 
 enum Texts
 {
-    SAY_DEATH               = 0,
-    SAY_AGGRO               = 1,
-    SAY_SPECIAL             = 2,
-    SAY_PLAYER_KILL         = 3
+    SAY_AGGRO,
+    SAY_SPECIAL,
+    SAY_PLAYER_KILL,
+    SAY_DEATH
 };
 
-class NPCEntryPred
+enum Points
 {
-public:
-    NPCEntryPred(uint32 entry) : _entry(entry) { }
+    POINT_PORTAL = 1,
+    POINT_GROUND
+};
 
-    bool operator()(Unit* unit) const { return unit->GetEntry() == _entry; }
+struct boss_setesh : public BossAI
+{
+    boss_setesh(Creature* creature) : BossAI(creature, DATA_SETESH) { }
+
+    void AttackStart(Unit* victim) override
+    {
+        AttackStartCaster(victim, 32.0f);
+    }
+
+    void JustEngagedWith(Unit* who) override
+    {
+        BossAI::JustEngagedWith(who);
+        instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
+        Talk(SAY_AGGRO);
+        events.ScheduleEvent(EVENT_CHAOS_PORTAL, 5s);
+        events.ScheduleEvent(EVENT_CHAOS_BLAST, 15s);
+        events.ScheduleEvent(EVENT_SEED_OF_CHAOS, 20s);
+        events.ScheduleEvent(EVENT_REIGN_OF_CHAOS, 28s);
+    }
+
+    void EnterEvadeMode(EvadeReason /*why*/) override
+    {
+        _EnterEvadeMode();
+        Disengage();
+        summons.DespawnAll();
+        _DespawnAtEvade();
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        Disengage();
+        _JustDied();
+        Talk(SAY_DEATH);
+    }
+
+    void KilledUnit(Unit* victim) override
+    {
+        if (victim->IsPlayer())
+            Talk(SAY_PLAYER_KILL, victim);
+    }
+
+    void JustSummoned(Creature* summon) override
+    {
+        summons.RemoveNotExisting();
+        summons.Summon(summon);
+        if (summon->GetEntry() == NPC_SETESH_CHAOS_BLAST)
+        {
+            _blast = summon->GetGUID();
+            DoCastSelf(SPELL_CHAOS_BLAST_MISSILE, true);
+        }
+    }
+
+    ObjectGuid GetGUID(int32 id) const override
+    {
+        if (id == SPELL_CHANNEL_CHAOS_PORTAL)
+            return _portal;
+        if (id == SPELL_CHAOS_BLAST_MISSILE)
+            return _blast;
+        return ObjectGuid::Empty;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim() || !CheckInRoom())
+            return;
+
+        events.Update(diff);
+        if (_portal)
+        {
+            UpdatePortal(diff);
+            return;
+        }
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        switch (events.ExecuteEvent())
+        {
+            case EVENT_CHAOS_PORTAL:
+                if (me->HasUnitState(UNIT_STATE_ROOT) || !ChoosePortal())
+                    events.Repeat(2s);
+                return;
+            case EVENT_CHAOS_BLAST:
+                DoCastSelf(SPELL_CHAOS_BLAST);
+                events.Repeat(18s, 23s);
+                return;
+            case EVENT_SEED_OF_CHAOS:
+                DoCastSelf(SPELL_SEED_OF_CHAOS);
+                events.Repeat(22s, 27s);
+                return;
+            case EVENT_REIGN_OF_CHAOS:
+                DoCastSelf(SPELL_REIGN_OF_CHAOS);
+                events.Repeat(42s, 48s);
+                return;
+        }
+
+        // Setesh attacks random players with Chaos Bolt in place of swinging.
+        if (me->isAttackReady())
+        {
+            if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 40.0f, true))
+            {
+                me->SetFacingToObject(target);
+                me->SetTarget(target->GetGUID());
+                DoCast(target, SPELL_CHAOS_BOLT);
+            }
+            me->resetAttackTimer();
+        }
+    }
 
 private:
-    uint32 _entry;
-};
-
-// 39732 Setesh <Construct of Destruction>
-class boss_setesh : public CreatureScript
-{
-    public:
-        boss_setesh() : CreatureScript("boss_setesh") { }
-
-        struct boss_seteshAI : public BossAI
-        {
-            boss_seteshAI(Creature* creature) : BossAI(creature, DATA_SETESH) { }
-
-            void JustEngagedWith(Unit* who) override
-            {
-                BossAI::JustEngagedWith(who);
-                Talk(SAY_AGGRO);
-                instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
-                
-                events.ScheduleEvent(EVENT_CHAOS_PORTAL, Seconds(5));
-                events.ScheduleEvent(EVENT_CHAOS_BLAST, Seconds(15));
-                events.ScheduleEvent(EVENT_SEED_OF_CHAOS, Seconds(20));
-                events.ScheduleEvent(EVENT_REIGN_OF_CHAOS, Seconds(30));
-            }
-
-            void KilledUnit(Unit* victim) override
-            {
-                if (victim->GetTypeId() == TYPEID_PLAYER)
-                    Talk(SAY_PLAYER_KILL);
-            }
-
-            void EnterEvadeMode(EvadeReason /*why*/) override
-            {
-                _EnterEvadeMode();
-                me->SetReactState(REACT_AGGRESSIVE);
-                CleanUp();
-            }
-
-            void JustDied(Unit* /*who*/) override
-            {
-                instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-                _JustDied();
-                Talk(SAY_DEATH);
-            }
-
-            void JustSummoned(Creature* summon) override
-            {
-                BossAI::JustSummoned(summon);
-
-                switch (summon->GetEntry())
-                {
-                    case NPC_SETESH_VOID_RIFT:
-                        summon->CastSpell((Unit*)nullptr, SPELL_VOID_RIFT, true);
-                        break;
-                    default:
-                        break;
-                }
-            }
-
-            void MovementInform(uint32 type, uint32 pointId) override
-            {
-                if (type != POINT_MOTION_TYPE && type != EFFECT_MOTION_TYPE)
-                    return;
-
-                switch (pointId)
-                {
-                    case POINT_CHANNEL_CHAOS_PORTAL:
-                        if (Unit* npcChaosPortal = SelectTarget(SELECT_TARGET_MINDISTANCE, 0, 0.0f, false, true, SPELL_DUMMY_AURA))
-                            DoCast(npcChaosPortal, SPELL_CHANNEL_CHAOS_PORTAL);
-                        events.ScheduleEvent(EVENT_CONTINUE_FIGHT, Seconds(5));
-                        break;
-                    default:
-                        break;
-                }
-
-                
-            }
-
-            void DoAction(int32 action) override
-            {
-                if (action != ACTION_SETESH_ATTACK)
-                    return;
-
-                // Start attacking
-                me->SetReactState(REACT_AGGRESSIVE);
-                events.SetPhase(PHASE_FIGHT);
-            }
-
-            void UpdateAI(uint32 diff) override
-            {
-                if (!UpdateVictim() || !CheckInRoom())
-                    return;
-
-                events.Update(diff);
-
-                if (me->HasUnitState(UNIT_STATE_CASTING) || events.IsInPhase(PHASE_CHAOS_PORTAL))
-                    return;
-
-                while(uint32 eventId = events.ExecuteEvent())
-                {
-                    switch (eventId)
-                    {
-                        case EVENT_CHAOS_PORTAL:
-                            StartChaosPortalPhase();
-                            events.Repeat(Seconds(45));
-                            break;
-                        case EVENT_CHAOS_BLAST:
-                            DoCast(SPELL_CHAOS_BLAST);
-                            events.Repeat(Seconds(20));
-                            break;
-                        case EVENT_SEED_OF_CHAOS:
-                            DoCast(SPELL_SEED_OF_CHAOS);
-                            events.Repeat(Seconds(40));
-                            break;
-                        default:
-                            break;
-                    }
-
-                    if (me->HasUnitState(UNIT_STATE_CASTING))
-                        return;
-                }
-
-                // Journal: Setesh casts Chaos Bolt at random players instead of performing a melee attack.
-                if (events.IsInPhase(PHASE_CHAOS_PORTAL) || !me->isAttackReady())
-                    return;
-
-                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 40.0f, true))
-                {
-                    me->SetTarget(target->GetGUID());
-                    DoCast(target, SPELL_CHAOS_BOLT);
-                    me->resetAttackTimer();
-                }
-            }
-
-        private:
-            void StartChaosPortalPhase()
-            {
-                Unit* npcChaosPortal = SelectTarget(SELECT_TARGET_MAXDISTANCE, 0, NPCEntryPred(NPC_SETESH_CHAOS_PORTAL));
-                if (!npcChaosPortal)
-                    return;
-
-                events.SetPhase(PHASE_CHAOS_PORTAL);
-
-                me->SetReactState(REACT_PASSIVE);
-                me->InterruptNonMeleeSpells(true);
-                me->AttackStop();
-
-                Talk(SAY_SPECIAL);
-
-                // Walk towards chaos portal.
-                npcChaosPortal->CastSpell((Unit*)nullptr, SPELL_DUMMY_AURA, true);
-                me->GetMotionMaster()->MoveCloserAndStop(POINT_CHANNEL_CHAOS_PORTAL, npcChaosPortal, 18.0f);
-            }
-
-            void CleanUp()
-            {
-                std::list<Creature*> units;
-                GetCreatureListWithEntryInGrid(units, me, NPC_SETESH_CHAOS_BLAST, 200.0f);
-                for (std::list<Creature*>::iterator itr = units.begin(); itr != units.end(); ++itr)
-                    (*itr)->DespawnOrUnsummon();
-
-                units.clear();
-                GetCreatureListWithEntryInGrid(units, me, NPC_SETESH_CHAOS_SEED, 200.0f);
-                for (std::list<Creature*>::iterator itr = units.begin(); itr != units.end(); ++itr)
-                    (*itr)->DespawnOrUnsummon();
-            }
-        };
-
-        CreatureAI* GetAI(Creature* creature) const
-        {
-            return new boss_seteshAI(creature);
-        }
-};
-
-// 41041 Chaos Blast
-class npc_setesh_chaos_blast : public CreatureScript
-{
-public:
-    npc_setesh_chaos_blast() : CreatureScript("npc_setesh_chaos_blast") { }
-
-    struct npc_setesh_chaos_blastAI : public ScriptedAI
+    bool ChoosePortal()
     {
-        npc_setesh_chaos_blastAI(Creature* creature) : ScriptedAI(creature) { }
+        // Dormant portals are static spawns and never appear on the threat list.
+        std::list<Creature*> portals;
+        me->GetCreatureListWithEntryInGrid(portals, NPC_SETESH_CHAOS_PORTAL, 100.0f);
+        portals.remove_if([](Creature* portal) { return !portal->IsAlive() || portal->HasAura(SPELL_NIGHTMARE_PORTAL_VISUAL); });
+        if (portals.empty())
+            return false;
 
-        void Reset() override
-        {
-            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
-            if (InstanceScript* instance = me->GetInstanceScript())
-                if (Creature* setesh = instance->GetCreature(DATA_SETESH))
-                    setesh->CastSpell(me, SPELL_CHAOS_BLAST_MISSLE, true);
-        }
+        if (portals.size() > 1)
+            portals.remove_if([this](Creature* portal) { return portal->GetGUID() == _lastPortal; });
 
-        void SpellHit(WorldObject* /*caster*/, const SpellInfo* spellInfo) override
+        Creature* portal = Trinity::Containers::SelectRandomContainerElement(portals);
+        _portal = portal->GetGUID();
+        _channeling = false;
+        _portalTimer = 15s;
+        Talk(SAY_SPECIAL);
+        me->SetReactState(REACT_PASSIVE);
+        me->AttackStop();
+        me->GetMotionMaster()->Clear();
+        me->GetMotionMaster()->MoveCloserAndStop(POINT_PORTAL, portal, 14.0f);
+        return true;
+    }
+
+    void UpdatePortal(uint32 diff)
+    {
+        _portalTimer -= Milliseconds(diff);
+        Creature* portal = ObjectAccessor::GetCreature(*me, _portal);
+        if (portal && portal->IsAlive())
         {
-            if (spellInfo->Id != SPELL_CHAOS_BLAST_MISSLE)
+            if (!_channeling && me->GetExactDist2d(portal) <= 15.0f)
+            {
+                me->GetMotionMaster()->Clear();
+                me->StopMoving();
+                me->SetFacingToObject(portal);
+                if (DoCastSelf(SPELL_CHANNEL_CHAOS_PORTAL) == SPELL_CAST_OK)
+                {
+                    _channeling = true;
+                    _portalTimer = 5s;
+                }
+            }
+
+            if (_portalTimer > 0ms)
                 return;
 
-            DoCastSelf(SPELL_CHAOS_BLAST_AURA);
+            if (_channeling)
+            {
+                portal->AI()->DoAction(ACTION_OPEN_PORTAL);
+                _lastPortal = _portal;
+            }
         }
-    };
 
-    CreatureAI* GetAI(Creature* creature) const override
+        _portal.Clear();
+        me->SetReactState(REACT_AGGRESSIVE);
+        events.ScheduleEvent(EVENT_CHAOS_PORTAL, _channeling ? 24s : 2s);
+    }
+
+    void Disengage()
     {
-        return GetHallsOfOriginationAI<npc_setesh_chaos_blastAI>(creature);
+        instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        std::list<Creature*> portals;
+        me->GetCreatureListWithEntryInGrid(portals, NPC_SETESH_CHAOS_PORTAL, 120.0f);
+        for (Creature* portal : portals)
+            if (portal->IsAlive())
+                portal->AI()->DoAction(ACTION_CLOSE_PORTAL);
+    }
+
+    ObjectGuid _portal;
+    ObjectGuid _lastPortal;
+    ObjectGuid _blast;
+    Milliseconds _portalTimer = 0ms;
+    bool _channeling = false;
+};
+
+struct npc_setesh_chaos_portal : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void Reset() override
+    {
+        _events.Reset();
+        me->RemoveAurasDueToSpell(SPELL_NIGHTMARE_PORTAL_VISUAL);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+        me->SetImmuneToPC(true);
+        me->SetFullHealth();
+        me->SetCorpseDelay(1);
+        me->SetRespawnDelay(1);
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action == ACTION_CLOSE_PORTAL)
+        {
+            Reset();
+            return;
+        }
+
+        if (action != ACTION_OPEN_PORTAL)
+            return;
+
+        DoCastSelf(SPELL_NIGHTMARE_PORTAL_VISUAL, true);
+        if (me->GetMap()->IsHeroic())
+        {
+            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+            me->SetImmuneToPC(false);
+            DoCastSelf(SPELL_SUMMON_VOID_SENTINEL, true);
+            _events.ScheduleEvent(EVENT_SECOND_WAVE, 6s);
+        }
+        else
+        {
+            SummonWurms();
+            _events.ScheduleEvent(EVENT_SECOND_WAVE, 12s);
+        }
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        _events.Reset();
+    }
+
+    void JustSummoned(Creature* summon) override
+    {
+        if (Creature* setesh = me->GetInstanceScript()->GetCreature(DATA_SETESH))
+            setesh->AI()->JustSummoned(summon);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+        switch (_events.ExecuteEvent())
+        {
+            case EVENT_SECOND_WAVE:
+                if (me->GetMap()->IsHeroic())
+                {
+                    SummonWurms();
+                    _events.ScheduleEvent(EVENT_THIRD_WAVE, 10s);
+                }
+                else
+                {
+                    DoCastSelf(SPELL_SUMMON_VOID_SEEKER, true);
+                    _events.ScheduleEvent(EVENT_THIRD_WAVE, 15s);
+                }
+                break;
+            case EVENT_THIRD_WAVE:
+                if (me->GetMap()->IsHeroic())
+                {
+                    DoCastSelf(SPELL_SUMMON_VOID_SEEKER, true);
+                    _events.ScheduleEvent(EVENT_EXTRA_WAVE, 15s);
+                }
+                else
+                {
+                    DoCastSelf(SPELL_SUMMON_VOID_SENTINEL, true);
+                    Reset();
+                }
+                break;
+            case EVENT_EXTRA_WAVE:
+                if (urand(0, 1))
+                    DoCastSelf(SPELL_SUMMON_VOID_SEEKER, true);
+                else
+                    SummonWurms();
+                _events.Repeat(15s);
+                break;
+        }
+    }
+
+private:
+    void SummonWurms()
+    {
+        DoCastSelf(SPELL_SUMMON_VOID_WURM_1, true);
+        DoCastSelf(SPELL_SUMMON_VOID_WURM_2, true);
+    }
+
+    EventMap _events;
+};
+
+struct npc_setesh_void_add : public ScriptedAI
+{
+    npc_setesh_void_add(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        if (me->GetEntry() == NPC_VOID_SENTINEL)
+        {
+            // The shield is permanent. Starting its indefinite channel would
+            // prevent the sentinel from swinging or casting Charged Fists.
+            me->AddAura(SPELL_VOID_BARRIER, me);
+            _events.ScheduleEvent(EVENT_CHARGED_FISTS, 4s, 6s);
+        }
+        else if (me->GetEntry() == NPC_VOID_SEEKER)
+        {
+            me->MakeInterruptable(true);
+            _events.ScheduleEvent(EVENT_ANTI_MAGIC_PRISON, 3s, 5s);
+        }
+
+        DoZoneInCombat();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        switch (_events.ExecuteEvent())
+        {
+            case EVENT_CHARGED_FISTS:
+                DoCastSelf(SPELL_CHARGED_FISTS);
+                _events.Repeat(22s, 26s);
+                break;
+            case EVENT_ANTI_MAGIC_PRISON:
+                DoCastVictim(SPELL_ANTI_MAGIC_PRISON);
+                _events.Repeat(14s, 18s);
+                break;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    EventMap _events;
+};
+
+// Force casts put some hazards under the targeted player. Keep those in
+// the boss's summon list too so they disappear on a wipe or a kill.
+static void TrackHazard(Creature* hazard, Unit* summoner)
+{
+    if (summoner->GetEntry() != BOSS_SETESH)
+        if (Creature* setesh = hazard->GetInstanceScript()->GetCreature(DATA_SETESH))
+            setesh->AI()->JustSummoned(hazard);
+}
+
+struct npc_setesh_chaos_blast : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+        TrackHazard(me, summoner);
+        me->m_Events.AddEventAtOffset([blast = me]()
+        {
+            blast->CastSpell(blast, SPELL_CHAOS_BLAST_AURA, true);
+        }, 5s);
     }
 };
 
-// 41126 Chaos Seed
-class npc_setesh_chaos_seed : public CreatureScript
+struct npc_setesh_reign_of_chaos : public PassiveAI
 {
-public:
-    npc_setesh_chaos_seed() : CreatureScript("npc_setesh_chaos_seed") { }
+    using PassiveAI::PassiveAI;
 
-    struct npc_setesh_chaos_seedAI : public ScriptedAI
+    void IsSummonedBy(Unit* summoner) override
     {
-        npc_setesh_chaos_seedAI(Creature* creature) : ScriptedAI(creature)
-        {
-            me->SetDisableGravity(true);
-            me->SetFloatValue(UNIT_FIELD_BOUNDINGRADIUS, 7.0f);
-            me->SetFloatValue(UNIT_FIELD_COMBATREACH, 7.0f);
-            me->SetFaction(FACTION_FRIENDLY);
+        TrackHazard(me, summoner);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+        DoCastSelf(SPELL_REIGN_OF_CHAOS_AURA, true);
+        me->DespawnOrUnsummon(5s);
+    }
+};
 
-            DoCastSelf(SPELL_SEED_OF_CHAOS_DUMMY);
+struct npc_setesh_chaos_seed : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+        me->SetDisableGravity(true);
+        DoCastSelf(SPELL_SEED_OF_CHAOS_VISUAL, true);
+        Position ground = me->GetPosition();
+        ground.m_positionZ = me->GetMap()->GetHeight(me->GetPhaseShift(), ground, true, 30.0f);
+        if (ground.GetPositionZ() <= INVALID_HEIGHT)
+        {
+            me->DespawnOrUnsummon();
+            return;
         }
+        me->GetMotionMaster()->MovePoint(POINT_GROUND, ground, false, 3.0f);
+    }
 
-        void Reset() override
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == POINT_MOTION_TYPE && id == POINT_GROUND)
         {
-            // Simulate slow fall
-            float x = me->GetPositionX();
-            float y = me->GetPositionY();
-            float z = me->GetPositionZ();
-            Position dest = { x, y, me->GetMap()->GetWaterOrGroundLevel(me->GetPhaseShift(), x, y, z) };
-            const uint32 pathSize = 1;
-            const Position path[pathSize] = { dest };
-            me->GetMotionMaster()->MoveSmoothPath(POINT_GROUND, path, pathSize, true, true);
-        }
-
-        void MovementInform(uint32 type, uint32 pointId) override
-        {
-            if (type != FLIGHT_MOTION_TYPE || pointId != POINT_GROUND)
-                return;
-
             me->SetDisableGravity(false);
-            me->SetFaction(FACTION_ENEMY_14);
+            _armed = true;
         }
+    }
 
-        void JustEngagedWith(Unit* /*who*/) override
-        {
-            DoCast(SPELL_SEED_OF_CHAOS_EXPLOSION);
-
-            me->RemoveAurasDueToSpell(SPELL_SEED_OF_CHAOS_DUMMY);
-            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
-            me->DespawnOrUnsummon(Seconds(15));
-        }
-    };
-
-    CreatureAI* GetAI(Creature* creature) const override
+    void UpdateAI(uint32 diff) override
     {
-        return GetHallsOfOriginationAI<npc_setesh_chaos_seedAI>(creature);
+        if (!_armed)
+            return;
+
+        _timer -= Milliseconds(diff);
+        if (_timer > 0ms)
+            return;
+
+        _timer = 200ms;
+        if (me->SelectNearestPlayer(3.0f))
+        {
+            _armed = false;
+            me->SetFaction(14);
+            me->RemoveAurasDueToSpell(SPELL_SEED_OF_CHAOS_VISUAL);
+            DoCastSelf(SPELL_SEED_OF_CHAOS_EXPLOSION, true);
+            me->DespawnOrUnsummon(15s);
+        }
+    }
+
+private:
+    bool _armed = false;
+    Milliseconds _timer = 0ms;
+};
+
+// 76674 - Chaos Blast
+class spell_setesh_chaos_blast : public SpellScript
+{
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        Unit* caster = GetCaster();
+        targets.remove_if([caster](WorldObject* target) { return !target->IsPlayer() || caster->GetExactDist2d(target) < 15.0f; });
+        Trinity::Containers::RandomResize(targets, 1);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_setesh_chaos_blast::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
     }
 };
 
-// 41055 Chaos Portal - add waves:
-//  - Normal: 1) 2x Void Wyrm  2) Void Seeker  3) Void Sentinel
-//  - Heroic: 1) Void Sentinel 2) 2x Void Wyrm 3) Void Seeker   4+) Void Seeker or 2x Void Wyrm
-class npc_setesh_chaos_portal : public CreatureScript
+// 76676 - Chaos Blast missile
+// 76784 - Channel Chaos Portal
+class spell_setesh_target : public SpellScript
 {
-public:
-    npc_setesh_chaos_portal() : CreatureScript("npc_setesh_chaos_portal") { }
-
-    struct npc_setesh_chaos_portalAI : public ScriptedAI
+    void FilterTargets(std::list<WorldObject*>& targets)
     {
-        npc_setesh_chaos_portalAI(Creature* creature) : ScriptedAI(creature) { }
-
-        void Reset() override
+        if (Creature* setesh = GetCaster()->ToCreature())
         {
-            events.Reset();
-            me->SetFaction(FACTION_ENEMY_14);
-            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+            ObjectGuid guid = setesh->AI()->GetGUID(GetSpellInfo()->Id);
+            targets.remove_if([guid](WorldObject* target) { return target->GetGUID() != guid; });
         }
+    }
 
-        void SpellHit(WorldObject* caster, const SpellInfo* spellInfo) override
-        {
-            if (!caster || !caster->IsUnit() || spellInfo->Id != SPELL_CHANNEL_CHAOS_PORTAL)
-                return;
-
-            caster->ToUnit()->InterruptNonMeleeSpells(true, SPELL_CHANNEL_CHAOS_PORTAL);
-            me->RemoveAurasDueToSpell(SPELL_DUMMY_AURA);
-            events.ScheduleEvent(EVENT_CAST_VISUAL, Seconds(1));
-        }
-
-        void JustDied(Unit* /*who*/) override
-        {
-            events.Reset();
-            me->SetRespawnTime(0);
-        }
-
-        void UpdateAI(uint32 diff) override
-        {
-            if (events.Empty())
-                return;
-
-            events.Update(diff);
-
-            if (me->HasUnitState(UNIT_STATE_CASTING))
-                return;
-
-            while (uint32 eventId = events.ExecuteEvent())
-            {
-                switch (eventId)
-                {
-                    case EVENT_CAST_VISUAL:
-                        DoCast(SPELL_NIGHTMARE_PORTAL_VISUAL);
-                        if (IsHeroic())
-                            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
-                        events.ScheduleEvent(EVENT_SUMMON_WAVE_1, Seconds(4));
-                        break;
-                    case EVENT_SUMMON_WAVE_1: // Also make Setesh attack.
-                        if (InstanceScript* instance = me->GetInstanceScript())
-                            if (Creature* setesh = instance->GetCreature(DATA_SETESH))
-                                setesh->GetAI()->DoAction(ACTION_SETESH_ATTACK);
-                         if (!IsHeroic()) // Normal
-                            SummonVoidWyrms();
-                        else // Heroic
-                            SummonVoidSentinel();
-                        events.ScheduleEvent(EVENT_SUMMON_WAVE_2, !IsHeroic() ? Seconds(12) : Seconds(6));
-                        break;
-                    case EVENT_SUMMON_WAVE_2:
-                        if (!IsHeroic()) // Normal
-                            SummonVoidSeeker();
-                        else // Heroic
-                            SummonVoidWyrms();
-                        events.ScheduleEvent(EVENT_SUMMON_WAVE_3, !IsHeroic() ? Seconds(15) : Seconds(10));
-                        break;
-                    case EVENT_SUMMON_WAVE_3:
-                        if (!IsHeroic()) // Normal
-                            SummonVoidSentinel();
-                        else // Heroic
-                            SummonVoidSeeker();
-                        // Normal: automatically closes after 3 waves of adds.
-                        // Heroic: must be destroyed, summons more adds every 15 seconds after 3 waves.
-                        if (!IsHeroic())
-                            me->DespawnOrUnsummon(Seconds(5), Seconds(1));
-                        else
-                            events.ScheduleEvent(EVENT_SUMMON_WAVE_RANDOM, Seconds(15));
-                        break;
-                    case EVENT_SUMMON_WAVE_RANDOM: // Heroic only.
-                        if (urand(0,1)) // 50% chance
-                            SummonVoidSeeker();
-                        else
-                            SummonVoidWyrms();
-                        events.Repeat(Seconds(15));
-                        break;
-                    default:
-                        break;
-                }
-            }
-        }
-
-    private:
-        void SummonAreaDamage()
-        {
-            if (Unit* npcSeteshAddStalker = SelectTarget(SELECT_TARGET_RANDOM, 200.0f, NPCEntryPred(NPC_SETESH_ADD_STALKER)))
-                npcSeteshAddStalker->CastSpell(me, SPELL_CHANNEL_SUMMON_ADDS);
-        }
-
-        // Adds
-        void SummonVoidWyrms() { SummonAreaDamage(); DoCast(SPELL_SUMMON_VOID_WYRM_1); DoCast(SPELL_SUMMON_VOID_WYRM_2); }
-        void SummonVoidSeeker() { SummonAreaDamage(); DoCast(SPELL_SUMMON_VOID_SEEKER); }
-        void SummonVoidSentinel() { SummonAreaDamage(); DoCast(SPELL_SUMMON_VOID_SENTINEL); }
-
-        EventMap events;
-    };
-
-    CreatureAI* GetAI(Creature* creature) const override
+    void Register() override
     {
-        return GetHallsOfOriginationAI<npc_setesh_chaos_portalAI>(creature);
+        OnObjectAreaTargetSelect.Register(&spell_setesh_target::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
     }
 };
 
-// 76674 Chaos Blast
-class spell_setesh_chaos_blast : public SpellScriptLoader
+// 76888 - Seed of Chaos
+class spell_setesh_seed_of_chaos : public SpellScript
 {
-public:
-    spell_setesh_chaos_blast() : SpellScriptLoader("spell_setesh_chaos_blast") { }
-
-    class spell_setesh_chaos_blast_SpellScript : public SpellScript
+    void SetDest(SpellDestination& dest)
     {
-        void FilterTargets(std::list<WorldObject*>& unitList)
-        {
-            if (unitList.empty())
-                return;
+        dest.RelocateOffset({ 0.0f, 0.0f, 15.0f, 0.0f });
+    }
 
-            Unit* caster = GetCaster();
-            unitList.remove_if([caster](WorldObject* player) { return caster->IsWithinDist(player, 15.0f); });
-            Trinity::Containers::RandomResize(unitList, 1);
-        }
-
-        void Register() override
-        {
-            OnObjectAreaTargetSelect.Register(&spell_setesh_chaos_blast_SpellScript::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
-        }
-    };
-
-    SpellScript* GetSpellScript() const override
+    void Register() override
     {
-        return new spell_setesh_chaos_blast_SpellScript();
+        OnDestinationTargetSelect.Register(&spell_setesh_seed_of_chaos::SetDest, EFFECT_0, TARGET_DEST_DEST_RANDOM);
+    }
+};
+
+// 77061 - Reign of Chaos
+class spell_setesh_reign_of_chaos : public SpellScript
+{
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        // The triggered search spell is limited to 20 yards, even when
+        // Setesh has moved to a portal across the room from the party.
+        targets.clear();
+        if (Creature* setesh = GetCaster()->ToCreature())
+            if (Unit* target = setesh->AI()->SelectTarget(SELECT_TARGET_RANDOM, 0, 80.0f, true))
+                targets.push_back(target);
+    }
+
+    void PlaceBubble(SpellEffIndex effIndex)
+    {
+        // 77060 resolves an area of enemies relative to the forced caster,
+        // putting the second bubble on Setesh instead of the chosen player.
+        PreventHitDefaultEffect(effIndex);
+        if (Player* player = GetHitPlayer())
+            GetCaster()->SummonCreature(NPC_REIGN_OF_CHAOS, player->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 5s);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_setesh_reign_of_chaos::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
+        OnEffectHitTarget.Register(&spell_setesh_reign_of_chaos::PlaceBubble, EFFECT_0, SPELL_EFFECT_FORCE_CAST);
     }
 };
 }
@@ -528,9 +600,14 @@ void AddSC_boss_setesh()
 {
     using namespace HallsOfOrigination;
     using namespace HallsOfOrigination::Setesh;
-    new boss_setesh();
-    new npc_setesh_chaos_blast();
-    new npc_setesh_chaos_seed();
-    new npc_setesh_chaos_portal();
-    new spell_setesh_chaos_blast();
+    RegisterHallsOfOriginationCreatureAI(boss_setesh);
+    RegisterHallsOfOriginationCreatureAI(npc_setesh_chaos_portal);
+    RegisterHallsOfOriginationCreatureAI(npc_setesh_void_add);
+    RegisterHallsOfOriginationCreatureAI(npc_setesh_chaos_blast);
+    RegisterHallsOfOriginationCreatureAI(npc_setesh_chaos_seed);
+    RegisterHallsOfOriginationCreatureAI(npc_setesh_reign_of_chaos);
+    RegisterSpellScript(spell_setesh_chaos_blast);
+    RegisterSpellScript(spell_setesh_target);
+    RegisterSpellScript(spell_setesh_seed_of_chaos);
+    RegisterSpellScript(spell_setesh_reign_of_chaos);
 }

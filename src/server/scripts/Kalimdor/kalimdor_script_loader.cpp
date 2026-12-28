@@ -135,7 +135,7 @@ void AddSC_boss_earthrager_ptah();
 void AddSC_boss_anraphet();
 void AddSC_boss_ammunae();
 void AddSC_boss_isiset();
-//void AddSC_boss_setesh();
+void AddSC_boss_setesh();
 void AddSC_boss_rajh();
 void AddSC_vortex_pinnacle();                //Vortex Pinnacle
 void AddSC_instance_vortex_pinnacle();
@@ -317,7 +317,7 @@ void AddKalimdorScripts()
     AddSC_boss_anraphet();
     AddSC_boss_ammunae();
     AddSC_boss_isiset();
-    //AddSC_boss_setesh();
+    AddSC_boss_setesh();
     AddSC_boss_rajh();
     AddSC_vortex_pinnacle();                // Vortex Pinnacle
     AddSC_instance_vortex_pinnacle();
