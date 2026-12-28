@@ -2233,6 +2233,8 @@ GameObject* WorldObject::SummonGameObject(uint32 entry, Position const& pos, Qua
     }
 
     PhasingHandler::InheritPhaseShift(go, this);
+    // Apply the summoner's private visibility before AddToMap sends creates.
+    go->SetPrivateObjectOwner(GetPrivateObjectOwner());
 
     go->SetRespawnTime(respawnTime);
     if (GetTypeId() == TYPEID_PLAYER || (GetTypeId() == TYPEID_UNIT && summonType == GO_SUMMON_TIMED_OR_CORPSE_DESPAWN)) //not sure how to handle this

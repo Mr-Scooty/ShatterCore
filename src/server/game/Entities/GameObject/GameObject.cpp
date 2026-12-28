@@ -1620,7 +1620,8 @@ bool GameObject::IsAlwaysVisibleFor(WorldObject const* seer) const
     if (WorldObject::IsAlwaysVisibleFor(seer))
         return true;
 
-    if (!seer)
+    // The normal friendly-owner exception must not expose private props.
+    if (!seer || !CheckPrivateObjectOwnerVisibility(seer))
         return false;
 
     // Always seen by owner and friendly units

@@ -356,8 +356,7 @@ struct npc_uldum_tipping_camera : ChamberCameraAI
 
         Position pos { dest->target_X, dest->target_Y, dest->target_Z, dest->target_Orientation };
         QuaternionData rotation = QuaternionData::fromEulerAnglesZYX(pos.GetOrientation(), 0.f, 0.f);
-        if (GameObject* rubble = me->SummonGameObject(spell->Effects[0].MiscValue, pos, rotation, 20))
-            rubble->SetPrivateObjectOwner(me->GetPrivateObjectOwner());
+        me->SummonGameObject(spell->Effects[0].MiscValue, pos, rotation, 20);
     }
 
     void Fall(uint32 entry, uint32 sound, std::initializer_list<uint32> impacts)
@@ -635,10 +634,7 @@ struct npc_uldum_orbs_camera : ChamberCameraAI
             player->ChangeSeat(1);
             Position const top { -9261.f, -1553.f, 215.83f };
             if (GameObject* beam = me->SummonGameObject(GO_OBELISK_BEAM, top, QuaternionData(), 12))
-            {
-                beam->SetPrivateObjectOwner(me->GetPrivateObjectOwner());
                 beam->SetVisibilityDistanceOverride(VisibilityDistanceType::Gigantic);
-            }
             me->SetFacingTo(me->GetAngle(top));
         });
         At(17s, [this](Player*)
