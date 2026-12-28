@@ -127,6 +127,7 @@ struct boss_glubtok : public BossAI
     void Reset() override
     {
         _Reset();
+        _defeated = false;
         me->SetCanDualWield(true);
     }
 
@@ -238,12 +239,14 @@ struct boss_glubtok : public BossAI
 
     void UpdateAI(uint32 diff) override
     {
-        if (!UpdateVictim())
+        // The overload must finish even if the last target leaves combat
+        // or Glubtok was casting when the lethal hit landed.
+        if (!_defeated && !UpdateVictim())
             return;
 
         events.Update(diff);
 
-        if (me->HasUnitState(UNIT_STATE_CASTING))
+        if (!_defeated && me->HasUnitState(UNIT_STATE_CASTING))
             return;
 
         while (uint32 eventId = events.ExecuteEvent())
@@ -340,7 +343,7 @@ struct boss_glubtok : public BossAI
                         if (Creature* bunny = creature->FindNearestCreature(NPC_GENERAL_PURPOSE_DUMMY_JMF, 5.0f, true))
                             bunny->CastSpell(bunny, SPELL_ARCANE_OVERLOAD_EXPLOSION);
                     }, 1s + 600ms);
-                    break;
+                    return;
                 }
                 default:
                     break;

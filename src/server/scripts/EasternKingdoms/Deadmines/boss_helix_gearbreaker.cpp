@@ -265,7 +265,9 @@ struct boss_helix_gearbreaker : public BossAI
     {
         // Helix cannot die while he is protected by his Lumbering Oaf
         if (damage >= me->GetHealth() && me->HasAura(SPELL_OAFGUARD))
-            damage = me->GetHealth() - 1;
+            if (Creature* oaf = instance->GetCreature(DATA_LUMBERING_OAF))
+                if (oaf->IsAlive())
+                    damage = me->GetHealth() - 1;
     }
 
     void SpellHitTarget(WorldObject* target, SpellInfo const* spell) override

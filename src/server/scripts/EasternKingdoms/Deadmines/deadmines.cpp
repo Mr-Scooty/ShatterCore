@@ -65,10 +65,12 @@ struct npc_deadmines_defias_watcher : public ScriptedAI
             me->GetThreatManager().ClearAllThreat();
             me->CombatStop();
             me->SetFaction(FACTION_CONTROLLABLE);
-            DoCastSelf(SPELL_ON_FIRE);
-            DoCastAOE(SPELL_ENERGIZE);
-            me->setRegeneratingHealth(false);
             _isOnFire = true;
+            me->setRegeneratingHealth(false);
+            // Even a lethal hit during Cleave must deliver this machine's charge.
+            me->InterruptNonMeleeSpells(true);
+            DoCastSelf(SPELL_ON_FIRE, true);
+            DoCastAOE(SPELL_ENERGIZE, true);
         }
     }
 
