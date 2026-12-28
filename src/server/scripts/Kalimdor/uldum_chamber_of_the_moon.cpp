@@ -635,10 +635,7 @@ struct npc_uldum_moon_activation : SceneCameraAI
             player->ChangeSeat(1);
             Position const top = { -8998.3f, -10.6f, 297.6f };
             if (GameObject* beam = me->SummonGameObject(GO_OBELISK_BEAM, top, QuaternionData(), 12))
-            {
-                beam->SetPrivateObjectOwner(me->GetPrivateObjectOwner());
                 beam->SetVisibilityDistanceOverride(VisibilityDistanceType::Gigantic);
-            }
             me->SetFacingTo(me->GetAngle(top));
         });
         At(15s, [this](Player*)

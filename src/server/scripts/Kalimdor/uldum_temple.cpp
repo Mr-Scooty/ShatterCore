@@ -175,10 +175,7 @@ struct npc_uldum_temple_camera : SceneCameraAI
 
         Position pos { -9300.f, 464.f, 242.82f, 4.71f };
         if (GameObject* chest = me->SummonGameObject(GO_COFFER, pos, QuaternionData::fromEulerAnglesZYX(pos.GetOrientation(), 0.f, 0.f), 150))
-        {
-            chest->SetPrivateObjectOwner(player->GetGUID());
             _chest = chest->GetGUID();
-        }
 
         player->ChangeSeat(0);
         me->GetMotionMaster()->MovePoint(0, -9287.f, 430.f, 248.f, false, 4.f);
@@ -559,10 +556,7 @@ struct npc_uldum_three_if_by_air : SceneCameraAI
 
         Position chest { -9300.f, 464.f, 242.82f, 4.71f };
         if (GameObject* coffer = me->SummonGameObject(GO_COFFER, chest, QuaternionData::fromEulerAnglesZYX(chest.GetOrientation(), 0.f, 0.f), 60))
-        {
-            coffer->SetPrivateObjectOwner(player->GetGUID());
             _coffer = coffer->GetGUID();
-        }
 
         // The first client camera mode looks across the three launchers.
         me->NearTeleportTo(-9347.05f, 494.786f, 250.592f, 5.72f);

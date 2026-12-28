@@ -121,10 +121,7 @@ struct npc_uldum_powder_keg_camera : SceneCameraAI
         Position pos { target->target_X, target->target_Y, target->target_Z, target->target_Orientation };
         QuaternionData rotation = QuaternionData::fromEulerAnglesZYX(pos.GetOrientation(), 0.f, 0.f);
         if (GameObject* chest = me->SummonGameObject(spell->Effects[0].MiscValue, pos, rotation, 30))
-        {
-            chest->SetPrivateObjectOwner(me->GetPrivateObjectOwner());
             _footlockers[index] = chest->GetGUID();
-        }
     }
 
     Creature* Prop(uint32 entry, Position const& pos)
