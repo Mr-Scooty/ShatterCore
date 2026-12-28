@@ -328,6 +328,101 @@ private:
     Milliseconds _elapsed = 0ms;
     bool _arrived = false;
 };
+
+enum Lockdown
+{
+    QUEST_LOCKDOWN             = 28193,
+    QUEST_GREAT_ESCAPE         = 28194,
+    AREA_SCHNOTTZ_HOSTEL       = 5700,
+    NPC_WRITER                 = 47984,
+    NPC_SOCIALITE              = 47989,
+    SPELL_GUEST_CREDIT         = 89193,
+    SPELL_SEE_CAPTIVES         = 89216,
+    SPELL_UNIFORM_POOF         = 89224,
+    MODEL_WRITER_UNIFORM       = 35930,
+    POINT_BACK_DOOR            = 1,
+    SAY_ACT_NATURAL            = 0
+};
+
+struct npc_uldum_schnottz_guests : PassiveAI
+{
+    npc_uldum_schnottz_guests(Creature* creature) : PassiveAI(creature) { }
+
+    void MoveInLineOfSight(Unit* who) override
+    {
+        if (Player* player = who->ToPlayer())
+            if (player->GetAreaId() == AREA_SCHNOTTZ_HOSTEL && player->IsAlive() &&
+                player->GetQuestStatus(QUEST_LOCKDOWN) == QUEST_STATUS_INCOMPLETE &&
+                me->IsWithinDistInMap(player, 12.f) && me->GetDistanceZ(player) < 3.f)
+                me->CastSpell(player, SPELL_GUEST_CREDIT, true);
+    }
+};
+
+// 89225 - Keep the prisoners in the hostel for other visitors. The
+// individual summon spells carry their own positions and private owner.
+class spell_uldum_the_great_escape : public SpellScript
+{
+    void ReleaseGuests(SpellEffIndex /*index*/)
+    {
+        Player* player = GetHitPlayer();
+        if (!player || !player->GetQuestRewardStatus(QUEST_GREAT_ESCAPE))
+            return;
+
+        for (uint32 spell : { 89218, 89219, 89220, 89221, 89222, 89223 })
+            player->CastSpell(player, spell, true);
+        player->RemoveAurasDueToSpell(SPELL_SEE_CAPTIVES);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget.Register(&spell_uldum_the_great_escape::ReleaseGuests, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
+struct npc_uldum_escaping_guest : PassiveAI
+{
+    npc_uldum_escaping_guest(Creature* creature) : PassiveAI(creature) { }
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        if (me->GetEntry() < NPC_WRITER || me->GetEntry() > NPC_SOCIALITE)
+            return;
+
+        // The six uniform displays are in the same order as the six
+        // escaping guests. Each template also has a civilian display.
+        uint32 index = me->GetEntry() - NPC_WRITER;
+        static constexpr uint32 CivilianDisplays[] = { 35633, 35666, 35468, 35473, 35481, 35636 };
+        me->SetDisplayId(CivilianDisplays[index]);
+        _scheduler.Schedule(1s, [this, index](TaskContext)
+        {
+            me->CastSpell(me, SPELL_UNIFORM_POOF, true);
+            me->SetDisplayId(MODEL_WRITER_UNIFORM + index);
+        });
+        if (me->GetEntry() == NPC_WRITER)
+            _scheduler.Schedule(2s, [this](TaskContext) { Talk(SAY_ACT_NATURAL); });
+
+        _scheduler.Schedule(5s + index * 700ms, [this](TaskContext)
+        {
+            me->SetWalk(true);
+            me->GetMotionMaster()->MovePoint(POINT_BACK_DOOR, -10674.f, 1104.f, 24.3f);
+        });
+        me->DespawnOrUnsummon(30s);
+    }
+
+    void MovementInform(uint32 type, uint32 point) override
+    {
+        if (type == POINT_MOTION_TYPE && point == POINT_BACK_DOOR)
+            me->DespawnOrUnsummon(500ms);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+    }
+
+private:
+    TaskScheduler _scheduler;
+};
 }
 
 void AddSC_uldum_schnottz_landing()
@@ -340,4 +435,7 @@ void AddSC_uldum_schnottz_landing()
     RegisterCreatureAI(npc_uldum_slacking_laborer);
     RegisterCreatureAI(npc_uldum_burning_command_post);
     RegisterCreatureAI(npc_uldum_schnottz_escort);
+    RegisterCreatureAI(npc_uldum_schnottz_guests);
+    RegisterSpellScript(spell_uldum_the_great_escape);
+    RegisterCreatureAI(npc_uldum_escaping_guest);
 }
