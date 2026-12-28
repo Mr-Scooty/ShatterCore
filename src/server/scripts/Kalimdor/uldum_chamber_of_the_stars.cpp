@@ -517,16 +517,227 @@ struct npc_uldum_tipping_camera : ChamberCameraAI
         player->CastSpell(player, SPELL_RATTLED, true);
     }
 };
+
+enum DoTheHonors
+{
+    NPC_MORNING_STAR         = 46195,
+    NPC_EVENING_STAR         = 46196,
+    NPC_SHOOTING_STAR        = 46197,
+    NPC_NORTH_STAR           = 46198,
+    NPC_OBELISK_CREDIT       = 46283,
+    NPC_ORBS_CLONE           = 46287,
+
+    GO_OBELISK_BEAM          = 206040,
+    SPELL_SUMMON_ORBS_CLONE  = 86266,
+    SPELL_SUMMON_ORBS_CAMERA = 86268,
+    SPELL_CLONE_APPEARANCE   = 86270,
+    SPELL_STAR_POWER         = 87397,
+    SPELL_COLLAPSING_STAR    = 87405,
+    SPELL_SIPHON_STARS       = 89317,
+    SPELL_FADE_TO_BLACK      = 89321,
+    SPELL_OBELISK_CAMERA     = 89322,
+    SPELL_TELEPORT_PLAYER    = 89349,
+    SPELL_LANDING_CAMERA     = 89351
+};
+
+// 89314 - The item spell checks proximity to the Ancient Mechanism.
+class spell_uldum_orbs_of_the_stars : public AuraScript
+{
+    void Activate(AuraEffect const*, AuraEffectHandleModes)
+    {
+        if (!GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired))
+            return;
+
+        if (Player* player = GetTarget()->ToPlayer())
+            if (player->IsAlive() && player->GetQuestStatus(QUEST_DO_THE_HONORS) == QUEST_STATUS_INCOMPLETE)
+                StartChamberScene(player, SPELL_SUMMON_ORBS_CAMERA);
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove.Register(&spell_uldum_orbs_of_the_stars::Activate, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+struct npc_uldum_orbs_camera : ChamberCameraAI
+{
+    npc_uldum_orbs_camera(Creature* creature) : ChamberCameraAI(creature, QUEST_DO_THE_HONORS, SPELL_CHAMBER_PHASE, Complete) { }
+
+    void Start(Player* player) override
+    {
+        if (Creature* image = SpawnAtSpell(SPELL_SUMMON_ORBS_CLONE))
+        {
+            player->CastSpell(image, SPELL_CLONE_APPEARANCE, true);
+            image->SetDisplayId(player->GetNativeDisplayId());
+            image->HandleEmoteCommand(EMOTE_ONESHOT_SPELL_CAST_OMNI);
+        }
+        if (Creature* center = SpawnAtSpell(SPELL_SUMMON_STAFF_TARGET))
+            center->SetDisableGravity(true);
+        Focus(NPC_ORBS_CLONE);
+
+        // Follow the sockets around the mechanism in the order in
+        // which the orbs are released from the player's hands.
+        struct Socket
+        {
+            uint32 Entry;
+            Position Pos;
+        };
+        static Socket const sockets[] =
+        {
+            { NPC_MORNING_STAR,  { -9222.12f, -1585.54f, -151.63f } },
+            { NPC_EVENING_STAR,  { -9221.30f, -1519.86f, -151.63f } },
+            { NPC_SHOOTING_STAR, { -9300.03f, -1519.07f, -151.63f } },
+            { NPC_NORTH_STAR,    { -9300.80f, -1584.73f, -151.63f } }
+        };
+        Milliseconds delay = 1800ms;
+        for (Socket const& socket : sockets)
+        {
+            At(delay, [this, socket](Player*)
+            {
+                if (Creature* image = Actor(NPC_ORBS_CLONE))
+                {
+                    image->SetFacingTo(image->GetAngle(socket.Pos));
+                    image->HandleEmoteCommand(EMOTE_ONESHOT_SPELL_CAST);
+                    Position origin = image->GetPosition();
+                    origin.m_positionZ += 1.6f;
+                    if (Creature* star = Spawn(socket.Entry, origin))
+                    {
+                        star->SetDisableGravity(true);
+                        star->SetDisplayId(31105); // Titan orb
+                        star->GetMotionMaster()->MoveJumpWithGravity(socket.Pos, star->GetExactDist(socket.Pos) / 2.f, 19.29f);
+                    }
+                }
+            });
+            delay += 1200ms;
+        }
+        At(4s, [this](Player*)
+        {
+            me->GetMotionMaster()->MovePoint(0, -9196.f, -1552.f, -145.f, false, 11.f);
+            Focus(NPC_STAFF_TARGET);
+        });
+        At(8s, [this](Player*)
+        {
+            if (Creature* center = Actor(NPC_STAFF_TARGET))
+            {
+                center->CastSpell(center, SPELL_STAR_POWER, true);
+                center->CastSpell(center, SPELL_COLLAPSING_STAR, true);
+                center->CastSpell(center, SPELL_SIPHON_STARS, true);
+            }
+        });
+        At(13s, [this](Player*) { DoCastSelf(SPELL_FADE_TO_BLACK, true); });
+        At(15s, [this](Player*)
+        {
+            me->CastStop();
+            DoCastSelf(SPELL_OBELISK_CAMERA, true);
+        });
+        At(16s, [this](Player* player)
+        {
+            player->ChangeSeat(1);
+            Position const top { -9261.f, -1553.f, 215.83f };
+            if (GameObject* beam = me->SummonGameObject(GO_OBELISK_BEAM, top, QuaternionData(), 12))
+            {
+                beam->SetPrivateObjectOwner(me->GetPrivateObjectOwner());
+                beam->SetVisibilityDistanceOverride(VisibilityDistanceType::Gigantic);
+            }
+            me->SetFacingTo(me->GetAngle(top));
+        });
+        At(17s, [this](Player*)
+        {
+            me->GetMotionMaster()->MovePoint(0, -9343.f, -1596.f, 197.f, false, 11.f);
+        });
+        At(23s, [this](Player*) { DoCastSelf(SPELL_FADE_TO_BLACK, true); });
+        At(25s, [this](Player*) { DoCastSelf(SPELL_LANDING_CAMERA, true); });
+        EndAt(26s);
+    }
+
+    void ClearActors() override
+    {
+        me->RemoveAllGameObjects();
+        SceneCameraAI::ClearActors();
+    }
+
+    static void Complete(Player* player)
+    {
+        player->KilledMonsterCredit(NPC_OBELISK_CREDIT);
+        player->CastSpell(player, SPELL_TELEPORT_PLAYER, true);
+    }
+};
+
+// 89360 summons this copy when the player turns in Do the Honors.
+struct npc_uldum_harrison_departure : PassiveAI
+{
+    npc_uldum_harrison_departure(Creature* creature) : PassiveAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player || player->GetQuestStatus(QUEST_DO_THE_HONORS) != QUEST_STATUS_REWARDED)
+        {
+            me->DespawnOrUnsummon(1ms);
+            return;
+        }
+
+        me->SetPrivateObjectOwner(player->GetGUID());
+        me->SetFacingToObject(player);
+        Talk(0, player);
+        _scheduler.Schedule(4s, [this](TaskContext) { Talk(1); });
+        _scheduler.Schedule(8s, [this](TaskContext)
+        {
+            Talk(2);
+            me->HandleEmoteCommand(EMOTE_ONESHOT_POINT);
+        });
+        _scheduler.Schedule(12s, [this](TaskContext)
+        {
+            Talk(3);
+            me->HandleEmoteCommand(EMOTE_ONESHOT_WAVE);
+        });
+        _scheduler.Schedule(14s, [this](TaskContext)
+        {
+            me->GetMotionMaster()->MovePoint(0, -9467.f, -1467.f, 69.3f);
+            me->DespawnOrUnsummon(8s);
+        });
+    }
+
+    void UpdateAI(uint32 diff) override { _scheduler.Update(diff); }
+
+private:
+    TaskScheduler _scheduler;
+};
+
+// A login cannot restore the private camera. The phase can outlive it,
+// including while looking down on the obelisk from high above the ground.
+class player_uldum_chamber : public PlayerScript
+{
+public:
+    player_uldum_chamber() : PlayerScript("player_uldum_chamber") { }
+
+    void OnPlayerLogin(Player* player) override
+    {
+        if (!player->HasAura(SPELL_CHAMBER_PHASE) || player->GetVehicle())
+            return;
+
+        player->RemoveAurasDueToSpell(SPELL_CHAMBER_PHASE);
+        if (player->GetMapId() == 1 && player->GetExactDist2d(-9261.f, -1553.f) < 225.f &&
+            player->GetQuestStatus(QUEST_BY_THE_LIGHT_OF_THE_STARS) == QUEST_STATUS_REWARDED &&
+            player->GetQuestStatus(QUEST_DO_THE_HONORS) != QUEST_STATUS_REWARDED &&
+            player->GetQuestStatus(QUEST_DO_THE_HONORS) != QUEST_STATUS_COMPLETE)
+            player->NearTeleportTo(-9188.f, -1554.f, -172.56f, 0.f);
+    }
+};
 }
 
 void AddSC_uldum_chamber_of_the_stars()
 {
     using namespace Uldum::Stars;
     new at_uldum_chamber_of_the_stars();
+    new player_uldum_chamber();
     RegisterCreatureAI(npc_uldum_schnottz_scout);
     RegisterSpellScript(spell_uldum_aggro_protectors);
     RegisterSpellScript(spell_uldum_reveal_watchers);
     RegisterCreatureAI(npc_uldum_staff_camera);
     RegisterCreatureAI(npc_uldum_harrison_chamber);
     RegisterCreatureAI(npc_uldum_tipping_camera);
+    RegisterSpellScript(spell_uldum_orbs_of_the_stars);
+    RegisterCreatureAI(npc_uldum_orbs_camera);
+    RegisterCreatureAI(npc_uldum_harrison_departure);
 }
