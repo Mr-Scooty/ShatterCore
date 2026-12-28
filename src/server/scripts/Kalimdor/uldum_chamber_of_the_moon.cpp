@@ -16,9 +16,13 @@
  */
 
 #include "ScriptMgr.h"
+#include "Group.h"
+#include "ScriptedCreature.h"
 #include "ScriptedGossip.h"
 #include "SmartAI.h"
+#include "SpellScript.h"
 #include "uldum_scene.h"
+#include <map>
 
 namespace Uldum::ChamberOfTheMoon
 {
@@ -26,6 +30,7 @@ enum Chamber
 {
     QUEST_SCHNOTTZ_SO_FAST         = 28402,
     QUEST_BAD_DATAS               = 28403,
+    QUEST_ILL_DO_IT_BY_HAND       = 28404,
     NPC_ANCESTRAL_GUARDIAN        = 48518,
     NPC_JONES_ARRIVAL             = 49462,
     SPELL_ESCORT_INITIALIZE        = 84473,
@@ -114,7 +119,7 @@ public:
 
     void OnPlayerQuestStatusChange(Player* player, uint32 questId) override
     {
-        if ((questId != QUEST_SCHNOTTZ_SO_FAST && questId != QUEST_BAD_DATAS) || !player->IsInWorld() || player->GetZoneId() != 5034)
+        if ((questId != QUEST_SCHNOTTZ_SO_FAST && questId != QUEST_BAD_DATAS && questId != QUEST_ILL_DO_IT_BY_HAND) || !player->IsInWorld() || player->GetZoneId() != 5034)
             return;
 
         if (questId == QUEST_SCHNOTTZ_SO_FAST && player->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE && player->IsAlive() &&
@@ -351,6 +356,198 @@ private:
     Milliseconds _elapsed = 0ms;
     bool _atPool = false;
 };
+
+enum ByHand
+{
+    NPC_TITANIC_GUARDIAN           = 48437,
+    NPC_LUNAR_CRYSTAL              = 48529,
+    SPELL_LUNAR_CRYSTAL            = 90344,
+    SPELL_LUNAR_HEART              = 90393,
+    SPELL_LUNAR_STRIKE             = 90434,
+    SPELL_RELEASE_ENERGY           = 90439
+};
+
+Position const GuardianPosition = { -9034.f, -68.f, -21.57f, 1.10f };
+Position const Crystals[] =
+{
+    { -9026.f, -64.f, -21.57f, 1.1f },
+    { -9036.f, -60.f, -21.56f, 1.1f },
+    { -9040.f, -72.f, -21.59f, 1.1f }
+};
+
+bool InEncounter(WorldObject const* guardian, Player const* player)
+{
+    return player && guardian->CheckPrivateObjectOwnerVisibility(player) &&
+        player->GetQuestStatus(QUEST_ILL_DO_IT_BY_HAND) == QUEST_STATUS_INCOMPLETE;
+}
+
+struct npc_uldum_jones_at_pool : PassiveAI
+{
+    npc_uldum_jones_at_pool(Creature* creature) : PassiveAI(creature) { }
+
+    void QuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == QUEST_ILL_DO_IT_BY_HAND)
+        {
+            Talk(0, player);
+            Start(player);
+        }
+    }
+
+    void Start(Player* player)
+    {
+        ObjectGuid owner = player->GetGroup() ? player->GetGroup()->GetGUID() : player->GetGUID();
+        // The accept hook can run in the same update as the proximity
+        // check, before the new summon can be found by a grid search.
+        auto itr = _guardians.find(owner);
+        if (itr != _guardians.end())
+            if (Creature* existing = ObjectAccessor::GetCreature(*me, itr->second))
+                if (existing->IsAlive())
+                    return;
+
+        if (Creature* guardian = me->SummonCreature(NPC_TITANIC_GUARDIAN, GuardianPosition, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 7s, 0, owner))
+            _guardians[owner] = guardian->GetGUID();
+    }
+
+    void SummonedCreatureDespawn(Creature* summon) override
+    {
+        auto itr = _guardians.find(summon->GetPrivateObjectOwner());
+        if (itr != _guardians.end() && itr->second == summon->GetGUID())
+            _guardians.erase(itr);
+    }
+
+    // Players can return to the pool after dying, leaving the chamber or
+    // logging in with the quest already in their log.
+    void UpdateAI(uint32 diff) override
+    {
+        if (_check > diff)
+        {
+            _check -= diff;
+            return;
+        }
+
+        _check = 3000;
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, 150.f);
+        for (Player* player : players)
+            if (player->IsAlive() && player->GetQuestStatus(QUEST_ILL_DO_IT_BY_HAND) == QUEST_STATUS_INCOMPLETE)
+                Start(player);
+    }
+
+private:
+    std::map<ObjectGuid, ObjectGuid> _guardians;
+    uint32 _check = 1000;
+};
+
+struct npc_uldum_guardian_of_the_moon : PassiveAI
+{
+    npc_uldum_guardian_of_the_moon(Creature* creature) : PassiveAI(creature), _crystals(me) { }
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        me->setActive(true);
+        me->SetControlled(true, UNIT_STATE_ROOT);
+        DoCastSelf(SPELL_LUNAR_STRIKE, true);
+        for (Position const& pos : Crystals)
+            me->SummonCreature(NPC_LUNAR_CRYSTAL, pos, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 3s, 0, me->GetPrivateObjectOwner());
+    }
+
+    void JustSummoned(Creature* crystal) override
+    {
+        _crystals.Summon(crystal);
+        // Both templates are flagged unkillable. Use the death notifications
+        // of these private summons to sever each link exactly once.
+        crystal->SetUnkillable(false);
+        crystal->CastSpell(crystal, SPELL_LUNAR_CRYSTAL, true);
+        crystal->CastSpell(me, SPELL_LUNAR_HEART, true);
+    }
+
+    void SummonedCreatureDies(Creature* summon, Unit* /*killer*/) override
+    {
+        if (!me->IsAlive() || summon->GetEntry() != NPC_LUNAR_CRYSTAL)
+            return;
+
+        // Each broken connection costs the construct 35% of its maximum
+        // health, including a crystal pulled away from the platform.
+        if (++_broken == std::size(Crystals))
+            me->SetUnkillable(false);
+        DoCastSelf(SPELL_RELEASE_ENERGY, true);
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, 150.f);
+        for (Player* player : players)
+            if (InEncounter(me, player) && (player->IsAlive() || !player->GetCorpse()))
+                player->KilledMonsterCredit(NPC_TITANIC_GUARDIAN);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_check > diff)
+        {
+            _check -= diff;
+            return;
+        }
+
+        _check = 1000;
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, 160.f);
+        if (std::none_of(players.begin(), players.end(), [this](Player* player) { return InEncounter(me, player) && player->IsAlive(); }))
+        {
+            _crystals.DespawnAll();
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        if (!me->HasAura(SPELL_LUNAR_STRIKE))
+            DoCastSelf(SPELL_LUNAR_STRIKE, true);
+    }
+
+private:
+    SummonList _crystals;
+    uint8 _broken = 0;
+    uint32 _check = 1000;
+};
+
+struct npc_uldum_lunar_crystal : ScriptedAI
+{
+    npc_uldum_lunar_crystal(Creature* creature) : ScriptedAI(creature) { }
+
+    bool CanAIAttack(Unit const* target) const override
+    {
+        return InEncounter(me, target->GetCharmerOrOwnerPlayerOrPlayerItself());
+    }
+
+    void JustEngagedWith(Unit* target) override
+    {
+        std::list<Creature*> crystals;
+        me->GetCreatureListWithEntryInGrid(crystals, NPC_LUNAR_CRYSTAL, 80.f);
+        for (Creature* crystal : crystals)
+            if (crystal != me && crystal->IsAlive() && !crystal->IsEngaged() && crystal->GetPrivateObjectOwner() == me->GetPrivateObjectOwner())
+                crystal->EngageWithTarget(target);
+    }
+};
+
+// Ground impacts from one party's encounter cannot hit another party.
+class spell_uldum_lunar_strike : public SpellScript
+{
+    void Filter(std::list<WorldObject*>& targets)
+    {
+        Unit* guardian = GetCaster();
+        targets.remove_if([guardian](WorldObject* target)
+        {
+            Unit* unit = target->ToUnit();
+            return !unit || !InEncounter(guardian, unit->GetCharmerOrOwnerPlayerOrPlayerItself());
+        });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_uldum_lunar_strike::Filter, EFFECT_0, TARGET_UNIT_DEST_AREA_ENEMY);
+    }
+};
 }
 
 void AddSC_uldum_chamber_of_the_moon()
@@ -361,4 +558,8 @@ void AddSC_uldum_chamber_of_the_moon()
     RegisterCreatureAI(npc_uldum_jones_arrival);
     RegisterCreatureAI(npc_uldum_jones_at_crossroads);
     RegisterCreatureAI(npc_uldum_bad_datas);
+    RegisterCreatureAI(npc_uldum_jones_at_pool);
+    RegisterCreatureAI(npc_uldum_guardian_of_the_moon);
+    RegisterCreatureAI(npc_uldum_lunar_crystal);
+    RegisterSpellScript(spell_uldum_lunar_strike);
 }
