@@ -168,16 +168,15 @@ struct Watcher
 {
     uint32 Entry;
     uint32 SummonSpell;
-    uint32 MountSpell;
     float Facing;
 };
 
 static constexpr Watcher Watchers[] =
 {
-    { NPC_NORTH_WEST_WATCHER, 85019, 85142, 3.83972f },
-    { NPC_NORTH_EAST_WATCHER, 85885, 85887, 2.40855f },
-    { NPC_SOUTH_EAST_WATCHER, 85895, 85896, 0.69813f },
-    { NPC_SOUTH_WEST_WATCHER, 85907, 85908, 5.55015f }
+    { NPC_NORTH_WEST_WATCHER, 85019, 3.83972f },
+    { NPC_NORTH_EAST_WATCHER, 85885, 2.40855f },
+    { NPC_SOUTH_EAST_WATCHER, 85895, 0.69813f },
+    { NPC_SOUTH_WEST_WATCHER, 85907, 5.55015f }
 };
 
 static void StartChamberScene(Player* player, uint32 spell)
@@ -292,6 +291,232 @@ struct npc_uldum_staff_camera : ChamberCameraAI
         player->NearTeleportTo(-9184.f, -1550.f, -172.56f, 3.18f);
     }
 };
+
+enum TippingTheBalance
+{
+    MENU_HARRISON_IN_CHAMBER    = 12037,
+    NPC_HARRISON_CLIMB          = 45505,
+    NPC_CLONED_IMAGE            = 46120,
+    NPC_CHEST_TARGET            = 45742,
+    SPELL_SUMMON_CAMERA         = 85330,
+    SPELL_CLONE_ME              = 45204,
+    SPELL_PRE_TIPPING           = 85923,
+    SPELL_ROPE_TO_HAND          = 85051,
+    SPELL_ROPE_TO_CHEST         = 85316,
+    SPELL_ROPE_SWING            = 85323,
+    SPELL_DUST_EXPLOSION        = 85238,
+    SPELL_EXECUTION             = 85944,
+    SPELL_RATTLED               = 85953
+};
+
+static Position const ShelteredPosition = { -9145.f, -1520.f, -170.91f, 6.1f };
+
+struct npc_uldum_harrison_chamber : PassiveAI
+{
+    npc_uldum_harrison_chamber(Creature* creature) : PassiveAI(creature) { }
+
+    bool GossipSelect(Player* player, uint32 menuId, uint32 option) override
+    {
+        if (menuId != MENU_HARRISON_IN_CHAMBER || option != 0)
+            return false;
+
+        CloseGossipMenuFor(player);
+        if (player->GetQuestStatus(QUEST_TIPPING_THE_BALANCE) == QUEST_STATUS_INCOMPLETE)
+            StartChamberScene(player, SPELL_SUMMON_CAMERA);
+        return true;
+    }
+};
+
+struct npc_uldum_tipping_camera : ChamberCameraAI
+{
+    npc_uldum_tipping_camera(Creature* creature) : ChamberCameraAI(creature, QUEST_TIPPING_THE_BALANCE, SPELL_CHAMBER_PHASE, Complete) { }
+
+    // The original seat summon spells give the successive footholds
+    // on the statue. Use the same destinations for Harrison's jumps.
+    void Climb(uint32 spellId, float seconds, uint32 sound)
+    {
+        if (Creature* harrison = Actor(NPC_HARRISON_CLIMB))
+            if (SpellTargetPosition const* dest = sSpellMgr->GetSpellTargetPosition(spellId, EFFECT_0))
+            {
+                Position pos { dest->target_X, dest->target_Y, dest->target_Z };
+                // A point movement left active would resume after each jump.
+                harrison->GetMotionMaster()->Clear();
+                harrison->HandleEmoteCommand(EMOTE_ONESHOT_JUMPSTART);
+                harrison->GetMotionMaster()->MoveJumpWithGravity(pos, harrison->GetExactDist(pos) / seconds, 19.29f);
+                DoCastSelf(sound, true);
+            }
+    }
+
+    void Debris(uint32 spellId)
+    {
+        SpellInfo const* spell = sSpellMgr->GetSpellInfo(spellId);
+        SpellTargetPosition const* dest = sSpellMgr->GetSpellTargetPosition(spellId, EFFECT_0);
+        if (!spell || !dest)
+            return;
+
+        Position pos { dest->target_X, dest->target_Y, dest->target_Z, dest->target_Orientation };
+        QuaternionData rotation = QuaternionData::fromEulerAnglesZYX(pos.GetOrientation(), 0.f, 0.f);
+        if (GameObject* rubble = me->SummonGameObject(spell->Effects[0].MiscValue, pos, rotation, 20))
+            rubble->SetPrivateObjectOwner(me->GetPrivateObjectOwner());
+    }
+
+    void Fall(uint32 entry, uint32 sound, std::initializer_list<uint32> impacts)
+    {
+        if (Creature* watcher = Actor(entry))
+        {
+            Focus(entry);
+            watcher->RemoveAurasDueToSpell(SPELL_PRE_TIPPING);
+            watcher->CastSpell(watcher, SPELL_EXECUTION, true);
+            if (watcher->IsAlive())
+                watcher->KillSelf();
+        }
+        DoCastSelf(sound, true);
+        for (uint32 spell : impacts)
+            if (SpellTargetPosition const* dest = sSpellMgr->GetSpellTargetPosition(spell, EFFECT_0))
+                if (Creature* dust = me->SummonCreature(45686, { dest->target_X, dest->target_Y, dest->target_Z },
+                    TEMPSUMMON_TIMED_DESPAWN, 3s, 0, me->GetPrivateObjectOwner()))
+                    dust->CastSpell(dust, SPELL_DUST_EXPLOSION, true);
+    }
+
+    void Start(Player* player) override
+    {
+        SpawnWatchers();
+        for (Watcher const& watcher : Watchers)
+            if (Creature* actor = Actor(watcher.Entry))
+                actor->CastSpell(actor, SPELL_PRE_TIPPING, true);
+
+        if (Creature* staff = SpawnAtSpell(SPELL_SUMMON_STAFF_TARGET))
+        {
+            staff->SetDisableGravity(true);
+            if (Creature* image = Spawn(NPC_HARRISON_STAFF, staff->GetPosition()))
+                image->SetDisableGravity(true);
+        }
+        LightStaff();
+        if (Creature* harrison = Spawn(NPC_HARRISON_CLIMB, { -9186.f, -1554.f, -172.56f, 1.2f }))
+            harrison->SetDisableGravity(true);
+        if (Creature* image = Spawn(NPC_CLONED_IMAGE, player->GetPosition()))
+        {
+            player->CastSpell(image, SPELL_CLONE_ME, true);
+            image->SetDisplayId(player->GetNativeDisplayId());
+        }
+        for (uint32 spell : { 85302, 85338 }) // Hand and chest rope targets
+            if (Creature* target = SpawnAtSpell(spell))
+                target->SetDisableGravity(true);
+        Speak(NPC_HARRISON_CLIMB, 0, player);
+        Focus(NPC_HARRISON_CLIMB);
+        At(2s, [this](Player*)
+        {
+            Move(NPC_CLONED_IMAGE, ShelteredPosition, 8.f);
+            Move(NPC_HARRISON_CLIMB, { -9155.f, -1470.f, -170.91f }, 12.f);
+            me->GetMotionMaster()->MovePoint(0, -9172.f, -1482.f, -163.f, false, 7.f);
+        });
+        At(10s, [this](Player*)
+        {
+            if (Creature* image = Actor(NPC_CLONED_IMAGE))
+                image->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_COWER);
+            Focus(NPC_HARRISON_CLIMB);
+            Climb(85296, 1.1f, 87302);
+        });
+        At(11500ms, [this](Player*)
+        {
+            Climb(85300, 1.3f, 87304);
+            me->GetMotionMaster()->MovePoint(0, -9178.f, -1486.f, -130.f, false, 6.f);
+        });
+        At(13500ms, [this](Player*)
+        {
+            if (Creature* harrison = Actor(NPC_HARRISON_CLIMB))
+                harrison->CastSpell(harrison, SPELL_ROPE_TO_HAND, true);
+            DoCastSelf(87345, true);
+        });
+        At(14500ms, [this](Player*) { Climb(85302, 2.f, 87307); });
+        At(17s, [this](Player*) { Climb(85304, 1.2f, 87311); });
+        At(19s, [this](Player*)
+        {
+            Climb(85306, 1.3f, 87312);
+            Debris(85115);
+            me->GetMotionMaster()->MovePoint(0, -9177.f, -1446.f, -108.f, false, 9.f);
+        });
+        At(21s, [this](Player*) { Climb(85312, 1.4f, 87313); });
+        At(23s, [this](Player*)
+        {
+            if (Creature* harrison = Actor(NPC_HARRISON_CLIMB))
+            {
+                harrison->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK_THROWN);
+                harrison->CastSpell(harrison, SPELL_ROPE_TO_CHEST, true);
+            }
+            DoCastSelf(87331, true);
+            Focus(NPC_CHEST_TARGET);
+        });
+        At(27s, [](Player* player) { player->ChangeSeat(1); });
+        At(27500ms, [this](Player*)
+        {
+            me->CastStop();
+            me->NearTeleportTo(-9197.f, -1499.f, -145.f, 0.7f);
+        });
+        At(28s, [this](Player*)
+        {
+            Focus(NPC_HARRISON_CLIMB);
+            if (Creature* harrison = Actor(NPC_HARRISON_CLIMB))
+            {
+                // Swing out below the hand, then let go above the jump seat.
+                Position const swing[] =
+                {
+                    { -9157.f, -1465.f, -118.f }, { -9156.f, -1472.f, -141.f },
+                    { -9155.f, -1485.f, -156.f }, { -9156.f, -1497.f, -160.f },
+                    { -9163.73f, -1511.16f, -156.f }
+                };
+                harrison->CastSpell(harrison, SPELL_ROPE_SWING, true);
+                harrison->GetMotionMaster()->MoveSmoothPath(0, swing, std::size(swing), false, true, 15.f);
+            }
+            DoCastSelf(87340, true);
+        });
+        At(34s, [this](Player*)
+        {
+            if (Creature* harrison = Actor(NPC_HARRISON_CLIMB))
+            {
+                harrison->RemoveAurasDueToSpell(SPELL_ROPE_SWING);
+                harrison->GetMotionMaster()->MoveJumpWithGravity({ -9175.f, -1523.f, -172.56f }, 12.f, 19.29f);
+            }
+            Debris(85930);
+            Debris(85935);
+            Debris(85936);
+        });
+        At(36s, [this](Player*) { Fall(NPC_NORTH_WEST_WATCHER, 87319, { 85239, 85346, 85348 }); });
+        At(39s, [this](Player*)
+        {
+            me->NearTeleportTo(-9217.f, -1551.f, -144.f, 4.f);
+            me->CastStop();
+        });
+        At(40s, [this](Player*) { Fall(NPC_NORTH_EAST_WATCHER, 87348, { 85937, 85938 }); });
+        At(43s, [this](Player*) { Fall(NPC_SOUTH_EAST_WATCHER, 87349, { 85939, 85940, 85941 }); });
+        At(46s, [this](Player*) { Fall(NPC_SOUTH_WEST_WATCHER, 87350, { 85942, 85943 }); });
+        At(49s, [this](Player*)
+        {
+            me->NearTeleportTo(-9156.f, -1528.f, -166.f, 0.62f);
+            me->CastStop();
+        });
+        At(50s, [this](Player*)
+        {
+            Focus(NPC_CLONED_IMAGE);
+            if (Creature* image = Actor(NPC_CLONED_IMAGE))
+                image->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_STUN);
+        });
+        EndAt(53s);
+    }
+
+    void ClearActors() override
+    {
+        me->RemoveAllGameObjects();
+        SceneCameraAI::ClearActors();
+    }
+
+    static void Complete(Player* player)
+    {
+        player->KilledMonsterCredit(NPC_CHEST_TARGET);
+        player->NearTeleportTo(ShelteredPosition);
+        player->CastSpell(player, SPELL_RATTLED, true);
+    }
+};
 }
 
 void AddSC_uldum_chamber_of_the_stars()
@@ -302,4 +527,6 @@ void AddSC_uldum_chamber_of_the_stars()
     RegisterSpellScript(spell_uldum_aggro_protectors);
     RegisterSpellScript(spell_uldum_reveal_watchers);
     RegisterCreatureAI(npc_uldum_staff_camera);
+    RegisterCreatureAI(npc_uldum_harrison_chamber);
+    RegisterCreatureAI(npc_uldum_tipping_camera);
 }
