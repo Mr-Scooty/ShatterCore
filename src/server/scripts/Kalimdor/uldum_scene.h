@@ -63,7 +63,7 @@ public:
             PhasingHandler::InheritPhaseShift(me, player);
             player->RemoveAurasByType(SPELL_AURA_MOUNTED);
             if (!_boarded && !player->GetVehicle())
-                player->EnterVehicle(me, 0);
+                Board(player);
         });
         At(3s, [this](Player* player)
         {
@@ -128,6 +128,7 @@ public:
 
 protected:
     virtual bool CanStart(Player const* player) const { return player->GetQuestStatus(_quest) == QUEST_STATUS_INCOMPLETE; }
+    virtual void Board(Player* player) { player->EnterVehicle(me, 0); }
     virtual void Start(Player* player) = 0;
 
     template<class Action>
