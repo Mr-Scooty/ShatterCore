@@ -16,6 +16,7 @@
  */
 
 #include "ScriptMgr.h"
+#include "Containers.h"
 #include "GameObject.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
@@ -29,9 +30,11 @@
 #include "TaskScheduler.h"
 #include "TemporarySummon.h"
 #include "Vehicle.h"
+#include <array>
 #include <cmath>
 #include <iterator>
 #include <list>
+#include <map>
 #include <vector>
 
 namespace Uldum::FortuneAndGlory
@@ -47,8 +50,15 @@ enum Temple
     NPC_RIFLEMAN                = 47067,
     NPC_BALLOON                 = 47223,
     NPC_LADDER                  = 47224,
+    NPC_STATUE                  = 46644,
+    NPC_FOCUSED_LASER           = 46669,
+    NPC_SENSOR                  = 47048,
+    NPC_CHOPPER                 = 47221,
+    NPC_SUPPLIES                = 47222,
 
     GO_LANDSLIDE                = 206544,
+    GO_BERSERKING               = 206564,
+    GO_RESTORATION              = 206565,
 
     SPELL_STONEFORM             = 86985,
     SPELL_SWEEPING_ATTACK       = 87680,
@@ -58,6 +68,9 @@ enum Temple
     SPELL_SHADOW_STORM          = 87990,
     SPELL_SHOOT                 = 84837,
     SPELL_BOMB                  = 8858,
+    SPELL_LASER_LEFT            = 86956,
+    SPELL_LASER_RIGHT           = 87115,
+    SPELL_LASER_DAMAGE          = 64683,
 
     EVENT_SWEEPING_ATTACK       = 1,
     EVENT_FORCE_PUNCH           = 2,
@@ -198,6 +211,12 @@ struct npc_uldum_obsidian_colossus : ScriptedAI
     void JustSummoned(Creature* creature) override
     {
         _summons.Summon(creature);
+    }
+
+    void SummonedCreatureDies(Creature* summon, Unit* /*killer*/) override
+    {
+        if (_stage == Stage::Combat && summon->GetEntry() == NPC_CHOPPER)
+            DropSupplies(summon);
     }
 
     void SummonedCreatureDespawn(Creature* creature) override
@@ -372,11 +391,12 @@ private:
         _scene.CancelAll();
         _abilities.Reset();
         _summons.DespawnAll();
-        for (ObjectGuid guid : _barriers)
-            if (GameObject* rocks = ObjectAccessor::GetGameObject(*me, guid))
-                rocks->Delete();
-        _barriers.clear();
+        for (ObjectGuid guid : _objects)
+            if (GameObject* object = ObjectAccessor::GetGameObject(*me, guid))
+                object->Delete();
+        _objects.clear();
         _riflemen.clear();
+        _supplies.clear();
         _elapsed = 0ms;
         _presence = 0;
         _empty = 0;
@@ -512,6 +532,121 @@ private:
         });
     }
 
+    void FireLasers()
+    {
+        std::list<Creature*> statues;
+        me->GetCreatureListWithEntryInGrid(statues, NPC_STATUE, 100.f);
+        std::list<Creature*> sensors;
+        me->GetCreatureListWithEntryInGrid(sensors, NPC_SENSOR, 100.f);
+        for (Creature* statue : statues)
+        {
+            // The two rows face one another across the courtyard. Take
+            // turns sweeping towards the opposite wall.
+            if ((std::cos(statue->GetOrientation()) > 0.f) != _east)
+                continue;
+
+            std::vector<Creature*> nearWall, farWall;
+            for (Creature* sensor : sensors)
+            {
+                if (!statue->isInFront(sensor, 1.25f))
+                    continue;
+                if (statue->GetExactDist2d(sensor) <= 42.f)
+                    nearWall.push_back(sensor);
+                else if (statue->GetExactDist2d(sensor) >= 65.f)
+                    farWall.push_back(sensor);
+            }
+
+            if (nearWall.empty() || farWall.empty())
+                continue;
+
+            Creature* start = Trinity::Containers::SelectRandomContainerElement(nearWall);
+            Creature* end = Trinity::Containers::SelectRandomContainerElement(farWall);
+            if (Creature* laser = me->SummonCreature(NPC_FOCUSED_LASER, start->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 9s))
+            {
+                // The otherwise identical visuals have opposite lateral
+                // offsets in SpellVisual.dbc, one for each eye.
+                statue->CastSpell(laser, SPELL_LASER_LEFT, true);
+                statue->CastSpell(laser, SPELL_LASER_RIGHT, true);
+                laser->GetMotionMaster()->MovePoint(0, end->GetPosition(), false, start->GetExactDist(end) / 9.f);
+                _scene.Schedule(1s, [this, guid = laser->GetGUID()](TaskContext context)
+                {
+                    if (Creature* focus = Get(guid))
+                    {
+                        focus->CastSpell(focus, SPELL_LASER_DAMAGE, true);
+                        context.Repeat(1s);
+                    }
+                });
+            }
+        }
+        _east = !_east;
+    }
+
+    void LaunchChoppers()
+    {
+        // The second (and only) seat holds the crate below the chopper.
+        for (uint8 side = 0; side < 2; ++side)
+        {
+            Position pos = side ? Position(-8784.8f, 264.6f, 379.5f, 5.26f) : Position(-8702.4f, 282.7f, 376.3f, 5.47f);
+            Creature* chopper = me->SummonCreature(NPC_CHOPPER, pos, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 3s);
+            if (!chopper)
+                continue;
+
+            chopper->SetReactState(REACT_PASSIVE);
+            chopper->SetDisableGravity(true);
+            chopper->SetImmuneToNPC(true);
+            pos.m_positionZ -= 5.f;
+            if (Creature* crate = Actor(NPC_SUPPLIES, pos))
+            {
+                crate->SetDisableGravity(true);
+                crate->EnterVehicle(chopper, 1);
+                _supplies.emplace(chopper->GetGUID(), crate->GetGUID());
+            }
+
+            _scene.Schedule(500ms, [this, side, guid = chopper->GetGUID()](TaskContext context)
+            {
+                Creature* pilot = Get(guid);
+                if (!pilot || !pilot->IsAlive())
+                    return;
+
+                static Position const circuit[] =
+                {
+                    { -8702.f, 283.f, 349.f }, { -8718.f, 305.f, 353.f },
+                    { -8740.f, 311.f, 350.f }, { -8763.f, 296.f, 346.f },
+                    { -8785.f, 265.f, 350.f }, { -8760.f, 233.f, 353.f },
+                    { -8739.f, 226.f, 350.f }, { -8709.f, 250.f, 346.f }
+                };
+                std::array<Position, std::size(circuit)> path;
+                for (size_t i = 0; i < path.size(); ++i)
+                    path[i] = circuit[(i + side * path.size() / 2 + 1) % path.size()];
+                pilot->GetMotionMaster()->MoveSmoothPath(0, path.data(), path.size(), false, true, 10.f);
+                context.Repeat(27s);
+            });
+        }
+    }
+
+    void DropSupplies(Creature* chopper)
+    {
+        auto itr = _supplies.find(chopper->GetGUID());
+        if (itr == _supplies.end())
+            return;
+
+        Position ground = chopper->GetPosition();
+        ground.m_positionZ = 329.25f;
+        if (Creature* crate = Get(itr->second))
+        {
+            crate->ExitVehicle();
+            crate->GetMotionMaster()->MoveLand(0, ground, 16.f);
+            crate->DespawnOrUnsummon(1400ms);
+        }
+        _supplies.erase(itr);
+        _scene.Schedule(1400ms, [this, ground](TaskContext)
+        {
+            if (GameObject* buff = me->SummonGameObject(urand(0, 1) ? GO_RESTORATION : GO_BERSERKING,
+                ground, QuaternionData(), 90, GO_SUMMON_TIMED_DESPAWN))
+                _objects.push_back(buff->GetGUID());
+        });
+    }
+
     void Awaken()
     {
         Player* player = Participant(65.f);
@@ -527,10 +662,17 @@ private:
         {
             QuaternionData rotation = QuaternionData::fromEulerAnglesZYX(pos.GetOrientation(), 0.f, 0.f);
             if (GameObject* rocks = me->SummonGameObject(GO_LANDSLIDE, pos, rotation, 600))
-                _barriers.push_back(rocks->GetGUID());
+                _objects.push_back(rocks->GetGUID());
         }
 
         Talk(0);
+        LaunchChoppers();
+        _east = urand(0, 1);
+        _scene.Schedule(5s, [this](TaskContext context)
+        {
+            FireLasers();
+            context.Repeat(10s);
+        });
         _abilities.ScheduleEvent(EVENT_SWEEPING_ATTACK, 3s);
         me->SetImmuneToAll(false);
         me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_STUNNED);
@@ -555,7 +697,9 @@ private:
     ObjectGuid _balloon;
     ObjectGuid _ladder;
     std::vector<ObjectGuid> _riflemen;
-    std::vector<ObjectGuid> _barriers;
+    std::vector<ObjectGuid> _objects;
+    std::map<ObjectGuid, ObjectGuid> _supplies;
+    bool _east = false;
     Milliseconds _elapsed = 0ms;
     uint32 _presence = 0;
     uint8 _empty = 0;
@@ -618,6 +762,31 @@ class spell_uldum_sweeping_damage : public SpellScript
         OnObjectAreaTargetSelect.Register(&spell_uldum_sweeping_damage::Filter, EFFECT_0, TARGET_UNIT_DEST_AREA_ENEMY);
     }
 };
+
+// 23493 heals and restores mana using the caster's maximum values.
+// A trap has neither. Make only the temple pickup a self-cast.
+class spell_uldum_supply_restoration : public SpellScript
+{
+    bool Load() override
+    {
+        GameObject* source = GetGObjCaster();
+        return source && source->GetEntry() == GO_RESTORATION;
+    }
+
+    void Restore()
+    {
+        if (Player* player = GetHitPlayer())
+        {
+            PreventHitAura();
+            player->CastSpell(player, GetSpellInfo()->Id, true);
+        }
+    }
+
+    void Register() override
+    {
+        OnHit.Register(&spell_uldum_supply_restoration::Restore);
+    }
+};
 }
 
 void AddSC_uldum_fortune_and_glory()
@@ -628,4 +797,5 @@ void AddSC_uldum_fortune_and_glory()
     RegisterCreatureAI(npc_uldum_schnottz_rifleman);
     RegisterSpellScript(spell_uldum_sweeping_attack);
     RegisterSpellScript(spell_uldum_sweeping_damage);
+    RegisterSpellScript(spell_uldum_supply_restoration);
 }
