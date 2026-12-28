@@ -123,7 +123,11 @@ Position const SideshowRoad[] =
     { -8868.00f, 613.70f, 150.35f },
     { -8884.00f, 612.15f, 150.45f },
     { -8900.00f, 611.24f, 149.96f },
-    { -8916.00f, 610.00f, 150.45f }
+    { -8914.00f, 612.00f, 150.53f },
+    { -8926.00f, 613.00f, 151.75f },
+    { -8936.00f, 611.00f, 151.80f },
+    { -8945.00f, 605.50f, 151.34f },
+    { -8951.30f, 602.30f, 151.03f }
 };
 
 struct npc_uldum_sullah_caravan : SceneCameraAI
@@ -173,7 +177,7 @@ struct npc_uldum_sullah_caravan : SceneCameraAI
             return;
 
         player->KilledMonsterCredit(NPC_SULLAH_SIDESHOW);
-        player->NearTeleportTo(-8928.f, 608.f, 151.27f, 3.14f);
+        player->NearTeleportTo(-8933.f, 610.f, 151.39f, 5.50f);
     }
 };
 }
