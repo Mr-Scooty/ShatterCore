@@ -85,40 +85,14 @@ enum FoodStates
     FOOD_STATE_ROTTEN,
 };
 
-uint32 cornSpells[] =
+uint32 const FoodSpells[][2] =
 {
-    SPELL_THROW_FOOD_TARGETING_CORN,
-    SPELL_THROW_FOOD_TARGETING_ROTTEN_CORN
-};
-
-uint32 melonSpells[] =
-{
-    SPELL_THROW_FOOD_TARGETING_MELON,
-    SPELL_THROW_FOOD_TARGETING_ROTTEN_MELON
-};
-
-uint32 steakSpells[] =
-{
-    SPELL_THROW_FOOD_TARGETING_STEAK,
-    SPELL_THROW_FOOD_TARGETING_ROTTEN_STEAK
-};
-
-uint32 mysteryMeatSpells[] =
-{
-    SPELL_THROW_FOOD_TARGETING_MYSTERY_MEAT,
-    SPELL_THROW_FOOD_TARGETING_ROTTEN_MYSTERY_MEAT
-};
-
-uint32 loafSpells[] =
-{
-    SPELL_THROW_FOOD_TARGETING_MYSTERY_MEAT,
-    SPELL_THROW_FOOD_TARGETING_ROTTEN_MYSTERY_MEAT
-};
-
-uint32 bunSpells[] =
-{
-    SPELL_THROW_FOOD_TARGETING_BUN,
-    SPELL_THROW_FOOD_TARGETING_ROTTEN_BUN
+    { SPELL_THROW_FOOD_TARGETING_CORN,         SPELL_THROW_FOOD_TARGETING_ROTTEN_CORN         },
+    { SPELL_THROW_FOOD_TARGETING_MELON,        SPELL_THROW_FOOD_TARGETING_ROTTEN_MELON        },
+    { SPELL_THROW_FOOD_TARGETING_STEAK,        SPELL_THROW_FOOD_TARGETING_ROTTEN_STEAK        },
+    { SPELL_THROW_FOOD_TARGETING_MYSTERY_MEAT, SPELL_THROW_FOOD_TARGETING_ROTTEN_MYSTERY_MEAT },
+    { SPELL_THROW_FOOD_TARGETING_LOAF,         SPELL_THROW_FOOD_TARGETING_ROTTEN_LOAF         },
+    { SPELL_THROW_FOOD_TARGETING_BUN,          SPELL_THROW_FOOD_TARGETING_ROTTEN_BUN          }
 };
 
 Position const cookieIntroPos = { -66.23547f, -820.1689f, 40.98766f };
@@ -138,7 +112,7 @@ class boss_captain_cookie : public CreatureScript
             void Initialize()
             {
                 _foodState = FOOD_STATE_DELICIOUS;
-                _foodType = RAND(FOOD_CORN, FOOD_BUN);
+                _foodType = urand(FOOD_CORN, FOOD_BUN);
             }
 
             void Reset() override
@@ -217,47 +191,17 @@ class boss_captain_cookie : public CreatureScript
                             break;
                         case EVENT_CAULDRON_FIRE:
                             DoCastSelf(SPELL_CAULDRON_FIRE, true);
-                            DoCastAOE(SPELL_COOKIE_ACHIEVEMENT_AURA, true);
+                            if (IsHeroic())
+                                DoCastAOE(SPELL_COOKIE_ACHIEVEMENT_AURA, true);
                             events.ScheduleEvent(EVENT_THROW_FOOD, Milliseconds(1));
                             break;
                         case EVENT_THROW_FOOD:
                         {
-                            switch (_foodType)
-                            {
-                                case FOOD_CORN:
-                                    DoCastAOE(cornSpells[_foodState], true);
-                                    break;
-                                case FOOD_MELON:
-                                    DoCastAOE(melonSpells[_foodState], true);
-                                    break;
-                                case FOOD_STEAK:
-                                    DoCastAOE(steakSpells[_foodState], true);
-                                    break;
-                                case FOOD_MYSTERY_MEAT:
-                                    DoCastAOE(mysteryMeatSpells[_foodState], true);
-                                    break;
-                                case FOOD_LOAF:
-                                    DoCastAOE(loafSpells[_foodState], true);
-                                    break;
-                                case FOOD_BUN:
-                                    DoCastAOE(bunSpells[_foodState], true);
-                                    break;
-                                default:
-                                    break;
-                            }
+                            DoCastAOE(FoodSpells[_foodType][_foodState], true);
 
-                            // Select food when rotten and delicious versions has been thrown
+                            // Finish the pair, then pick uniformly from the other five foods.
                             if (_foodState == FOOD_STATE_ROTTEN)
-                            {
-                                // Select next random food and make sure that we will
-                                // never get the same food twice
-                                uint8 oldFoodType = _foodType;
-                                _foodType = RAND(FOOD_CORN, FOOD_BUN);
-                                if (_foodType == oldFoodType)
-                                    _foodType++;
-                                if (_foodType > FOOD_BUN)
-                                    _foodType = FOOD_CORN;
-                            }
+                                _foodType = (_foodType + urand(1, FOOD_BUN)) % std::size(FoodSpells);
 
                             _foodState = _foodState == FOOD_STATE_DELICIOUS ? FOOD_STATE_ROTTEN : FOOD_STATE_DELICIOUS;
                             events.Repeat(Seconds(1) + Milliseconds(200), Seconds(2));
@@ -288,6 +232,9 @@ class spell_cookie_throw_food_targeting : public SpellScriptLoader
         {
             void FilterTargets(std::list<WorldObject*>& targets)
             {
+                if (!GetCaster()->GetMap()->IsHeroic())
+                    targets.remove_if([](WorldObject const* target) { return !target->IsPlayer(); });
+
                 if (targets.empty())
                     return;
 

@@ -141,7 +141,13 @@ class boss_foe_reaper_5000 : public CreatureScript
                 _Reset();
                 Initialize();
                 if (!instance->GetData(DATA_FOE_REAPER_INTRO))
+                {
                     events.SetPhase(PHASE_INTRO);
+                    // Start with empty batteries. Each of the four
+                    // shutdowns supplies 25% via Energize (89132).
+                    if (!IsHeroic())
+                        me->SetPower(POWER_ENERGY, 0);
+                }
                 else
                 {
                     me->RemoveAurasDueToSpell(SPELL_OFF_LINE);
@@ -233,7 +239,7 @@ class boss_foe_reaper_5000 : public CreatureScript
                 switch (spell->Id)
                 {
                     case SPELL_ENERGIZE:
-                        if (me->GetPower(POWER_ENERGY) == 100)
+                        if (!instance->GetData(DATA_FOE_REAPER_INTRO) && me->GetPower(POWER_ENERGY) == 100)
                         {
                             instance->SetData(DATA_FOE_REAPER_INTRO, DONE);
                             events.ScheduleEvent(EVENT_ON_LINE, Seconds(3));
@@ -255,20 +261,9 @@ class boss_foe_reaper_5000 : public CreatureScript
                 }
             }
 
-            void DoAction(int32 action) override
+            void DamageTaken(Unit* /*attacker*/, uint32& damage) override
             {
-                switch (action)
-                {
-                    case 0:
-                        break;
-                    default:
-                        break;
-                }
-            }
-
-            void DamageTaken(Unit* /*attacker*/, uint32& /*damage*/) override
-            {
-                if (me->HealthBelowPct(30) && !_safetyRestrictionsOffline)
+                if (!_safetyRestrictionsOffline && me->HealthBelowPctDamaged(30, damage))
                 {
                     Talk(SAY_SAFETY_RESTRICTIONS_OFFLINE);
                     DoCastSelf(SPELL_SAFETY_RESTRICTIONS_OFFLINE, true);
@@ -349,7 +344,10 @@ class boss_foe_reaper_5000 : public CreatureScript
                                     destZ = map->GetHeight(me->GetPhaseShift(), destX, destY, respZ + travelDistZ - 2.0f, true);
 
                                     if (std::fabs(destZ - respZ) > travelDistZ)
-                                        return;
+                                    {
+                                        events.Repeat(200ms);
+                                        break;
+                                    }
                                 }
                             }
                             me->GetMotionMaster()->MovePoint(POINT_MOVE_OVERDRIVE, destX, destY, destZ, true);
@@ -358,7 +356,6 @@ class boss_foe_reaper_5000 : public CreatureScript
                         case EVENT_END_OVERDRIVE:
                             me->GetMotionMaster()->Clear();
                             me->SetReactState(REACT_AGGRESSIVE);
-                            me->AI()->AttackStart(me->GetVictim());
                             events.CancelEvent(EVENT_MOVE_OVERDRIVE);
                             break;
                         case EVENT_ACQUIRING_TARGET:
@@ -369,13 +366,17 @@ class boss_foe_reaper_5000 : public CreatureScript
                         case EVENT_HARVEST:
                             if (Creature* bunny = instance->GetCreature(DATA_FOE_REAPER_BUNNY))
                                 me->GetMotionMaster()->MovePoint(POINT_MOVE_HARVEST, bunny->GetPosition(), true);
+                            else
+                            {
+                                me->RemoveAurasDueToSpell(SPELL_HARVEST);
+                                me->SetReactState(REACT_AGGRESSIVE);
+                            }
                             break;
                         case EVENT_HARVEST_SWEEP:
                             DoCastAOE(SPELL_HARVEST_SWEEP);
                             me->setAttackTimer(BASE_ATTACK, me->GetFloatValue(UNIT_FIELD_BASEATTACKTIME));
                             summons.DespawnEntry(NPC_FOE_REAPER_TARGETING_BUNNY);
                             me->SetReactState(REACT_AGGRESSIVE);
-                            me->AI()->AttackStart(me->GetVictim());
                             break;
                         case EVENT_ANNOUNCE_SAFETY_RESTRICTIONS_OFFLINE:
                             Talk(SAY_ANNOUNCE_RESTRICTIONS_OFFLINE);
@@ -385,7 +386,8 @@ class boss_foe_reaper_5000 : public CreatureScript
                     }
                 }
 
-                DoSpellAttackIfReady(SPELL_REAPER_STRIKE);
+                if (me->GetVictim() && !me->HasReactState(REACT_PASSIVE))
+                    DoSpellAttackIfReady(SPELL_REAPER_STRIKE);
             }
         private:
             bool _safetyRestrictionsOffline;
@@ -465,6 +467,9 @@ class spell_foe_reaper_5000_acquire_target : public SpellScriptLoader
         {
             void FilterTargets(std::list<WorldObject*>& targets)
             {
+                if (!GetCaster()->GetMap()->IsHeroic())
+                    targets.remove_if([](WorldObject const* target) { return !target->IsPlayer(); });
+
                 if (targets.empty())
                     return;
 

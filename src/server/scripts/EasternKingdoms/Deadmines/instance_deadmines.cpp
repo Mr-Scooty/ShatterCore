@@ -154,6 +154,9 @@ class instance_deadmines : public InstanceMapScript
                     _cookieSpawnChecked = true;
                 }
 
+                if (!instance->IsHeroic())
+                    return;
+
                 if (!_noteSpawnChecked)
                 {
                     if (GetBossState(DATA_CAPTAIN_COOKIE) == DONE && GetBossState(DATA_VANESSA_VAN_CLEEF) != DONE)
