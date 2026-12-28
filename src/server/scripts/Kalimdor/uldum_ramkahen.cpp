@@ -665,6 +665,93 @@ struct npc_uldum_young_crocolisk : PassiveAI
 private:
     Milliseconds _unseated = 0ms;
 };
+
+enum HighCommander
+{
+    QUEST_PLOUGHSHARES_TO_SWORDS = 28201,
+    QUEST_ANCIENT_WEAPONS        = 27839,
+    SPELL_RECRUIT_LABORER        = 89278,
+    NPC_NEFERSET_SMUGGLER        = 46884,
+    NPC_RAMKAHEN_RECRUIT         = 46886,
+    NPC_RAMKAHEN_RECRUIT_2       = 46887
+};
+
+struct npc_uldum_ramkahen_laborer : ScriptedAI
+{
+    npc_uldum_ramkahen_laborer(Creature* creature) : ScriptedAI(creature) { }
+
+    bool GossipHello(Player* player) override
+    {
+        if (me->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP)
+            && player->GetQuestStatus(QUEST_PLOUGHSHARES_TO_SWORDS) == QUEST_STATUS_INCOMPLETE)
+            player->CastSpell(me, SPELL_RECRUIT_LABORER, true);
+        return true;
+    }
+
+    void SpellHit(WorldObject* caster, SpellInfo const* spell) override
+    {
+        if (spell->Id != SPELL_RECRUIT_LABORER || !me->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP))
+            return;
+
+        Player* player = caster->ToPlayer();
+        if (!player || player->GetQuestStatus(QUEST_PLOUGHSHARES_TO_SWORDS) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+        me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_NONE);
+        me->SetFacingToObject(player);
+        Talk(0, player);
+        player->KilledMonsterCredit(me->GetEntry(), me->GetGUID());
+        me->GetMotionMaster()->MovePoint(0, -9932.f, -1206.f, 47.63f);
+        me->DespawnOrUnsummon(6s, 20s);
+    }
+};
+
+// 87298 - the horn requires the Ancient Tol'vir Weapons focus. The
+// recruits distract the smugglers while the player searches the crates.
+class spell_uldum_horn_of_ramkahen : public SpellScript
+{
+    SpellCastResult CheckCast()
+    {
+        Player* player = GetCaster()->ToPlayer();
+        if (!player || player->GetQuestStatus(QUEST_ANCIENT_WEAPONS) != QUEST_STATUS_INCOMPLETE)
+            return SPELL_FAILED_BAD_TARGETS;
+        return SPELL_CAST_OK;
+    }
+
+    void CallLaborers()
+    {
+        Unit* caster = GetCaster();
+        if (caster->FindNearestCreature(NPC_RAMKAHEN_RECRUIT, 100.f)
+            || caster->FindNearestCreature(NPC_RAMKAHEN_RECRUIT_2, 100.f))
+            return;
+
+        std::list<Creature*> smugglers;
+        caster->GetCreatureListWithEntryInGrid(smugglers, NPC_NEFERSET_SMUGGLER, 100.f);
+        smugglers.remove_if([](Creature* smuggler) { return !smuggler->IsAlive(); });
+        if (smugglers.empty())
+            return;
+
+        auto target = smugglers.begin();
+        for (uint8 i = 0; i < 8; ++i)
+        {
+            Position pos(-10418.f + 3.f * (i / 4), -1312.f + 4.f * (i % 4), 44.f, float(M_PI));
+            caster->UpdateGroundPositionZ(pos.GetPositionX(), pos.GetPositionY(), pos.m_positionZ);
+            if (Creature* recruit = caster->SummonCreature(i % 2 ? NPC_RAMKAHEN_RECRUIT : NPC_RAMKAHEN_RECRUIT_2,
+                pos, TEMPSUMMON_TIMED_OR_DEAD_DESPAWN, 90s))
+                recruit->AI()->AttackStart(*target);
+
+            if (++target == smugglers.end())
+                target = smugglers.begin();
+        }
+    }
+
+    void Register() override
+    {
+        OnCheckCast.Register(&spell_uldum_horn_of_ramkahen::CheckCast);
+        AfterCast.Register(&spell_uldum_horn_of_ramkahen::CallLaborers);
+    }
+};
 }
 
 void AddSC_uldum_ramkahen()
@@ -676,4 +763,6 @@ void AddSC_uldum_ramkahen()
     RegisterCreatureAI(npc_uldum_caimas);
     RegisterCreatureAI(npc_uldum_young_crocolisk);
     RegisterSpellScript(spell_uldum_tiny_teeth);
+    RegisterCreatureAI(npc_uldum_ramkahen_laborer);
+    RegisterSpellScript(spell_uldum_horn_of_ramkahen);
 }
