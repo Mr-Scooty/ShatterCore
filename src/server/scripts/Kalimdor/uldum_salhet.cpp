@@ -406,6 +406,62 @@ class spell_uldum_fierce_roar : public SpellScript
         OnEffectHitTarget.Register(&spell_uldum_fierce_roar::Roar, EFFECT_0, SPELL_EFFECT_FORCE_CAST);
     }
 };
+
+enum LegionOutpost
+{
+    NPC_RAMKAHEN_INFANTRY = 46334,
+    NPC_SALHET_RECRUIT    = 46883
+};
+
+// The sergeant demonstrates three moves. Salhet gets Osadi wrong every time.
+struct npc_uldum_legion_sergeant : PassiveAI
+{
+    npc_uldum_legion_sergeant(Creature* creature) : PassiveAI(creature) { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _timer -= Milliseconds(diff);
+        if (_timer > 0ms)
+            return;
+
+        _timer = 3s;
+        if (!me->SelectNearestPlayer(40.f))
+        {
+            _step = 0;
+            return;
+        }
+
+        if (_step == 2)
+        {
+            _timer = 1800ms;
+            if (Creature* recruit = me->FindNearestCreature(NPC_SALHET_RECRUIT, 20.f))
+                recruit->AI()->Talk(0);
+        }
+        else
+        {
+            if (_step == 1)
+                _timer = 1200ms;
+            uint32 emote = _step == 3 ? EMOTE_ONESHOT_PARRY1H : EMOTE_ONESHOT_ATTACK1H;
+            Talk(_step == 3 ? 2 : _step);
+            me->HandleEmoteCommand(emote);
+            std::list<Creature*> soldiers;
+            me->GetCreatureListWithEntryInGrid(soldiers, NPC_RAMKAHEN_INFANTRY, 20.f);
+            for (Creature* soldier : soldiers)
+                soldier->HandleEmoteCommand(emote);
+            if (Creature* recruit = me->FindNearestCreature(NPC_SALHET_RECRUIT, 20.f))
+                recruit->HandleEmoteCommand(_step == 1 ? EMOTE_ONESHOT_ATTACK_OFF_PIERCE : emote);
+        }
+        if (++_step == 4)
+        {
+            _step = 0;
+            _timer = 18s;
+        }
+    }
+
+private:
+    uint8 _step = 0;
+    Milliseconds _timer = 2s;
+};
 }
 
 void AddSC_uldum_salhet()
@@ -418,4 +474,5 @@ void AddSC_uldum_salhet()
     RegisterCreatureAI(npc_uldum_lion_camera);
     RegisterSpellScript(spell_uldum_move_lions);
     RegisterSpellScript(spell_uldum_fierce_roar);
+    RegisterCreatureAI(npc_uldum_legion_sergeant);
 }
