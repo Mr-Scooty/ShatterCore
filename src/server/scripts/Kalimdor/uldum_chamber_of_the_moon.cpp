@@ -16,6 +16,7 @@
  */
 
 #include "ScriptMgr.h"
+#include "ScriptedGossip.h"
 #include "SmartAI.h"
 #include "uldum_scene.h"
 
@@ -24,8 +25,10 @@ namespace Uldum::ChamberOfTheMoon
 enum Chamber
 {
     QUEST_SCHNOTTZ_SO_FAST         = 28402,
+    QUEST_BAD_DATAS               = 28403,
     NPC_ANCESTRAL_GUARDIAN        = 48518,
     NPC_JONES_ARRIVAL             = 49462,
+    SPELL_ESCORT_INITIALIZE        = 84473,
     SPELL_RIDE_CAMERA             = 94066,
     SPELL_TRACK_TARGET            = 86520,
     SPELL_SCHNOTTZ_SO_FAST        = 94189,
@@ -103,12 +106,18 @@ class player_uldum_chamber_of_the_moon : public PlayerScript
 public:
     player_uldum_chamber_of_the_moon() : PlayerScript("player_uldum_chamber_of_the_moon") { }
 
+    void OnLogin(Player* player, bool /*firstLogin*/) override
+    {
+        if (player->GetQuestStatus(QUEST_BAD_DATAS) == QUEST_STATUS_INCOMPLETE)
+            player->RemoveAurasDueToSpell(SPELL_ESCORT_INITIALIZE);
+    }
+
     void OnQuestStatusChange(Player* player, uint32 questId) override
     {
-        if (questId != QUEST_SCHNOTTZ_SO_FAST || !player->IsInWorld() || player->GetZoneId() != 5034)
+        if ((questId != QUEST_SCHNOTTZ_SO_FAST && questId != QUEST_BAD_DATAS) || !player->IsInWorld() || player->GetZoneId() != 5034)
             return;
 
-        if (player->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE && player->IsAlive() &&
+        if (questId == QUEST_SCHNOTTZ_SO_FAST && player->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE && player->IsAlive() &&
             !player->GetVehicle() && !player->HasAura(SPELL_SCHNOTTZ_SO_FAST))
             player->CastSpell(player, SPELL_SCHNOTTZ_SO_FAST, true);
 
@@ -169,6 +178,179 @@ struct npc_uldum_jones_arrival : SceneCameraAI
         EndAt(22s);
     }
 };
+
+enum BadDatas
+{
+    GOSSIP_MENU_JONES              = 12441,
+    SPELL_SEE_JONES                = 90342,
+    SPELL_SUMMON_JONES_ESCORT      = 90384,
+    SPELL_SUMMON_THOKESH           = 90402,
+    SPELL_BAD_DATAS_CREDIT         = 90430,
+    POINT_CROSSROADS               = 1,
+    POINT_CONSOLE                  = 2,
+    POINT_STEP_BACK                = 3,
+    POINT_TO_POOL                  = 4,
+    POINT_JUMP_TO_LEDGE            = 5,
+    POINT_AT_POOL                  = 6
+};
+
+struct npc_uldum_jones_at_crossroads : PassiveAI
+{
+    npc_uldum_jones_at_crossroads(Creature* creature) : PassiveAI(creature) { }
+
+    bool GossipSelect(Player* player, uint32 menuId, uint32 option) override
+    {
+        if (menuId != GOSSIP_MENU_JONES || option != 0)
+            return false;
+
+        CloseGossipMenuFor(player);
+        if (player->GetQuestStatus(QUEST_BAD_DATAS) == QUEST_STATUS_INCOMPLETE && player->HasAura(SPELL_SEE_JONES))
+            player->CastSpell(player, SPELL_SUMMON_JONES_ESCORT, true);
+
+        return true;
+    }
+};
+
+struct npc_uldum_bad_datas : PassiveAI
+{
+    npc_uldum_bad_datas(Creature* creature) : PassiveAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player || !player->HasAura(SPELL_SEE_JONES) || player->GetQuestStatus(QUEST_BAD_DATAS) != QUEST_STATUS_INCOMPLETE)
+        {
+            me->DespawnOrUnsummon(1ms);
+            return;
+        }
+
+        me->SetPrivateObjectOwner(player->GetGUID());
+        me->setActive(true);
+        DoCast(player, SPELL_ESCORT_INITIALIZE, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellMod(SPELLVALUE_DURATION, 155000));
+        Talk(0, player);
+        _scheduler.Schedule(500ms, [this](TaskContext)
+        {
+            me->GetMotionMaster()->MovePoint(POINT_CROSSROADS, -8879.f, 188.f, -21.77f, true, 7.f);
+        });
+    }
+
+    void MovementInform(uint32 type, uint32 point) override
+    {
+        if (type == EFFECT_MOTION_TYPE && point == POINT_JUMP_TO_LEDGE)
+        {
+            _scheduler.Schedule(100ms, [this](TaskContext)
+            {
+                me->GetMotionMaster()->MovePoint(POINT_AT_POOL, -8988.87f, 26.19f, -18.03f, false, 6.f);
+            });
+            return;
+        }
+        if (type != POINT_MOTION_TYPE)
+            return;
+
+        switch (point)
+        {
+            case POINT_CROSSROADS:
+                me->SetFacingTo(5.15f);
+                _scheduler.Schedule(1500ms, [this](TaskContext)
+                {
+                    me->SetFacingTo(3.05f);
+                    me->HandleEmoteCommand(EMOTE_ONESHOT_POINT);
+                    Talk(1);
+                });
+                _scheduler.Schedule(3s, [this](TaskContext)
+                {
+                    me->GetMotionMaster()->MovePoint(POINT_CONSOLE, -8996.f, 198.f, -21.76f, true, 7.f);
+                });
+                break;
+            case POINT_CONSOLE:
+                me->SetFacingTo(3.5f);
+                Talk(2);
+                me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_USE_STANDING);
+                _scheduler.Schedule(4s, [this](TaskContext)
+                {
+                    me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_NONE);
+                    me->GetMotionMaster()->MovePoint(POINT_STEP_BACK, -8991.f, 201.f, -21.76f, true, 2.5f);
+                });
+                break;
+            case POINT_STEP_BACK:
+                ActivateConsole();
+                break;
+            case POINT_TO_POOL:
+                // The last lip of the platform is above the walkable mesh.
+                _scheduler.Schedule(100ms, [this](TaskContext)
+                {
+                    me->GetMotionMaster()->MoveJumpWithGravity({ -8990.f, 32.f, -17.95f }, 6.f, 19.29f, POINT_JUMP_TO_LEDGE);
+                });
+                break;
+            case POINT_AT_POOL:
+                _atPool = true;
+                break;
+        }
+    }
+
+    void ActivateConsole()
+    {
+        me->SetFacingTo(2.f);
+        SpellTargetPosition const* dest = sSpellMgr->GetSpellTargetPosition(SPELL_SUMMON_THOKESH, EFFECT_0);
+        if (dest)
+            if (Creature* thokesh = me->SummonCreature(48554, { dest->target_X, dest->target_Y, dest->target_Z, dest->target_Orientation },
+                TEMPSUMMON_TIMED_DESPAWN, 16s, 0, me->GetPrivateObjectOwner()))
+            {
+                thokesh->SetDisableGravity(true);
+                thokesh->AI()->Talk(0);
+                _thokesh = thokesh->GetGUID();
+            }
+
+        _scheduler.Schedule(4s, [this](TaskContext) { Talk(3); });
+        _scheduler.Schedule(7s, [this](TaskContext)
+        {
+            if (Creature* thokesh = ObjectAccessor::GetCreature(*me, _thokesh))
+                thokesh->AI()->Talk(1);
+        });
+        _scheduler.Schedule(12s, [this](TaskContext) { Talk(4); });
+        _scheduler.Schedule(15s, [this](TaskContext) { Talk(5); });
+        _scheduler.Schedule(17s, [this](TaskContext)
+        {
+            me->GetMotionMaster()->MovePoint(POINT_TO_POOL, -8992.5f, 38.f, -21.54f, true, 7.f);
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        Player* player = ObjectAccessor::GetPlayer(*me, me->GetPrivateObjectOwner());
+        // The steps below the crossroads briefly report the surface area.
+        // Keep the escort while the owner remains nearby and underground.
+        if (!player || !player->IsAlive() || player->GetPositionZ() > 40.f || !me->IsWithinDist(player, 100.f) ||
+            player->GetQuestStatus(QUEST_BAD_DATAS) != QUEST_STATUS_INCOMPLETE || _elapsed >= 150s)
+        {
+            if (player)
+                player->RemoveAurasDueToSpell(SPELL_ESCORT_INITIALIZE, me->GetGUID());
+
+            if (Creature* thokesh = ObjectAccessor::GetCreature(*me, _thokesh))
+                thokesh->DespawnOrUnsummon();
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        if (!me->IsInPhase(player))
+            PhasingHandler::InheritPhaseShift(me, player);
+
+        _elapsed += Milliseconds(diff);
+        _scheduler.Update(diff);
+        if (_atPool && me->IsWithinDistInMap(player, 40.f))
+        {
+            DoCastSelf(SPELL_BAD_DATAS_CREDIT, true);
+            player->RemoveAurasDueToSpell(SPELL_ESCORT_INITIALIZE, me->GetGUID());
+            me->DespawnOrUnsummon();
+        }
+    }
+
+private:
+    TaskScheduler _scheduler;
+    ObjectGuid _thokesh;
+    Milliseconds _elapsed = 0ms;
+    bool _atPool = false;
+};
 }
 
 void AddSC_uldum_chamber_of_the_moon()
@@ -177,4 +359,6 @@ void AddSC_uldum_chamber_of_the_moon()
     new player_uldum_chamber_of_the_moon();
     RegisterCreatureAI(npc_uldum_chamber_trooper);
     RegisterCreatureAI(npc_uldum_jones_arrival);
+    RegisterCreatureAI(npc_uldum_jones_at_crossroads);
+    RegisterCreatureAI(npc_uldum_bad_datas);
 }
