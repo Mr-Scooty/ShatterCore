@@ -350,6 +350,15 @@ struct npc_uldum_tailgun : PassiveAI
 {
     npc_uldum_tailgun(Creature* creature) : PassiveAI(creature) { }
 
+    bool GetPassengerSavePosition(Player const* passenger, Position& position) const override
+    {
+        if (passenger->GetGUID() != me->GetPrivateObjectOwner())
+            return false;
+
+        position = passenger->GetQuestStatus(QUEST_TAILGUNNER) == QUEST_STATUS_COMPLETE ? LandingPosition : AirfieldPosition;
+        return true;
+    }
+
     void IsSummonedBy(Unit* /*summoner*/) override
     {
         // Anti-Air Homing Missile uses 50 energy per shot.
