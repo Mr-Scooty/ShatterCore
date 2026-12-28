@@ -887,14 +887,18 @@ class instance_deadmines : public InstanceMapScript
 
             void WriteSaveDataMore(std::ostringstream& data) override
             {
-                data << _goblinEventState << ' '
+                data << uint32(_goblinEventState) << ' '
                     << _foeReaper5000Intro << ' '
                     << _ironCladDoorState;
             }
 
             void ReadSaveDataMore(std::istringstream& data) override
             {
-                data >> _goblinEventState;
+                // Older saves wrote the raw byte. A zero truncated the string
+                // before the foundry and ironclad door states on reload.
+                char goblinState = 0;
+                data >> goblinState;
+                _goblinEventState = (goblinState == DONE || goblinState == '0' + DONE) ? DONE : NOT_STARTED;
                 data >> _foeReaper5000Intro;
                 data >> _ironCladDoorState;
             }
