@@ -25,6 +25,7 @@
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
+#include "Player.h"
 #include "ScriptedCreature.h"
 #include "ScriptedGossip.h"
 #include "SpellAuraEffects.h"
@@ -241,7 +242,6 @@ enum BrannBronzebeard
 };
 
 Position const BrannVaultOfLightIntroPos = { -429.583f,  367.019f,   89.792816f };
-Position const BrannVaultOfLightOutroPos = { -71.58507f, 367.02777f, 89.77716f  };
 
 struct npc_hoo_brann_bronzebeard : public CreatureAI
 {
@@ -254,6 +254,9 @@ struct npc_hoo_brann_bronzebeard : public CreatureAI
 
     bool GossipHello(Player* player) override
     {
+        if (me->IsQuestGiver())
+            player->PrepareQuestMenu(me->GetGUID());
+
         uint32 gossipMenuId = GOSSIP_MENU_NO_TIME_TO_WASTE;
 
         if (_instance->GetData(DATA_VAULT_OF_LIGHTS) == NOT_STARTED)
@@ -414,9 +417,10 @@ struct npc_hoo_brann_bronzebeard : public CreatureAI
                     me->GetMotionMaster()->MovePath(me->GetEntry() * 100, false);
                     break;
                 case EVENT_OUTRO_2:
+                    // Path 3990800 continues to the console. Replacing it here
+                    // would skip the final waypoint that restores quest interaction.
                     DoCastAOE(SPELL_KILL_CREDIT);
                     Talk(SAY_OUTRO_2);
-                    me->GetMotionMaster()->MovePoint(1, BrannVaultOfLightOutroPos);
                     break;
                 case EVENT_FINISH_OUTRO:
                     me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_ONESHOT_NONE);
