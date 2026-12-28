@@ -752,6 +752,72 @@ class spell_uldum_horn_of_ramkahen : public SpellScript
         AfterCast.Register(&spell_uldum_horn_of_ramkahen::CallLaborers);
     }
 };
+
+enum HighCouncil
+{
+    QUEST_THE_HIGH_COUNCILS_DECISION = 28533,
+    NPC_COUNCIL_PHAORIS              = 49170,
+    NPC_COUNCIL_AMET                 = 49172,
+    NPC_COUNCIL_KAMSES               = 49183,
+    NPC_COUNCIL_TANOTEP              = 49175,
+    NPC_RAMKAHEN_ENVOY               = 49202
+};
+
+struct npc_uldum_high_council_camera : SceneCameraAI
+{
+    npc_uldum_high_council_camera(Creature* creature) : SceneCameraAI(creature, QUEST_THE_HIGH_COUNCILS_DECISION, SPELL_PALACE_RIDE, Complete) { }
+
+    bool CanStart(Player const* player) const override
+    {
+        return player->GetQuestRewardStatus(QUEST_THE_HIGH_COUNCILS_DECISION);
+    }
+
+    void Line(Milliseconds delay, uint32 actor, uint8 line)
+    {
+        At(delay, [this, actor, line](Player* player)
+        {
+            Focus(actor);
+            Speak(actor, line, player);
+        });
+    }
+
+    void Start(Player*) override
+    {
+        At(1s, [this](Player*)
+        {
+            Spawn(NPC_COUNCIL_PHAORIS, { -9380.08f, -958.96f, 113.85f, 3.14f });
+            Spawn(NPC_COUNCIL_KAMSES, { -9388.f, -953.f, 113.85f, 5.64f });
+            Spawn(NPC_COUNCIL_AMET, { -9391.f, -959.f, 113.85f, 0.f });
+            Spawn(NPC_COUNCIL_TANOTEP, { -9388.f, -965.f, 113.85f, 0.64f });
+            me->NearTeleportTo(-9385.f, -948.f, 119.f, 4.7f);
+        });
+        Line(3s, NPC_COUNCIL_PHAORIS, 0);
+        Line(11s, NPC_COUNCIL_KAMSES, 0);
+        Line(19s, NPC_COUNCIL_TANOTEP, 0);
+        Line(24s, NPC_COUNCIL_AMET, 0);
+        Line(29s, NPC_COUNCIL_AMET, 1);
+        Line(38s, NPC_COUNCIL_AMET, 2);
+        Line(46s, NPC_COUNCIL_AMET, 3);
+        At(55s, [this](Player*)
+        {
+            Spawn(NPC_RAMKAHEN_ENVOY, { -9410.f, -960.f, 111.f, 0.f });
+            Move(NPC_RAMKAHEN_ENVOY, { -9394.f, -956.f, 113.8f }, 6.f);
+            Focus(NPC_RAMKAHEN_ENVOY);
+        });
+        Line(58s, NPC_RAMKAHEN_ENVOY, 0);
+        Line(66s, NPC_RAMKAHEN_ENVOY, 1);
+        Line(71s, NPC_COUNCIL_PHAORIS, 1);
+        Line(76s, NPC_COUNCIL_PHAORIS, 2);
+        Line(81s, NPC_COUNCIL_PHAORIS, 3);
+        At(86s, [this](Player*) { DoCastSelf(SPELL_FADE_TO_BLACK, true); });
+        EndAt(87s);
+    }
+
+    static void Complete(Player* player)
+    {
+        player->NearTeleportTo(-9385.f, -959.f, 113.85f, 0.f);
+    }
+};
 }
 
 void AddSC_uldum_ramkahen()
@@ -765,4 +831,5 @@ void AddSC_uldum_ramkahen()
     RegisterSpellScript(spell_uldum_tiny_teeth);
     RegisterCreatureAI(npc_uldum_ramkahen_laborer);
     RegisterSpellScript(spell_uldum_horn_of_ramkahen);
+    RegisterCreatureAI(npc_uldum_high_council_camera);
 }
