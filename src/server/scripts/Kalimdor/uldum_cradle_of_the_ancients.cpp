@@ -16,6 +16,7 @@
  */
 
 #include "ScriptMgr.h"
+#include "CreatureTextMgr.h"
 #include "GameObject.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
@@ -23,6 +24,7 @@
 #include "PhasingHandler.h"
 #include "Player.h"
 #include "ScriptedGossip.h"
+#include "TaskScheduler.h"
 #include "TemporarySummon.h"
 #include "uldum_scene.h"
 #include <vector>
@@ -203,6 +205,93 @@ private:
     std::vector<ObjectGuid> _emitters;
 };
 
+enum HeartOfTheMatter
+{
+    QUEST_HEART_OF_THE_MATTER = 28654,
+    NPC_DEPARTING_BRANN       = 49468,
+    POINT_HALLS               = 1
+};
+
+struct npc_uldum_brann_with_discs : PassiveAI
+{
+    npc_uldum_brann_with_discs(Creature* creature) : PassiveAI(creature) { }
+
+    void QuestAccept(Player* player, Quest const* quest) override
+    {
+        // Brann sets out even when the player accepts on a mount. There is
+        // no escort objective to fail if they head straight for the Halls.
+        if (quest->GetQuestId() == QUEST_HEART_OF_THE_MATTER)
+            player->SummonCreature(NPC_DEPARTING_BRANN, me->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 1min, 0, player->GetGUID());
+    }
+};
+
+struct npc_uldum_brann_departure : PassiveAI
+{
+    npc_uldum_brann_departure(Creature* creature) : PassiveAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _owner = summoner->GetGUID();
+        me->setActive(true);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFacingToObject(summoner);
+        me->SetWalk(true);
+
+        SayAt(500ms, 0);
+        _scheduler.Schedule(2s, [this](TaskContext)
+        {
+            me->GetMotionMaster()->MovePoint(0, -10820.f, -352.f, 4.95f, true, 0.8f);
+        });
+        SayAt(4500ms, 1);
+        SayAt(11s, 2);
+        SayAt(17s, 3);
+        _scheduler.Schedule(26s, [this](TaskContext)
+        {
+            if (Player* player = ObjectAccessor::GetPlayer(*me, _owner))
+                me->SetFacingToObject(player);
+            me->HandleEmoteCommand(EMOTE_ONESHOT_LAUGH);
+        });
+        SayAt(28s, 4);
+        SayAt(33s, 5);
+        _scheduler.Schedule(37s, [this](TaskContext)
+        {
+            me->SetWalk(false);
+            me->GetMotionMaster()->MovePoint(POINT_HALLS, -10858.f, -490.f, 27.36f, true, 14.f);
+        });
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == POINT_MOTION_TYPE && id == POINT_HALLS)
+            me->DespawnOrUnsummon(1ms);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        Player* player = ObjectAccessor::GetPlayer(*me, _owner);
+        if (!player || player->GetQuestStatus(QUEST_HEART_OF_THE_MATTER) == QUEST_STATUS_NONE)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+        _scheduler.Update(diff);
+    }
+
+private:
+    void SayAt(Milliseconds delay, uint8 line)
+    {
+        _scheduler.Schedule(delay, [this, line](TaskContext)
+        {
+            if (Player* player = ObjectAccessor::GetPlayer(*me, _owner))
+                if (me->IsWithinDistInMap(player, 60.f))
+                    sCreatureTextMgr->SendChat(me, line, player, CHAT_MSG_ADDON, LANG_ADDON, TEXT_RANGE_PERSONAL);
+        });
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _owner;
+};
+
 class player_uldum_cradle : public PlayerScript
 {
 public:
@@ -236,5 +325,7 @@ void AddSC_uldum_cradle_of_the_ancients()
     using namespace Uldum::Cradle;
     RegisterCreatureAI(npc_uldum_brann_at_cradle);
     RegisterCreatureAI(npc_uldum_coffer_camera);
+    RegisterCreatureAI(npc_uldum_brann_with_discs);
+    RegisterCreatureAI(npc_uldum_brann_departure);
     new player_uldum_cradle();
 }
