@@ -184,6 +184,7 @@ void AddSC_uldum_obelisk_of_the_sun();
 void AddSC_uldum_tailgunner();
 void AddSC_uldum_schnottz_landing();
 void AddSC_uldum_battlezone();
+void AddSC_uldum_firing_squad();
 
 // The name of this function should match:
 // void Add${NameOfDirectory}Scripts()
@@ -357,5 +358,6 @@ void AddKalimdorScripts()
     AddSC_uldum_tailgunner();
     AddSC_uldum_schnottz_landing();
     AddSC_uldum_battlezone();
+    AddSC_uldum_firing_squad();
 }
 
