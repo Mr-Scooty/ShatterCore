@@ -135,18 +135,19 @@ struct boss_temple_guardian_anhuur : public BossAI
 
     void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason reason) override
     {
-        if (reason != SPELL_FINISHED_CANCELED)
+        if (spell->Id != SPELL_REVERBERATING_HYMN || !events.IsInPhase(PHASE_SHIELD))
+            return;
+
+        // The aura removes the shield on expiry, but a completed channel also has
+        // to restart the fight phase for the next health threshold to work.
+        if (reason != SPELL_FINISHED_CANCELED && reason != SPELL_FINISHED_CHANNELING_COMPLETE)
             return;
 
         me->MakeInterruptable(false);
-
-        if (spell->Id == SPELL_REVERBERATING_HYMN)
-        {
-            events.CancelEvent(EVENT_ACHIEVEMENT_FAILED);
-            events.SetPhase(PHASE_FIGHT);
-            events.ScheduleEvent(EVENT_DIVINE_RECKONING, 10s, 0, PHASE_FIGHT);
-            events.ScheduleEvent(EVENT_BURNING_LIGHT, 12s, 0, PHASE_FIGHT);
-        }
+        events.CancelEvent(EVENT_ACHIEVEMENT_FAILED);
+        events.SetPhase(PHASE_FIGHT);
+        events.RescheduleEvent(EVENT_DIVINE_RECKONING, 10s, 0, PHASE_FIGHT);
+        events.RescheduleEvent(EVENT_BURNING_LIGHT, 12s, 0, PHASE_FIGHT);
     }
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
@@ -176,15 +177,16 @@ struct boss_temple_guardian_anhuur : public BossAI
                 _rightBeaconDisabled = true;
                 break;
             case ACTION_HYMN_EXPIRED:
-                RemoveShieldOfLight();
+                if (me->HasAura(SPELL_SHIELD_OF_LIGHT))
+                    RemoveShieldOfLight();
                 DoCastAOE(SPELL_DEACTIVATE_BEACONS, true);
-                break;
+                return;
             default:
                 break;
         }
 
         // Exit shield phase if both beacons are disabled or channeling Reverberating Hymn finished.
-        if (_leftBeaconDisabled && _rightBeaconDisabled)
+        if (_leftBeaconDisabled && _rightBeaconDisabled && me->HasAura(SPELL_SHIELD_OF_LIGHT))
             RemoveShieldOfLight();
     }
 
@@ -260,7 +262,7 @@ struct boss_temple_guardian_anhuur : public BossAI
         std::list<Creature*> stalkers;
         GetCreatureListWithEntryInGrid(stalkers, me, NPC_CAVE_IN_STALKER, 100.0f);
         stalkers.remove_if(Trinity::HeightDifferenceCheck(door, 5.0f, true));
-        if (stalkers.empty())
+        if (stalkers.size() < 2)
             return;
 
         stalkers.sort(Trinity::ObjectDistanceOrderPred(target));
@@ -299,6 +301,7 @@ struct boss_temple_guardian_anhuur : public BossAI
         instance->SetData(DATA_HANDLE_BEAM_OF_LIGHT, NOT_STARTED);
         me->MakeInterruptable(true);
         me->RemoveAurasDueToSpell(SPELL_SHIELD_OF_LIGHT);
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE);
         me->SetReactState(REACT_AGGRESSIVE);
         Talk(EMOTE_SHIELD_REMOVED);
     }
