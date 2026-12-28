@@ -19,6 +19,7 @@
 #include "MotionMaster.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
+#include "ScriptedGossip.h"
 #include "uldum_scene.h"
 
 namespace Uldum::Ramkahen
@@ -97,10 +98,205 @@ struct npc_uldum_post_orsis_camera : SceneCameraAI
         player->NearTeleportTo(-9385.f, -959.f, 113.85f, 0.f);
     }
 };
+
+enum NefersetPrison
+{
+    QUEST_NEFERSET_PRISON       = 27707,
+    NPC_NEFERSET_ENFORCER       = 46432,
+    NPC_NEFERSET_OVERLORD       = 46441,
+    SPELL_PRISONER_CREDIT       = 86544,
+    SPELL_DEMORALIZING_SHOUT    = 13730,
+    SPELL_POUND                 = 74720,
+    GOSSIP_MENU_PRISONER        = 12121
+};
+
+// Keep the encounter running while any of the players defending the
+// prisoner is still here. The credit spell searches the camp, not just
+// the group of the player who initiated the rescue.
+static Player* FindParticipant(Creature* npc, uint32 quest, float range)
+{
+    std::list<Player*> players;
+    npc->GetPlayerListInGrid(players, range);
+    for (Player* player : players)
+        if (player->IsAlive() && player->GetQuestStatus(quest) == QUEST_STATUS_INCOMPLETE)
+            return player;
+
+    return nullptr;
+}
+
+struct npc_uldum_ramkahen_prisoner : ScriptedAI
+{
+    npc_uldum_ramkahen_prisoner(Creature* creature) : ScriptedAI(creature), _summons(creature) { }
+
+    enum Events
+    {
+        EVENT_WAVE = 1,
+        EVENT_SHOUT,
+        EVENT_ATTACK,
+        EVENT_FREED,
+        EVENT_WARNING,
+        EVENT_LEAVE
+    };
+
+    void JustAppeared() override
+    {
+        _events.Reset();
+        _wave = 0;
+        _guards = 0;
+        me->setActive(false);
+        _checkTimer = 0ms;
+        me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetReactState(REACT_DEFENSIVE);
+        me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_KNEEL);
+        SetCombatMovement(false);
+    }
+
+    bool GossipSelect(Player* player, uint32 menuId, uint32 option) override
+    {
+        if (menuId != GOSSIP_MENU_PRISONER || option != 0)
+            return false;
+        CloseGossipMenuFor(player);
+        if (_wave || player->GetQuestStatus(QUEST_NEFERSET_PRISON) != QUEST_STATUS_INCOMPLETE)
+            return true;
+
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_NONE);
+        Talk(0, player);
+        _wave = 1;
+        me->setActive(true);
+        _events.ScheduleEvent(EVENT_WAVE, 2500ms);
+        _events.ScheduleEvent(EVENT_SHOUT, 5s);
+        _events.ScheduleEvent(EVENT_ATTACK, 7s);
+        return true;
+    }
+
+    void JustSummoned(Creature* guard) override
+    {
+        _summons.Summon(guard);
+        ++_guards;
+        guard->AI()->AttackStart(me);
+        if (!me->GetVictim())
+            AttackStartNoMove(guard);
+    }
+
+    void SummonedCreatureDies(Creature* guard, Unit*) override
+    {
+        _summons.Despawn(guard);
+        if (!_guards || --_guards)
+            return;
+
+        if (_wave < 3)
+        {
+            ++_wave;
+            _events.ScheduleEvent(EVENT_WAVE, 3s);
+        }
+        else
+        {
+            _wave = 4;
+            _events.Reset();
+            Talk(1);
+            DoCastSelf(SPELL_PRISONER_CREDIT, true);
+            _events.ScheduleEvent(EVENT_FREED, 1500ms);
+            _events.ScheduleEvent(EVENT_WARNING, 7s);
+            _events.ScheduleEvent(EVENT_LEAVE, 14s);
+        }
+    }
+
+    void SummonedCreatureDespawn(Creature* guard) override
+    {
+        _summons.Despawn(guard);
+        if (guard->IsAlive() && _wave && _wave < 4)
+            Abort();
+    }
+
+    void JustDied(Unit*) override { Abort(); }
+
+    void Abort()
+    {
+        _wave = 0;
+        _events.Reset();
+        _summons.DespawnAll();
+        me->DespawnOrUnsummon(1s);
+    }
+
+    void SendGuard(uint32 entry, float distance, float angle)
+    {
+        Position pos = me->GetFirstCollisionPosition(distance, angle);
+        me->SummonCreature(entry, pos, TEMPSUMMON_TIMED_DESPAWN_OUT_OF_COMBAT, 30s);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_wave)
+            return;
+        if (_wave < 4 && (_checkTimer += Milliseconds(diff)) >= 10s)
+        {
+            _checkTimer = 0ms;
+            if (!FindParticipant(me, QUEST_NEFERSET_PRISON, 55.f))
+            {
+                Abort();
+                return;
+            }
+        }
+
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_WAVE:
+                    if (_wave == 3)
+                        SendGuard(NPC_NEFERSET_OVERLORD, 12.f, 0.f);
+                    else
+                    {
+                        float side = _wave == 1 ? 1.f : -1.f;
+                        SendGuard(NPC_NEFERSET_ENFORCER, 12.f, side * 0.4f);
+                        SendGuard(NPC_NEFERSET_ENFORCER, 14.f, side * 0.9f);
+                    }
+                    if (!_guards)
+                        Abort();
+                    break;
+                case EVENT_SHOUT:
+                    if (me->GetVictim())
+                        DoCastSelf(SPELL_DEMORALIZING_SHOUT);
+                    _events.Repeat(22s, 25s);
+                    break;
+                case EVENT_ATTACK:
+                    if (me->GetVictim())
+                        DoCastVictim(SPELL_POUND);
+                    _events.Repeat(13500ms, 15700ms);
+                    break;
+                case EVENT_FREED:
+                    Talk(2);
+                    break;
+                case EVENT_WARNING:
+                    Talk(3);
+                    break;
+                case EVENT_LEAVE:
+                    me->GetMotionMaster()->MovePoint(0, me->GetFirstCollisionPosition(18.f, 0.f));
+                    me->DespawnOrUnsummon(4s);
+                    break;
+            }
+        }
+
+        if (_guards && UpdateVictim())
+            DoMeleeAttackIfReady();
+    }
+
+private:
+    EventMap _events;
+    SummonList _summons;
+    uint8 _wave = 0;
+    uint8 _guards = 0;
+    Milliseconds _checkTimer = 0ms;
+};
 }
 
 void AddSC_uldum_ramkahen()
 {
     using namespace Uldum::Ramkahen;
     RegisterCreatureAI(npc_uldum_post_orsis_camera);
+    RegisterCreatureAI(npc_uldum_ramkahen_prisoner);
 }
