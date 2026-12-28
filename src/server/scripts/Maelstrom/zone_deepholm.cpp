@@ -47,6 +47,13 @@ enum MastersGate
     NPC_BOUND_WATER_ELEMENTAL           = 44886,
     NPC_BOUND_FIRE_ELEMENTAL            = 44887,
 
+    SPELL_LIGHTNING_BOLT                = 22414,
+    SPELL_STORM_CLOUD                   = 83004,
+    SPELL_WATER_BOLT                    = 32011,
+    SPELL_WATER_SPOUT                   = 39207,
+    SPELL_FLAME_SHOCK                   = 13729,
+    SPELL_RUSH_OF_FLAME                 = 75025,
+    SPELL_RUSH_TRAIL                    = 75024,
     SPELL_FIRE_WARD                     = 83744,
     SPELL_WATER_WARD                    = 83745,
     SPELL_AIR_WARD                      = 83746,
@@ -54,6 +61,8 @@ enum MastersGate
     SPELL_FIREBOLT                      = 83794,
     SPELL_WATERBOLT                     = 83795,
     SPELL_EARTHBOLT                     = 83799,
+    SPELL_CURSE_OF_AGONY                = 18266,
+    SPELL_SLOW                          = 79880,
     SPELL_WATERBOLT_DEFLECTED           = 83820,
     SPELL_FIREBOLT_DEFLECTED            = 83821,
     SPELL_AIRBOLT_DEFLECTED             = 83822
@@ -81,6 +90,84 @@ struct npc_deepholm_masters_gate : PassiveAI
 struct npc_deepholm_bound_elemental : ScriptedAI
 {
     using ScriptedAI::ScriptedAI;
+
+    enum Events
+    {
+        EVENT_BOLT = 1,
+        EVENT_STORM_CLOUD,
+        EVENT_WATER_SPOUT,
+        EVENT_FLAME_SHOCK,
+        EVENT_RUSH_OF_FLAME
+    };
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        _events.Reset();
+        switch (me->GetEntry())
+        {
+            case NPC_BOUND_AIR_ELEMENTAL:
+                if (!me->HasAura(SPELL_STORM_CLOUD))
+                    DoCastSelf(SPELL_STORM_CLOUD, true);
+                _events.ScheduleEvent(EVENT_BOLT, 1s);
+                _events.ScheduleEvent(EVENT_STORM_CLOUD, 60s);
+                break;
+            case NPC_BOUND_WATER_ELEMENTAL:
+                _events.ScheduleEvent(EVENT_BOLT, 1s);
+                _events.ScheduleEvent(EVENT_WATER_SPOUT, 6s, 8s);
+                break;
+            case NPC_BOUND_FIRE_ELEMENTAL:
+                _events.ScheduleEvent(EVENT_FLAME_SHOCK, 1s);
+                _events.ScheduleEvent(EVENT_RUSH_OF_FLAME, 4s, 6s);
+                break;
+        }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        if (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_BOLT:
+                    DoCastVictim(me->GetEntry() == NPC_BOUND_AIR_ELEMENTAL ? SPELL_LIGHTNING_BOLT : SPELL_WATER_BOLT);
+                    _events.Repeat(3s, 5s);
+                    break;
+                case EVENT_STORM_CLOUD:
+                    DoCastSelf(SPELL_STORM_CLOUD);
+                    _events.Repeat(60s);
+                    break;
+                case EVENT_WATER_SPOUT:
+                case EVENT_FLAME_SHOCK:
+                    DoCastVictim(eventId == EVENT_WATER_SPOUT ? SPELL_WATER_SPOUT : SPELL_FLAME_SHOCK);
+                    _events.Repeat(12s, 15s);
+                    break;
+                case EVENT_RUSH_OF_FLAME:
+                    me->SetFacingToObject(me->GetVictim());
+                    if (DoCastSelf(SPELL_RUSH_OF_FLAME) == SPELL_CAST_OK)
+                    {
+                        // The charge's script effect specifies five patches.
+                        // Follow the actual charge so the trail stops at walls.
+                        for (uint32 i = 1; i <= 5; ++i)
+                            me->m_Events.AddEventAtOffset([elemental = me]()
+                            {
+                                if (elemental->IsAlive() && elemental->IsInCombat())
+                                    elemental->CastSpell(elemental->GetPosition(), SPELL_RUSH_TRAIL, true);
+                            }, Milliseconds(i * 100));
+                    }
+                    _events.Repeat(15s, 18s);
+                    break;
+            }
+        }
+
+        DoMeleeAttackIfReady();
+    }
 
     void JustDied(Unit* killer) override
     {
@@ -127,29 +214,56 @@ struct npc_deepholm_bound_elemental : ScriptedAI
                     player->CastSpell(player, binding.Ward, true);
         }
     }
+
+private:
+    EventMap _events;
 };
 
 struct npc_deepholm_haethen_kaul : ScriptedAI
 {
     using ScriptedAI::ScriptedAI;
 
+    enum Events
+    {
+        EVENT_BOLT = 1,
+        EVENT_CURSE_OF_AGONY,
+        EVENT_SLOW
+    };
+
     void JustEngagedWith(Unit* /*who*/) override
     {
         Talk(0);
         _bolt = 0;
-        _timer = 1s;
+        _events.Reset();
+        _events.ScheduleEvent(EVENT_BOLT, 1s);
+        _events.ScheduleEvent(EVENT_CURSE_OF_AGONY, 9s);
+        _events.ScheduleEvent(EVENT_SLOW, 14s);
     }
 
     void UpdateAI(uint32 diff) override
     {
         if (!UpdateVictim())
+        {
+            _idleTimer -= Milliseconds(diff);
+            if (_idleTimer <= 0ms)
+            {
+                Talk(4);
+                _idleTimer = Seconds(urand(45, 75));
+            }
             return;
+        }
 
-        _timer -= Milliseconds(diff);
+        _events.Update(diff);
         if (me->HasUnitState(UNIT_STATE_CASTING))
             return;
 
-        if (_timer <= 0ms)
+        uint32 eventId = _events.ExecuteEvent();
+        if (eventId == EVENT_CURSE_OF_AGONY || eventId == EVENT_SLOW)
+        {
+            DoCastVictim(eventId == EVENT_CURSE_OF_AGONY ? SPELL_CURSE_OF_AGONY : SPELL_SLOW);
+            _events.Repeat(16s, 20s);
+        }
+        else if (eventId == EVENT_BOLT)
         {
             static constexpr struct Bolt
             {
@@ -174,14 +288,15 @@ struct npc_deepholm_haethen_kaul : ScriptedAI
             else
                 DoCastVictim(SPELL_EARTHBOLT);
 
-            _timer = 2500ms;
+            _events.Repeat(2500ms);
         }
 
         DoMeleeAttackIfReady();
     }
 
 private:
-    Milliseconds _timer = 0ms;
+    EventMap _events;
+    Milliseconds _idleTimer = 40s;
     uint8 _bolt = 0;
 };
 
