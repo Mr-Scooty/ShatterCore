@@ -16,10 +16,13 @@
  */
 
 #include "ScriptMgr.h"
+#include "Group.h"
 #include "MotionMaster.h"
 #include "PassiveAI.h"
 #include "Player.h"
 #include "QuestDef.h"
+#include "SmartAI.h"
+#include "SpellScript.h"
 #include "uldum_scene.h"
 
 namespace Uldum::Virsar
@@ -180,6 +183,192 @@ struct npc_uldum_sullah_caravan : SceneCameraAI
         player->NearTeleportTo(-8933.f, 610.f, 151.39f, 5.50f);
     }
 };
+
+enum Trapping
+{
+    QUEST_UNLIMITED_POTENTIAL = 28351,
+    QUEST_CAMEL_TOW           = 28352,
+    NPC_WILD_CAMEL            = 51193,
+    NPC_CAVORTING_PYGMY       = 51217,
+    NPC_CAMEL_CREDIT          = 51199,
+    NPC_PYGMY_CREDIT          = 51188,
+    ZONE_ULDUM                = 5034,
+    NPC_CAPTURED_CAMEL_TWO    = 51197,
+    NPC_CAPTURED_CAMEL_THREE  = 51198,
+    SPELL_SHACKLE_CAMEL       = 94428,
+    SPELL_CAGE                = 94365,
+    SPELL_ROPE_BEAM           = 84167,
+    CAMEL_HEALTH_PCT          = 35,
+    PYGMY_HEALTH_PCT          = 20
+};
+
+constexpr uint32 SummonCamels[] = { 94431, 94435, 94437 };
+
+// Keep the pygmies' existing Whirlwind and Shockwave events. The warning
+// belongs to the party that tagged the target, including attacks by pets.
+struct npc_uldum_trapping_target : SmartAI
+{
+    npc_uldum_trapping_target(Creature* creature) : SmartAI(creature) { }
+
+    void UpdateAI(uint32 diff) override
+    {
+        // A normal evade would strip the cage and send the captive home.
+        if (!me->HasAura(SPELL_CAGE))
+            SmartAI::UpdateAI(diff);
+    }
+
+    void DamageTaken(Unit* attacker, uint32& damage) override
+    {
+        SmartAI::DamageTaken(attacker, damage);
+        bool camel = me->GetEntry() == NPC_WILD_CAMEL;
+        uint32 threshold = camel ? CAMEL_HEALTH_PCT : PYGMY_HEALTH_PCT;
+        if (damage >= me->GetHealth() || me->HealthBelowPct(threshold) || !me->HealthBelowPctDamaged(threshold, damage))
+            return;
+
+        Player* tapper = me->GetLootRecipient();
+        if (!tapper && attacker)
+            tapper = attacker->GetCharmerOrOwnerPlayerOrPlayerItself();
+        if (!tapper)
+            return;
+
+        auto warn = [this, camel](Player* player)
+        {
+            if (player && player->IsAtGroupRewardDistance(me) && player->GetQuestStatus(camel ? QUEST_CAMEL_TOW : QUEST_UNLIMITED_POTENTIAL) == QUEST_STATUS_INCOMPLETE)
+                Talk(0, player);
+        };
+
+        if (Group* group = tapper->GetGroup())
+        {
+            for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
+                warn(itr->GetSource());
+        }
+        else
+            warn(tapper);
+    }
+};
+
+// 93753 - Sullah's Pygmy Pen
+// 94428 - Shackle Camel
+class spell_uldum_sullah_capture : public SpellScript
+{
+    bool Validate(SpellInfo const*) override
+    {
+        return ValidateSpellInfo({ SPELL_CAGE, SummonCamels[0], SummonCamels[1], SummonCamels[2] });
+    }
+
+    SpellCastResult CanCapture(Player* player, Creature* target)
+    {
+        bool camel = GetSpellInfo()->Id == SPELL_SHACKLE_CAMEL;
+        if (!player || !target || !target->IsAlive() || target->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE) ||
+            target->GetEntry() != (camel ? NPC_WILD_CAMEL : NPC_CAVORTING_PYGMY) ||
+            player->GetQuestStatus(camel ? QUEST_CAMEL_TOW : QUEST_UNLIMITED_POTENTIAL) != QUEST_STATUS_INCOMPLETE)
+            return SPELL_FAILED_BAD_TARGETS;
+
+        if (target->hasLootRecipient() && !target->isTappedBy(player))
+            return SPELL_FAILED_CANT_CAST_ON_TAPPED;
+
+        if (!target->HealthBelowPct(camel ? CAMEL_HEALTH_PCT : PYGMY_HEALTH_PCT))
+            return camel ? SPELL_FAILED_CUSTOM_ERROR : SPELL_FAILED_TARGET_AURASTATE;
+
+        return SPELL_CAST_OK;
+    }
+
+    SpellCastResult CheckCast()
+    {
+        Unit* unit = GetExplTargetUnit();
+        SpellCastResult result = CanCapture(GetCaster()->ToPlayer(), unit ? unit->ToCreature() : nullptr);
+        if (result == SPELL_FAILED_CUSTOM_ERROR)
+            SetCustomCastResultMessage(SPELL_CUSTOM_ERROR_MUST_BE_BELOW_35_HEALTH);
+        return result;
+    }
+
+    void Capture(SpellEffIndex /*index*/)
+    {
+        Player* player = GetCaster()->ToPlayer();
+        Creature* target = GetHitCreature();
+        if (CanCapture(player, target) != SPELL_CAST_OK)
+            return;
+
+        // Credit on capture, even if a ten-minute tether expires on the way
+        // to camp. One summon spell per camel lets all three follow together.
+        if (target->GetEntry() == NPC_WILD_CAMEL)
+        {
+            uint16 index = player->GetReqKillOrCastCurrentCount(QUEST_CAMEL_TOW, NPC_CAMEL_CREDIT);
+            if (index >= std::size(SummonCamels))
+                return;
+            player->CastSpell(target, SummonCamels[index], true);
+            player->KilledMonsterCredit(NPC_CAMEL_CREDIT);
+        }
+        else
+        {
+            // Passing the pygmy as source would replace the proxy credit
+            // with the live creature's entry in KilledMonsterCredit.
+            player->RewardPlayerAndGroupAtEvent(NPC_PYGMY_CREDIT, player);
+        }
+
+        target->SetReactState(REACT_PASSIVE);
+        target->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        target->CombatStop(true);
+        target->RemoveAllAuras();
+        target->StopMoving();
+        target->GetMotionMaster()->Clear();
+        target->GetMotionMaster()->MoveIdle();
+        if (target->GetEntry() == NPC_CAVORTING_PYGMY)
+        {
+            target->CastSpell(target, SPELL_CAGE, true);
+            target->DespawnOrUnsummon(4s);
+        }
+        else
+            target->DespawnOrUnsummon(1ms);
+    }
+
+    void Register() override
+    {
+        OnCheckCast.Register(&spell_uldum_sullah_capture::CheckCast);
+        OnEffectHitTarget.Register(&spell_uldum_sullah_capture::Capture, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
+struct npc_uldum_captured_camel : PassiveAI
+{
+    npc_uldum_captured_camel(Creature* creature) : PassiveAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _owner = summoner->GetGUID();
+        me->setActive(true);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
+        summoner->CastSpell(me, SPELL_ROPE_BEAM, true);
+        float angle = float(M_PI);
+        if (me->GetEntry() == NPC_CAPTURED_CAMEL_TWO)
+            angle += 0.8f;
+        else if (me->GetEntry() == NPC_CAPTURED_CAMEL_THREE)
+            angle -= 0.8f;
+        me->GetMotionMaster()->MoveFollow(summoner, 4.f, angle);
+    }
+
+    void UpdateAI(uint32 /*diff*/) override
+    {
+        Player* player = ObjectAccessor::GetPlayer(*me, _owner);
+        if (!player || player->GetZoneId() != ZONE_ULDUM || !player->IsActiveQuest(QUEST_CAMEL_TOW))
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        if (!me->IsWithinDist(player, 80.f))
+            me->NearTeleportTo(player->GetPosition());
+
+        if (player->IsFlying() != me->IsFlying())
+        {
+            me->SetCanFly(player->IsFlying());
+            me->SetDisableGravity(player->IsFlying());
+        }
+    }
+
+private:
+    ObjectGuid _owner;
+};
 }
 
 void AddSC_uldum_virsar()
@@ -188,4 +377,7 @@ void AddSC_uldum_virsar()
     RegisterCreatureAI(npc_uldum_harrison_rescue);
     RegisterCreatureAI(npc_uldum_sullah_oasis);
     RegisterCreatureAI(npc_uldum_sullah_caravan);
+    RegisterCreatureAI(npc_uldum_trapping_target);
+    RegisterCreatureAI(npc_uldum_captured_camel);
+    RegisterSpellScript(spell_uldum_sullah_capture);
 }
