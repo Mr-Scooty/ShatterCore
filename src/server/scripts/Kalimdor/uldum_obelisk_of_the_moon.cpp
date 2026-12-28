@@ -16,6 +16,7 @@
  */
 
 #include "ScriptMgr.h"
+#include "SmartAI.h"
 #include "uldum_scene.h"
 
 namespace Uldum::ObeliskOfTheMoon
@@ -24,6 +25,10 @@ enum Moon
 {
     QUEST_REDUCED_PRODUCTIVITY    = 28271,
     QUEST_MISSING_PIECES          = 28272,
+    QUEST_SHROUD_OF_THE_MAKERS    = 28367,
+    NPC_EXPLOSION_CAMERA          = 50406,
+    NPC_EXPLOSION_IMAGE           = 50628,
+    NPC_MYZERIAN                  = 50664,
     NPC_EXCAVATOR                 = 48204,
     NPC_OVERSEER                  = 50661,
     NPC_IMAGE                     = 50629,
@@ -43,6 +48,13 @@ enum Moon
     SPELL_SUMMON_MYZERIAN         = 94080,
     SPELL_DRAGON_TRANSFORM        = 94094,
     SPELL_TELEPORT_TO_TROOPERS    = 94096,
+    SPELL_SHROUD                  = 90139,
+    SPELL_OBELISK_EXPLOSION       = 94134,
+    SPELL_SECOND_IMAGE            = 94141,
+    SPELL_SECOND_RUN_TARGET       = 94143,
+    SPELL_FLYING_MYZERIAN         = 94153,
+    SPELL_EXPLOSION               = 94174,
+    SPELL_ON_FIRE                 = 36301,
     DISPLAY_BLACK_DRAGON          = 12869
 };
 
@@ -65,14 +77,24 @@ public:
 
     void OnQuestStatusChange(Player* player, uint32 questId) override
     {
-        if (!player->IsInWorld() || player->GetZoneId() != 5034 || (questId != QUEST_REDUCED_PRODUCTIVITY && questId != QUEST_MISSING_PIECES))
+        if (questId != QUEST_REDUCED_PRODUCTIVITY && questId != QUEST_MISSING_PIECES && questId != QUEST_SHROUD_OF_THE_MAKERS)
+            return;
+        if (!player->IsInWorld() || player->GetZoneId() != 5034)
             return;
 
         // One of the assignments may already have been handed in. Start
         // the alert on completion of the other, never on its reward.
-        if (player->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE && SecurityAlert(player) &&
-            player->IsAlive() && !player->GetVehicle() && !player->HasAura(SPELL_SECURITY_ALERT))
-            player->CastSpell(player, SPELL_SECURITY_ALERT, true);
+        QuestStatus status = player->GetQuestStatus(questId);
+        if (questId == QUEST_SHROUD_OF_THE_MAKERS && status != QUEST_STATUS_INCOMPLETE)
+            player->RemoveAurasDueToSpell(SPELL_SHROUD);
+
+        if (status == QUEST_STATUS_COMPLETE && player->IsAlive() && !player->GetVehicle())
+        {
+            if (questId == QUEST_SHROUD_OF_THE_MAKERS && !player->HasAura(SPELL_OBELISK_EXPLOSION))
+                player->CastSpell(player, SPELL_OBELISK_EXPLOSION, true);
+            else if (SecurityAlert(player) && !player->HasAura(SPELL_SECURITY_ALERT))
+                player->CastSpell(player, SPELL_SECURITY_ALERT, true);
+        }
 
         PhasingHandler::OnConditionChange(player);
     }
@@ -82,9 +104,16 @@ public:
 // This also lets two players finish the objectives in different orders.
 struct npc_uldum_moon_camera : SceneCameraAI
 {
-    npc_uldum_moon_camera(Creature* creature) : SceneCameraAI(creature, QUEST_REDUCED_PRODUCTIVITY, SPELL_SECURITY_ALERT, ReturnToHarrison) { }
+    npc_uldum_moon_camera(Creature* creature) : SceneCameraAI(creature,
+        creature->GetEntry() == NPC_EXPLOSION_CAMERA ? QUEST_SHROUD_OF_THE_MAKERS : QUEST_REDUCED_PRODUCTIVITY,
+        creature->GetEntry() == NPC_EXPLOSION_CAMERA ? SPELL_OBELISK_EXPLOSION : SPELL_SECURITY_ALERT, ReturnToHarrison) { }
 
-    bool CanStart(Player const* player) const override { return SecurityAlert(player); }
+    bool CanStart(Player const* player) const override
+    {
+        if (me->GetEntry() == NPC_EXPLOSION_CAMERA)
+            return player->GetQuestStatus(QUEST_SHROUD_OF_THE_MAKERS) == QUEST_STATUS_COMPLETE;
+        return SecurityAlert(player);
+    }
 
     void Board(Player* player) override
     {
@@ -102,7 +131,7 @@ struct npc_uldum_moon_camera : SceneCameraAI
         if (actor)
         {
             me->CastStop();
-            me->SetFacingToObject(actor);
+            me->SetFacingToObject(actor, false);
             me->CastSpell(actor, SPELL_TRACK_TARGET, true);
         }
     }
@@ -110,15 +139,89 @@ struct npc_uldum_moon_camera : SceneCameraAI
     void Start(Player* player) override
     {
         me->CastSpell(me, SPELL_TELEPORT_CAMERA, true);
-        if (Creature* copy = SpawnAtSpell(SPELL_SUMMON_IMAGE))
+        bool explosion = me->GetEntry() == NPC_EXPLOSION_CAMERA;
+        if (Creature* copy = SpawnAtSpell(explosion ? SPELL_SECOND_IMAGE : SPELL_SUMMON_IMAGE))
         {
             player->CastSpell(copy, SPELL_MIRROR_IMAGE, true);
             copy->SetDisplayId(player->GetNativeDisplayId());
-            if (Creature* target = SpawnAtSpell(SPELL_SUMMON_RUN_TARGET))
+            if (Creature* target = SpawnAtSpell(explosion ? SPELL_SECOND_RUN_TARGET : SPELL_SUMMON_RUN_TARGET))
                 copy->GetMotionMaster()->MovePoint(0, target->GetPosition(), true, 7.f);
         }
 
-        At(300ms, [this](Player*) { Track(Actor(NPC_IMAGE)); });
+        At(300ms, [this, explosion](Player*) { Track(Actor(explosion ? NPC_EXPLOSION_IMAGE : NPC_IMAGE)); });
+        if (explosion)
+            ShowExplosion();
+        else
+            ShowAlert();
+    }
+
+    void ShowExplosion()
+    {
+        At(5s, [this](Player*)
+        {
+            me->CastStop();
+            // Keep the tower out of the line of sight while tracking the
+            // flight around its southern face.
+            me->NearTeleportTo(-9032.f, -134.f, 196.f, 1.41f);
+        });
+        // Crossing a grid defers the vehicle relocation until the end
+        // of the map update. Start the spline from its new position.
+        At(5300ms, [this](Player*)
+        {
+            Position const view[] =
+            {
+                { -9078.f, -81.f, 193.f }, { -9106.f, -12.f, 191.f },
+                { -9096.f, 55.f, 187.f }, { -9056.f, 102.f, 181.f }
+            };
+            me->GetMotionMaster()->MoveSmoothPath(0, view, std::size(view), false, true, 16.f);
+            if (Creature* dragon = SpawnAtSpell(SPELL_FLYING_MYZERIAN))
+            {
+                dragon->SetCanFly(true);
+                dragon->SetDisableGravity(true);
+                Position const flight[] =
+                {
+                    { -9040.f, -42.f, 177.f }, { -9053.f, 9.f, 171.f }, { -9031.f, 56.f, 165.f },
+                    { -9002.f, 73.f, 160.f }, { -8974.f, 74.f, 154.f }
+                };
+                dragon->GetMotionMaster()->MoveSmoothPath(0, flight, std::size(flight), false, true, 12.f);
+            }
+        });
+        At(6s, [this](Player*) { Track(Actor(NPC_MYZERIAN)); });
+
+        // Use the individual explosion locations recorded for the scene.
+        static constexpr uint32 Explosions[] = { 94178, 94179, 94156, 94180, 94172, 94175, 94176, 94177, 94173 };
+        Milliseconds delay = 14s;
+        for (uint32 spell : Explosions)
+        {
+            At(delay, [this, spell](Player*)
+            {
+                if (Creature* blast = SpawnAtSpell(spell))
+                    blast->CastSpell(blast, SPELL_EXPLOSION, true);
+            });
+            delay += 600ms;
+        }
+        At(19s, [this](Player*)
+        {
+            if (Creature* dragon = Actor(NPC_MYZERIAN))
+            {
+                dragon->CastSpell(dragon, SPELL_ON_FIRE, true);
+                dragon->GetMotionMaster()->MovePoint(0, -8972.f, 79.f, 141.05f, false, 19.f);
+            }
+        });
+        At(21500ms, [this](Player*)
+        {
+            if (Creature* dragon = Actor(NPC_MYZERIAN))
+            {
+                dragon->CastSpell(dragon, SPELL_EXPLOSION, true);
+                dragon->CastSpell(dragon, SPELL_PERMANENT_FEIGN_DEATH, true);
+            }
+        });
+        At(25s, [](Player* player) { player->CastSpell(player, SPELL_FADE_TO_BLACK, true); });
+        EndAt(27s);
+    }
+
+    void ShowAlert()
+    {
         At(5s, [this](Player*)
         {
             me->CastStop();
@@ -210,6 +313,20 @@ struct npc_uldum_moon_camera : SceneCameraAI
         }
     }
 };
+
+// The DB applies spawn health after the damage requirement is calculated.
+// Reset that requirement to half the injured dragon's actual health or
+// even a solo kill of a fresh spawn cannot earn loot.
+struct npc_uldum_injured_myzerian : SmartAI
+{
+    npc_uldum_injured_myzerian(Creature* creature) : SmartAI(creature) { }
+
+    void JustAppeared() override
+    {
+        SmartAI::JustAppeared();
+        me->ResetPlayerDamageReq();
+    }
+};
 }
 
 void AddSC_uldum_obelisk_of_the_moon()
@@ -217,4 +334,5 @@ void AddSC_uldum_obelisk_of_the_moon()
     using namespace Uldum::ObeliskOfTheMoon;
     new player_uldum_obelisk_of_the_moon();
     RegisterCreatureAI(npc_uldum_moon_camera);
+    RegisterCreatureAI(npc_uldum_injured_myzerian);
 }
