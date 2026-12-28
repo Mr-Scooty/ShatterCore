@@ -17,6 +17,7 @@
 
 #include "ScriptMgr.h"
 #include "GameObject.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
@@ -24,6 +25,7 @@
 #include "QuestDef.h"
 #include "ScriptedCreature.h"
 #include "ScriptedGossip.h"
+#include "SpellAuraEffects.h"
 #include "SpellScript.h"
 #include "TemporarySummon.h"
 #include "Vehicle.h"
@@ -432,6 +434,300 @@ struct npc_uldum_wibson_mainframe : PassiveAI
 private:
     EventMap _events;
 };
+
+enum Gnomebliteration
+{
+    QUEST_GNOMEBLITERATION    = 27779,
+    GOSSIP_MENU_FUSION_CORE   = 12578,
+    NPC_FUSION_CORE           = 46372,
+    NPC_CRAZED_GNOME          = 46384,
+    NPC_GNOME_CREDIT          = 46394,
+    NPC_SPIDERBOT_PILOT       = 46568,
+
+    SPELL_GNOME_SLIME         = 86400,
+    SPELL_GNOME_ANIMATION     = 86414,
+    SPELL_SUMMON_FUSION_CORE  = 86418,
+    SPELL_FUSION_CORE         = 86419,
+    SPELL_FUSION_CORE_AURA    = 86420,
+    SPELL_ON_FIRE             = 36301,
+
+    AREA_CURSED_LANDING       = 5612,
+    AREA_STEPS_OF_FATE        = 5613,
+    AREA_TRAIL_OF_DEVASTATION = 5614,
+    AREA_MAC_DIVER            = 5697,
+    SEAT_DRIVER               = 2
+};
+
+struct npc_uldum_fusion_core : PassiveAI
+{
+    npc_uldum_fusion_core(Creature* creature) : PassiveAI(creature) { }
+
+    void QuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == QUEST_GNOMEBLITERATION)
+            Launch(player);
+    }
+
+    bool GossipSelect(Player* player, uint32 menuId, uint32 option) override
+    {
+        if (menuId != GOSSIP_MENU_FUSION_CORE || option != 0)
+            return false;
+
+        CloseGossipMenuFor(player);
+        Launch(player);
+        return true;
+    }
+
+    void Launch(Player* player)
+    {
+        if (player->GetVehicle() || player->GetQuestStatus(QUEST_GNOMEBLITERATION) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        player->Dismount();
+        player->CastSpell(player, SPELL_SUMMON_FUSION_CORE, true);
+    }
+};
+
+// Vehicle 1187 has two seats for burning gnomes before the driver's
+// seat. Ride aura amounts use one-based seat numbers.
+class spell_uldum_fusion_core_ride : public AuraScript
+{
+    void CalculateAmount(AuraEffect const*, int32& amount, bool&)
+    {
+        amount = SEAT_DRIVER + 1;
+    }
+
+    void Register() override
+    {
+        DoEffectCalcAmount.Register(&spell_uldum_fusion_core_ride::CalculateAmount, EFFECT_0, SPELL_AURA_CONTROL_VEHICLE);
+    }
+};
+
+struct npc_uldum_rolling_core : PassiveAI
+{
+    npc_uldum_rolling_core(Creature* creature) : PassiveAI(creature), _gnomes(me) { }
+
+    void OnCharmed(bool /*isNew*/) override { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        me->SetPrivateObjectOwner(summoner->GetGUID());
+        me->SetFacingTo(0.f);
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 seat, bool apply) override
+    {
+        if (seat != SEAT_DRIVER || !passenger->IsPlayer())
+            return;
+
+        _rolling = apply;
+        if (apply)
+        {
+            DoCastSelf(SPELL_FUSION_CORE_AURA, true);
+            me->GetMotionMaster()->MoveJump({ -10560.f, -2340.f, 86.78f, 0.f }, 30.f, 10.f);
+        }
+        else
+        {
+            me->RemoveAurasDueToSpell(SPELL_FUSION_CORE_AURA);
+            _gnomes.DespawnAll();
+        }
+    }
+
+    void JustSummoned(Creature* creature) override
+    {
+        _gnomes.Summon(creature);
+    }
+
+    void SummonedCreatureDespawn(Creature* creature) override
+    {
+        _gnomes.Despawn(creature);
+    }
+
+    static bool OnRoute(uint32 area)
+    {
+        return area == AREA_CURSED_LANDING || area == AREA_STEPS_OF_FATE || area == AREA_TRAIL_OF_DEVASTATION;
+    }
+
+    // Only populate the part of the road or landing the driver can see.
+    // A pack has a respawn timer even when all of its members were run over.
+    void Populate()
+    {
+        for (auto itr = _packs.begin(); itr != _packs.end();)
+        {
+            itr->second -= 500ms;
+            if (itr->second <= 0ms)
+                itr = _packs.erase(itr);
+            else
+                ++itr;
+        }
+
+        for (ObjectGuid const& guid : _gnomes)
+            if (Creature* gnome = ObjectAccessor::GetCreature(*me, guid))
+                if (me->GetExactDist2d(gnome) > 90.f)
+                    gnome->DespawnOrUnsummon(1ms);
+
+        constexpr int32 spacing = 36;
+        int32 column = int32(std::round(me->GetPositionX() / spacing));
+        int32 row = int32(std::round(me->GetPositionY() / spacing));
+        for (int32 i = column - 2; i <= column + 2; ++i)
+            for (int32 j = row - 2; j <= row + 2; ++j)
+            {
+                float x = float(i * spacing);
+                float y = float(j * spacing);
+                if (me->GetExactDist2d(x, y) > 65.f || !_packs.emplace(std::make_pair(i, j), 25s).second)
+                    continue;
+
+                float z = me->GetMapHeight(x, y, me->GetPositionZ() + 32.f, true, 120.f);
+                if (z < 1.f || !OnRoute(me->GetMap()->GetAreaId(me->GetPhaseShift(), x, y, z)))
+                    continue;
+
+                uint8 count = urand(14, 21);
+                for (uint8 n = 0; n < count; ++n)
+                {
+                    Position pos { x + frand(-14.f, 14.f), y + frand(-14.f, 14.f), z, frand(0.f, float(2 * M_PI)) };
+                    float ground = me->GetMapHeight(pos.GetPositionX(), pos.GetPositionY(), z + 7.f, true, 16.f);
+                    if (ground < 1.f || std::abs(ground - z) > 7.f)
+                        continue;
+
+                    pos.m_positionZ = ground;
+                    me->SummonCreature(n == 0 ? NPC_SPIDERBOT_PILOT : NPC_CRAZED_GNOME, pos,
+                        TEMPSUMMON_TIMED_DESPAWN, 25s, 0, me->GetPrivateObjectOwner());
+                }
+            }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_rolling)
+            return;
+
+        _check -= Milliseconds(diff);
+        if (_check > 0ms)
+            return;
+        _check = 500ms;
+
+        Unit* driver = me->GetVehicleKit()->GetPassenger(SEAT_DRIVER);
+        if (!driver || !driver->IsPlayer())
+            return;
+
+        Player* player = driver->ToPlayer();
+        if (!player->IsAlive() || !player->IsActiveQuest(QUEST_GNOMEBLITERATION) || me->IsInWater())
+        {
+            player->ExitVehicle();
+            return;
+        }
+
+        if (!OnRoute(me->GetAreaId()) && me->GetAreaId() != AREA_MAC_DIVER)
+        {
+            if (_outside++ == 0)
+                Talk(0, player);
+            else if (_outside >= 6)
+                player->ExitVehicle();
+            return;
+        }
+
+        _outside = 0;
+        Populate();
+    }
+
+private:
+    SummonList _gnomes;
+    std::map<std::pair<int32, int32>, Milliseconds> _packs;
+    Milliseconds _check = 500ms;
+    uint8 _outside = 0;
+    bool _rolling = false;
+};
+
+struct npc_uldum_crazed_gnome : PassiveAI
+{
+    npc_uldum_crazed_gnome(Creature* creature) : PassiveAI(creature) { }
+
+    void IsSummonedBy(Unit*) override
+    {
+        if (me->GetEntry() == NPC_CRAZED_GNOME)
+        {
+            DoCastSelf(SPELL_GNOME_SLIME, true);
+            DoCastSelf(SPELL_GNOME_ANIMATION, true);
+        }
+        me->GetMotionMaster()->MoveRandom(6.f);
+    }
+
+    void SpellHit(WorldObject* caster, SpellInfo const* spell) override
+    {
+        if (spell->Id != SPELL_FUSION_CORE || _hit || caster->GetEntry() != NPC_FUSION_CORE)
+            return;
+
+        _hit = true;
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+        DoCastSelf(SPELL_ON_FIRE, true);
+        if (Player* driver = ObjectAccessor::GetPlayer(*me, me->GetPrivateObjectOwner()))
+            if (driver->GetVehicleBase() == caster && driver->GetQuestStatus(QUEST_GNOMEBLITERATION) == QUEST_STATUS_INCOMPLETE)
+                driver->KilledMonsterCredit(NPC_GNOME_CREDIT);
+        me->DespawnOrUnsummon(2s);
+    }
+
+private:
+    bool _hit = false;
+};
+
+// The periodic knockback and the trample use different target selectors.
+// A driver's core must never pick up another player's gnomes.
+class spell_uldum_fusion_core : public SpellScript
+{
+    bool IsGnome(WorldObject* unit) const
+    {
+        if (!unit || (unit->GetEntry() != NPC_CRAZED_GNOME && unit->GetEntry() != NPC_SPIDERBOT_PILOT))
+            return false;
+
+        return unit->IsCreature() && unit->ToCreature()->IsSummon() &&
+            unit->ToCreature()->ToTempSummon()->GetSummonerGUID() == GetCaster()->GetGUID() &&
+            !unit->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+    }
+
+    void Filter(std::list<WorldObject*>& targets)
+    {
+        targets.remove_if([this](WorldObject* unit) { return !IsGnome(unit); });
+    }
+
+    void SelectPassenger(WorldObject*& target)
+    {
+        // A null nearby target cancels the entire spell, including the
+        // area knockback. Suppress just the force-cast when both seats
+        // are full or the nearest gnome belongs to another driver.
+        if (!IsGnome(target) || !GetCaster()->GetVehicleKit() ||
+            (GetCaster()->GetVehicleKit()->GetPassenger(0) && GetCaster()->GetVehicleKit()->GetPassenger(1)))
+            target = GetCaster();
+    }
+
+    void Trample(SpellEffIndex index)
+    {
+        if (GetHitUnit() == GetCaster())
+            PreventHitDefaultEffect(index);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_uldum_fusion_core::Filter, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
+        OnObjectTargetSelect.Register(&spell_uldum_fusion_core::SelectPassenger, EFFECT_1, TARGET_UNIT_NEARBY_ENTRY);
+        OnEffectHitTarget.Register(&spell_uldum_fusion_core::Trample, EFFECT_1, SPELL_EFFECT_FORCE_CAST);
+    }
+};
+
+class spell_uldum_fusion_core_trample : public SpellScript
+{
+    void SelectCore(WorldObject*& target)
+    {
+        TempSummon* gnome = GetCaster()->ToTempSummon();
+        target = gnome ? gnome->GetSummoner() : nullptr;
+        if (target && target->GetEntry() != NPC_FUSION_CORE)
+            target = nullptr;
+    }
+
+    void Register() override
+    {
+        OnObjectTargetSelect.Register(&spell_uldum_fusion_core_trample::SelectCore, EFFECT_0, TARGET_UNIT_NEARBY_ENTRY);
+    }
+};
 }
 
 void AddSC_uldum_surveyors_outpost()
@@ -443,4 +739,10 @@ void AddSC_uldum_surveyors_outpost()
     RegisterCreatureAI(npc_uldum_unstable_bomb_bot);
     RegisterCreatureAI(npc_uldum_twizzleflux);
     RegisterCreatureAI(npc_uldum_wibson_mainframe);
+    RegisterCreatureAI(npc_uldum_fusion_core);
+    RegisterSpellScript(spell_uldum_fusion_core_ride);
+    RegisterCreatureAI(npc_uldum_rolling_core);
+    RegisterCreatureAI(npc_uldum_crazed_gnome);
+    RegisterSpellScript(spell_uldum_fusion_core);
+    RegisterSpellScript(spell_uldum_fusion_core_trample);
 }
