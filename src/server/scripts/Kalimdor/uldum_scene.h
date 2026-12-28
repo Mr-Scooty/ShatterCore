@@ -162,6 +162,8 @@ protected:
         {
             actor->SetReactState(REACT_PASSIVE);
             actor->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+            // A camera can pan across several grids before the actor moves.
+            actor->SetVisibilityDistanceOverride(VisibilityDistanceType::Gigantic);
             actor->setActive(true);
             _actors.emplace(entry, actor->GetGUID());
         }
