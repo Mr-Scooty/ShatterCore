@@ -82,7 +82,7 @@ public:
                         events.Repeat(Seconds(9));
                         break;
                     case EVENT_DRUID_SLUMBER:
-                        if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
+                        if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 30.0f, true))
                             DoCast(target, SPELL_DRUID_SLUMBER);
                         events.Repeat(Seconds(40));
                         break;

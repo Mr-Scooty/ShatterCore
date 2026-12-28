@@ -15,30 +15,24 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-/* ScriptData
-SDName: Instance_Wailing_Caverns
-SD%Complete: 99
-SDComment: Everything seems to work, still need some checking
-SDCategory: Wailing Caverns
-EndScriptData */
-
 #include "ScriptMgr.h"
 #include "Creature.h"
 #include "InstanceScript.h"
-#include "Map.h"
+#include "CreatureAI.h"
 #include "wailing_caverns.h"
 
 namespace WailingCaverns
 {
 ObjectData const creatureData[] =
 {
-    { NPC_LADY_ANACONDRA, DATA_LADY_ANACONDRA },
-    { NPC_LORD_COBRAHN,   DATA_LORD_COBRAHN   },
-    { NPC_LORD_PYTHAS,    DATA_LORD_PYTHAS    },
-    { NPC_LORD_SERPENTIS, DATA_LORD_SERPENTIS },
-    { NPC_NARALEX,        DATA_NARALEX        },
-    { 0,                  0                   } // END
+    { NPC_MUYOH,   DATA_MUYOH   },
+    { NPC_NARALEX, DATA_NARALEX },
+    { 0,           0            }
+};
 
+enum Texts
+{
+    SAY_AT_LAST = 0
 };
 
 class instance_wailing_caverns : public InstanceMapScript
@@ -53,68 +47,28 @@ public:
             SetHeaders(DataHeader);
             SetBossNumber(EncounterCount);
             LoadObjectData(creatureData, nullptr);
-
-            yelled = false;
         }
 
-        void OnCreatureCreate(Creature* creature) override
+        bool SetBossState(uint32 id, EncounterState state) override
         {
-            InstanceScript::OnCreatureCreate(creature);
+            if (!InstanceScript::SetBossState(id, state))
+                return false;
 
-            switch (creature->GetEntry())
-            {
-                case NPC_LADY_ANACONDRA:
-                case NPC_LORD_COBRAHN:
-                case NPC_LORD_PYTHAS:
-                case NPC_LORD_SERPENTIS:
-                case NPC_MUTANUS_THE_DEVOURER:
-                case NPC_KRESH:
-                case NPC_SKUM:
-                case NPC_VERDAN_THE_EVERLIVING:
-                case NPC_NARALEX:
-                    WailingCavernsGUIDs.emplace_back(creature->GetGUID());
-                    break;
-            }
-        }
+            if (state == DONE && id >= DATA_LORD_COBRAHN && id <= DATA_LORD_SERPENTIS && GetData(DATA_FANGLORDS_DEFEATED))
+                if (Creature* muyoh = GetCreature(DATA_MUYOH))
+                    muyoh->AI()->Talk(SAY_AT_LAST);
 
-        void SetData(uint32 type, uint32 data) override
-        {
-            switch (type)
-            {
-                case DATA_NARALEX_EVENT:
-                case DATA_NARALEX_PART1:
-                case DATA_NARALEX_PART2:
-                case DATA_NARALEX_PART3:
-                case DATA_MUTANUS_THE_DEVOURER:
-                    naralexEventData[type - DATA_NARALEX_EVENT] = data;
-                    break;
-                case DATA_NARALEX_YELLED:
-                    yelled = true;
-                    break;
-            }
+            return true;
         }
 
         uint32 GetData(uint32 type) const override
         {
-            switch (type)
-            {
-                case DATA_NARALEX_EVENT:
-                case DATA_NARALEX_PART1:
-                case DATA_NARALEX_PART2:
-                case DATA_NARALEX_PART3:
-                case DATA_MUTANUS_THE_DEVOURER:
-                    return naralexEventData[type - DATA_NARALEX_EVENT];
-                case DATA_NARALEX_YELLED:
-                    return yelled;
-            }
+            if (type == DATA_FANGLORDS_DEFEATED)
+                return GetBossState(DATA_LORD_COBRAHN) == DONE && GetBossState(DATA_LORD_PYTHAS) == DONE &&
+                    GetBossState(DATA_LADY_ANACONDRA) == DONE && GetBossState(DATA_LORD_SERPENTIS) == DONE;
+
             return 0;
         }
-
-    private:
-        bool yelled;
-        uint32 naralexEventData[DATA_MUTANUS_THE_DEVOURER - DATA_NARALEX_EVENT + 1] = { }; // all NOT_STARTED
-        GuidVector WailingCavernsGUIDs;
-
     };
 
     InstanceScript* GetInstanceScript(InstanceMap* map) const override

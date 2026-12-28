@@ -44,7 +44,7 @@ public:
         {
             BossAI::JustEngagedWith(who);
 
-            events.ScheduleEvent(EVENT_GRASPING_VINES, Seconds(20),Seconds(35));
+            events.ScheduleEvent(EVENT_GRASPING_VINES, Seconds(20), Seconds(35));
         }
 
         void UpdateAI(uint32 diff) override
@@ -62,7 +62,7 @@ public:
                 switch (eventId)
                 {
                     case EVENT_GRASPING_VINES:
-                        DoCastVictim(SPELL_GRASPING_VINES);
+                        DoCastAOE(SPELL_GRASPING_VINES);
                         events.Repeat(Seconds(20), Seconds(35));
                         break;
                     default:
