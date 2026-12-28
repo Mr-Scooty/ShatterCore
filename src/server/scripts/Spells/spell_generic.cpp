@@ -4453,34 +4453,18 @@ class spell_gen_reverse_cast_ride_vehicle : public SpellScript
     }
 };
 
-class GroupMemberCheck
-{
-public:
-    GroupMemberCheck(Player* player) : _player(player) { }
-
-    bool operator()(WorldObject* object)
-    {
-        if (Player* player = object->ToPlayer())
-            return !player->IsInSameGroupWith(_player);
-
-        return false;
-    }
-private:
-    Player* _player;
-};
-
+// 84437, 85968 and 87965 - Uldum quest offers from a slain creature.
+// A single player in range can still be an unrelated bystander.
 class spell_gen_launch_quest : public SpellScript
 {
-    bool Load() override
-    {
-        return GetCaster()->GetTypeId() == TYPEID_UNIT;
-    }
-
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (targets.size() > 1)
-            if (Player* player = GetCaster()->ToCreature()->GetLootRecipient())
-                targets.remove_if(GroupMemberCheck(player));
+        Creature* creature = GetCaster()->ToCreature();
+        targets.remove_if([creature](WorldObject* obj)
+        {
+            Player* player = obj->ToPlayer();
+            return !creature || !player || !creature->isTappedBy(player);
+        });
     }
 
     void Register() override

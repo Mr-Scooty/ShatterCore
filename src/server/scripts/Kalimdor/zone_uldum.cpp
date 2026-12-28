@@ -600,26 +600,6 @@ class spell_uldum_rescue_survivor : public SpellScript
         OnEffectHitTarget.Register(&spell_uldum_rescue_survivor::HandleDummyEffect, EFFECT_0, SPELL_EFFECT_DUMMY);
     }
 };
-
-// Do the World a Favor and Just a Fancy Cockroach use 100-yard
-// quest launches. Offer these only to the party that tapped the kill.
-class spell_uldum_launch_kill_quest : public SpellScript
-{
-    void Filter(std::list<WorldObject*>& targets)
-    {
-        Creature* creature = GetCaster()->ToCreature();
-        targets.remove_if([creature](WorldObject* obj)
-        {
-            Player* player = obj->ToPlayer();
-            return !creature || !player || !creature->isTappedBy(player);
-        });
-    }
-
-    void Register() override
-    {
-        OnObjectAreaTargetSelect.Register(&spell_uldum_launch_kill_quest::Filter, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
-    }
-};
 }
 
 void AddSC_uldum()
@@ -634,5 +614,4 @@ void AddSC_uldum()
     new vehicle_uldum_pygmy_oaf();
     RegisterSpellScript(spell_uldum_tahret_mallet);
     RegisterSpellScript(spell_uldum_rescue_survivor);
-    RegisterSpellScript(spell_uldum_launch_kill_quest);
 }
