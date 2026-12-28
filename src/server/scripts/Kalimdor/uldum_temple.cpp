@@ -22,6 +22,7 @@
 #include "PassiveAI.h"
 #include "PhasingHandler.h"
 #include "Player.h"
+#include "SpellAuraEffects.h"
 #include "SpellMgr.h"
 #include "SpellScript.h"
 #include "TemporarySummon.h"
@@ -418,6 +419,207 @@ class spell_uldum_coffer_beam : public SpellScript
     }
 };
 
+enum SignalFlares
+{
+    ITEM_SIGNAL_FLARES        = 64668,
+    AREA_RUINS_OF_KHINTASET   = 5669,
+    SPELL_SEE_COURTYARD       = 91952,
+    SPELL_AIR_CAMERA          = 94536,
+    SPELL_SUMMON_CHOPPER      = 94538,
+    SPELL_NORTH_FLARE         = 94539,
+    SPELL_WEST_FLARE          = 94540,
+    SPELL_SOUTH_FLARE         = 94541,
+    SPELL_JOCKS_SIGNAL        = 94544,
+    SPELL_SMOKE               = 91946,
+    SPELL_TO_CRADLE           = 94546,
+    NPC_JOCK                  = 50072,
+    NPC_CHOPPER               = 50686,
+    NPC_SCENE_IMAGE           = 50625,
+    NPC_SCENE_FLARE           = 49227
+};
+
+struct FlareSite
+{
+    uint32 PositionEntry;
+    uint32 Objective;
+    uint32 CreditSpell;
+    uint32 SeePosition;
+    uint32 SeeFlare;
+};
+
+constexpr FlareSite const Flares[] =
+{
+    { 49211, 49221, 91774, 91764, 91770 }, // North
+    { 49215, 49222, 91784, 91765, 91781 }, // West
+    { 49216, 49223, 91794, 91767, 91783 }  // South
+};
+
+void ShowFlareSites(Player* player, bool visible)
+{
+    // Each marker is a different detection pair. Rebuild this view
+    // from saved objectives when a player returns to the ruins.
+    bool placing = visible && player->GetQuestStatus(QUEST_THREE_IF_BY_AIR) == QUEST_STATUS_INCOMPLETE;
+    for (FlareSite const& site : Flares)
+    {
+        bool placed = player->GetReqKillOrCastCurrentCount(QUEST_THREE_IF_BY_AIR, site.Objective) != 0;
+        uint32 show = placed ? site.SeeFlare : site.SeePosition;
+        uint32 hide = placed ? site.SeePosition : site.SeeFlare;
+        player->RemoveAurasDueToSpell(hide);
+        if (!placing)
+            player->RemoveAurasDueToSpell(show);
+        else if (!player->HasAura(show))
+            player->CastSpell(player, show, true);
+    }
+}
+
+// 91952 - See Quest Invis 5. The same area aura shows Jones and Brann.
+class spell_uldum_see_flare_sites : public AuraScript
+{
+    void Apply(AuraEffect const* /*effect*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Player* player = GetTarget()->ToPlayer())
+            ShowFlareSites(player, true);
+    }
+
+    void Remove(AuraEffect const* /*effect*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Player* player = GetTarget()->ToPlayer())
+            ShowFlareSites(player, false);
+    }
+
+    void Register() override
+    {
+        AfterEffectApply.Register(&spell_uldum_see_flare_sites::Apply, EFFECT_0, SPELL_AURA_MOD_INVISIBILITY_DETECT, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove.Register(&spell_uldum_see_flare_sites::Remove, EFFECT_0, SPELL_AURA_MOD_INVISIBILITY_DETECT, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// 91957 - Harrison's Signal Flares, also cast by clicking a wireframe.
+class spell_uldum_place_signal_flare : public SpellScript
+{
+    SpellCastResult CheckCast()
+    {
+        Player* player = GetCaster()->ToPlayer();
+        if (!player || player->GetQuestStatus(QUEST_THREE_IF_BY_AIR) != QUEST_STATUS_INCOMPLETE ||
+            !player->HasItemCount(ITEM_SIGNAL_FLARES) || !player->HasAura(SPELL_SEE_COURTYARD))
+            return SPELL_FAILED_CANT_DO_THAT_RIGHT_NOW;
+
+        return SPELL_CAST_OK;
+    }
+
+    void PlaceFlare(SpellEffIndex /*index*/)
+    {
+        Player* player = GetCaster()->ToPlayer();
+        Creature* marker = GetHitCreature();
+        if (!player || !marker || !player->CanSeeOrDetect(marker) ||
+            player->GetQuestStatus(QUEST_THREE_IF_BY_AIR) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        for (FlareSite const& site : Flares)
+            if (marker->GetEntry() == site.PositionEntry && player->HasAura(site.SeePosition) &&
+                !player->GetReqKillOrCastCurrentCount(QUEST_THREE_IF_BY_AIR, site.Objective))
+            {
+                player->CastSpell(player, site.CreditSpell, true);
+                ShowFlareSites(player, true);
+                break;
+            }
+    }
+
+    void Register() override
+    {
+        OnCheckCast.Register(&spell_uldum_place_signal_flare::CheckCast);
+        OnEffectHitTarget.Register(&spell_uldum_place_signal_flare::PlaceFlare, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
+void ArriveAtCradle(Player* player)
+{
+    PhasingHandler::OnConditionChange(player);
+    if (SpellTargetPosition const* pos = sSpellMgr->GetSpellTargetPosition(SPELL_TO_CRADLE, EFFECT_0))
+        if (player->GetMapId() == pos->target_mapId)
+            player->NearTeleportTo(pos->target_X, pos->target_Y, pos->target_Z, pos->target_Orientation);
+}
+
+struct npc_uldum_three_if_by_air : SceneCameraAI
+{
+    npc_uldum_three_if_by_air(Creature* creature) : SceneCameraAI(creature, QUEST_THREE_IF_BY_AIR, SPELL_AIR_CAMERA, ArriveAtCradle) { }
+
+    bool CanStart(Player const* player) const override
+    {
+        return player->GetQuestStatus(QUEST_THREE_IF_BY_AIR) == QUEST_STATUS_COMPLETE;
+    }
+
+    void Start(Player* player) override
+    {
+        if (Creature* image = Spawn(NPC_SCENE_IMAGE, player->GetPosition()))
+        {
+            player->CastSpell(image, SPELL_IMAGE, true);
+            image->SetDisplayId(player->GetNativeDisplayId());
+        }
+
+        Position chest { -9300.f, 464.f, 242.82f, 4.71f };
+        if (GameObject* coffer = me->SummonGameObject(GO_COFFER, chest, QuaternionData::fromEulerAnglesZYX(chest.GetOrientation(), 0.f, 0.f), 60))
+        {
+            coffer->SetPrivateObjectOwner(player->GetGUID());
+            _coffer = coffer->GetGUID();
+        }
+
+        // The first client camera mode looks across the three launchers.
+        me->NearTeleportTo(-9347.05f, 494.786f, 250.592f, 5.72f);
+        for (uint32 spell : { SPELL_NORTH_FLARE, SPELL_WEST_FLARE, SPELL_SOUTH_FLARE })
+            if (Creature* emitter = SpawnAtSpell(spell))
+            {
+                Spawn(NPC_SCENE_FLARE, emitter->GetPosition());
+                emitter->CastSpell(emitter, SPELL_SMOKE, true);
+                emitter->CastSpell(emitter, SPELL_JOCKS_SIGNAL, true);
+            }
+
+        At(2s, [this](Player*)
+        {
+            if (Creature* chopper = SpawnAtSpell(SPELL_SUMMON_CHOPPER))
+            {
+                chopper->SetDisableGravity(true);
+                chopper->NearTeleportTo(-9188.f, 464.f, 296.f, 3.14f);
+                if (Creature* jock = Spawn(NPC_JOCK, chopper->GetPosition()))
+                    jock->EnterVehicle(chopper, 0);
+            }
+        });
+        At(2500ms, [this](Player*)
+        {
+            static Position const path[] =
+            {
+                { -9225.f, 465.f, 282.f }, { -9265.f, 468.f, 266.f },
+                { -9291.f, 465.f, 257.f }, { -9300.f, 464.f, 251.f }
+            };
+            if (Creature* chopper = Actor(NPC_CHOPPER))
+                chopper->GetMotionMaster()->MoveSmoothPath(0, path, std::size(path), false, true, 10.f);
+            Focus(NPC_CHOPPER);
+        });
+        At(6s, [this](Player* player)
+        {
+            player->ChangeSeat(1);
+            me->GetMotionMaster()->MovePoint(0, -9339.f, 468.f, 249.f, false, 3.f);
+        });
+        At(15s, [this](Player*)
+        {
+            if (Creature* chopper = Actor(NPC_CHOPPER))
+                chopper->CastSpell(chopper, SPELL_COFFER_SPARKLE, true);
+        });
+        At(17s, [](Player* player) { player->CastSpell(player, SPELL_FADE, true); });
+        EndAt(19s);
+    }
+
+    void ClearActors() override
+    {
+        if (GameObject* coffer = ObjectAccessor::GetGameObject(*me, _coffer))
+            coffer->Delete();
+        SceneCameraAI::ClearActors();
+    }
+
+private:
+    ObjectGuid _coffer;
+};
+
 class player_uldum_temple : public PlayerScript
 {
 public:
@@ -425,6 +627,13 @@ public:
 
     void OnLogin(Player* player, bool /*firstLogin*/) override
     {
+        if (!player->GetVehicle() && player->HasAura(SPELL_AIR_CAMERA))
+        {
+            player->RemoveAurasDueToSpell(SPELL_AIR_CAMERA);
+            if (player->GetQuestStatus(QUEST_THREE_IF_BY_AIR) == QUEST_STATUS_COMPLETE && player->GetMapId() == 1)
+                ArriveAtCradle(player);
+        }
+
         if (!player->GetVehicle() && player->HasAura(SPELL_TEMPLE_CAMERA))
         {
             player->RemoveAurasDueToSpell(SPELL_TEMPLE_CAMERA);
@@ -435,8 +644,21 @@ public:
 
     void OnQuestStatusChange(Player* player, uint32 questId) override
     {
-        if ((questId == QUEST_TEMPLE || questId == QUEST_THREE_IF_BY_AIR) && player->IsInWorld() && player->GetZoneId() == 5034)
-            PhasingHandler::OnConditionChange(player);
+        if ((questId != QUEST_TEMPLE && questId != QUEST_THREE_IF_BY_AIR) || !player->IsInWorld() || player->GetZoneId() != 5034)
+            return;
+
+        PhasingHandler::OnConditionChange(player);
+        if (questId == QUEST_THREE_IF_BY_AIR && player->GetAreaId() == AREA_RUINS_OF_KHINTASET)
+        {
+            ShowFlareSites(player, player->HasAura(SPELL_SEE_COURTYARD));
+            if (player->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE)
+                player->m_Events.AddEventAtOffset([player]()
+                {
+                    if (player->GetQuestStatus(QUEST_THREE_IF_BY_AIR) == QUEST_STATUS_COMPLETE && player->IsAlive() &&
+                        !player->GetVehicle() && player->GetAreaId() == AREA_RUINS_OF_KHINTASET && !player->HasAura(SPELL_AIR_CAMERA))
+                        player->CastSpell(player, SPELL_AIR_CAMERA, true);
+                }, 250ms);
+        }
     }
 };
 }
@@ -448,4 +670,7 @@ void AddSC_uldum_temple()
     RegisterCreatureAI(npc_uldum_jones_at_ruins);
     RegisterCreatureAI(npc_uldum_temple_camera);
     RegisterSpellScript(spell_uldum_coffer_beam);
+    RegisterSpellScript(spell_uldum_see_flare_sites);
+    RegisterSpellScript(spell_uldum_place_signal_flare);
+    RegisterCreatureAI(npc_uldum_three_if_by_air);
 }
