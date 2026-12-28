@@ -179,6 +179,7 @@ void AddSC_uldum_nahom();
 void AddSC_uldum_surveyors_outpost();
 void AddSC_uldum_neferset_city();
 void AddSC_uldum_khartut();
+void AddSC_uldum_chamber_of_the_stars();
 
 // The name of this function should match:
 // void Add${NameOfDirectory}Scripts()
@@ -347,5 +348,6 @@ void AddKalimdorScripts()
     AddSC_uldum_surveyors_outpost();
     AddSC_uldum_neferset_city();
     AddSC_uldum_khartut();
+    AddSC_uldum_chamber_of_the_stars();
 }
 
