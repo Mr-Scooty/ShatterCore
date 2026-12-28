@@ -356,16 +356,16 @@ class npc_ripsnarl_vapor : public CreatureScript
 class TargetingCheck
 {
     public:
-        TargetingCheck() { }
+        explicit TargetingCheck(bool heroic) : _heroic(heroic) { }
 
-        bool operator()(WorldObject* object)
+        bool operator()(WorldObject const* object) const
         {
-            if (Unit* unit = object->ToUnit())
-                if ((unit->IsCharmedOwnedByPlayerOrPlayer()) || unit->GetTypeId() == TYPEID_PLAYER)
-                    return false;
-
-            return true;
+            Unit const* unit = object->ToUnit();
+            return !unit || (!unit->IsPlayer() && !(_heroic && unit->IsCharmedOwnedByPlayerOrPlayer()));
         }
+
+    private:
+        bool _heroic;
 };
 
 class spell_ripsnarl_go_for_the_throat_targeting : public SpellScriptLoader
@@ -380,10 +380,7 @@ class spell_ripsnarl_go_for_the_throat_targeting : public SpellScriptLoader
                 if (targets.empty())
                     return;
 
-                if (GetCaster()->GetMap()->IsHeroic())
-                    targets.remove_if(TargetingCheck());
-                else
-                    targets.remove_if([](WorldObject const* target) { return !target->IsPlayer(); });
+                targets.remove_if(TargetingCheck(GetCaster()->GetMap()->IsHeroic()));
 
                 if (targets.empty())
                     return;
@@ -419,19 +416,16 @@ class spell_ripsnarl_summon_vapor_targeting : public SpellScriptLoader
         {
             void FilterTargets(std::list<WorldObject*>& targets)
             {
+                bool const heroic = GetCaster()->GetMap()->IsHeroic();
+                targets.remove_if(TargetingCheck(heroic));
+
+                // A missed vapor target during fog is not a wipe. On normal
+                // UpdateVictim handles combat ending, including while passive.
                 if (targets.empty())
                 {
-                    if (Creature* caster = GetCaster()->ToCreature())
-                        caster->AI()->EnterEvadeMode();
-                    return;
-                }
-
-                targets.remove_if(TargetingCheck());
-
-                if (targets.empty())
-                {
-                    if (Creature* caster = GetCaster()->ToCreature())
-                        caster->AI()->EnterEvadeMode();
+                    if (heroic)
+                        if (Creature* caster = GetCaster()->ToCreature())
+                            caster->AI()->EnterEvadeMode();
                     return;
                 }
 
