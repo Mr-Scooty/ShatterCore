@@ -16,6 +16,8 @@
  */
 
 #include "ScriptMgr.h"
+#include "SpellAuraEffects.h"
+#include "SpellScript.h"
 #include "SmartAI.h"
 #include "uldum_scene.h"
 
@@ -48,6 +50,7 @@ enum Moon
     SPELL_SUMMON_MYZERIAN         = 94080,
     SPELL_DRAGON_TRANSFORM        = 94094,
     SPELL_TELEPORT_TO_TROOPERS    = 94096,
+    SPELL_WARD                    = 89942,
     SPELL_SHROUD                  = 90139,
     SPELL_OBELISK_EXPLOSION       = 94134,
     SPELL_SECOND_IMAGE            = 94141,
@@ -327,6 +330,81 @@ struct npc_uldum_injured_myzerian : SmartAI
         me->ResetPlayerDamageReq();
     }
 };
+
+// Only the human and the uninjured dragon have the ward. The burning
+// dragon after the explosion must always be killable.
+struct npc_uldum_warded_myzerian : SmartAI
+{
+    npc_uldum_warded_myzerian(Creature* creature) : SmartAI(creature) { }
+
+    void DamageTaken(Unit* attacker, uint32& damage) override
+    {
+        SmartAI::DamageTaken(attacker, damage);
+        if (damage >= me->GetHealth() && me->HasAura(SPELL_WARD))
+            damage = me->GetHealth() - 1;
+    }
+};
+
+// Creature regeneration normally stops in combat. The ward supplies both
+// a flat heal per five seconds and a 10,000 percent regeneration bonus.
+class spell_uldum_ward_of_the_worldbreaker : public AuraScript
+{
+    void CalcPeriodic(AuraEffect const* /*effect*/, bool& periodic, int32& period)
+    {
+        periodic = true;
+        period = 5 * IN_MILLISECONDS;
+    }
+
+    void Regenerate(AuraEffect const* effect)
+    {
+        if (Creature* warded = GetTarget()->ToCreature())
+            if (warded->IsAlive() && warded->IsInCombat())
+                warded->ModifyHealth(int32(effect->GetAmount() * warded->GetTotalAuraMultiplier(SPELL_AURA_MOD_HEALTH_REGEN_PERCENT)));
+    }
+
+    void Register() override
+    {
+        DoEffectCalcPeriodic.Register(&spell_uldum_ward_of_the_worldbreaker::CalcPeriodic, EFFECT_0, SPELL_AURA_MOD_HEALTH_REGEN_IN_COMBAT);
+        OnEffectPeriodic.Register(&spell_uldum_ward_of_the_worldbreaker::Regenerate, EFFECT_0, SPELL_AURA_MOD_HEALTH_REGEN_IN_COMBAT);
+    }
+};
+
+// 90078 - Rupture Line. Fix the line in the initial direction so the
+// victim can dodge during the missile's two-second warning.
+class spell_uldum_myzerian_rupture_line : public SpellScript
+{
+    static constexpr uint32 SPELL_RUPTURE_LINE_MISSILE = 89933;
+
+    bool Validate(SpellInfo const*) override
+    {
+        return ValidateSpellInfo({ SPELL_RUPTURE_LINE_MISSILE, 89936 });
+    }
+
+    void Rupture(SpellEffIndex /*index*/)
+    {
+        Unit* caster = GetCaster();
+        Unit* target = GetHitUnit();
+        if (!target)
+            return;
+
+        float angle = caster->GetRelativeAngle(target);
+        float length = float(GetEffectValue());
+        Position end = caster->GetFirstCollisionPosition(length, angle);
+        length = std::min(length, caster->GetExactDist2d(&end));
+        for (float dist = 3.f; dist <= length + 0.1f; dist += 3.f)
+        {
+            Position spike = caster->GetNearPosition(dist, angle);
+            spike.m_positionZ = caster->GetMap()->GetHeight(caster->GetPhaseShift(), spike.GetPositionX(), spike.GetPositionY(), caster->GetPositionZ() + 5.f, true, 30.f);
+            if (spike.GetPositionZ() > INVALID_HEIGHT)
+                caster->CastSpell(spike, SPELL_RUPTURE_LINE_MISSILE, true);
+        }
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget.Register(&spell_uldum_myzerian_rupture_line::Rupture, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
 }
 
 void AddSC_uldum_obelisk_of_the_moon()
@@ -334,5 +412,8 @@ void AddSC_uldum_obelisk_of_the_moon()
     using namespace Uldum::ObeliskOfTheMoon;
     new player_uldum_obelisk_of_the_moon();
     RegisterCreatureAI(npc_uldum_moon_camera);
+    RegisterCreatureAI(npc_uldum_warded_myzerian);
+    RegisterSpellScript(spell_uldum_ward_of_the_worldbreaker);
+    RegisterSpellScript(spell_uldum_myzerian_rupture_line);
     RegisterCreatureAI(npc_uldum_injured_myzerian);
 }
