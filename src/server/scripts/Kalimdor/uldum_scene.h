@@ -1,0 +1,224 @@
+/*
+ * This file is part of the TrinityCore Project. See AUTHORS file for Copyright information
+ *
+ * This program is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by the
+ * Free Software Foundation; either version 2 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+ * more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#ifndef SHATTERCORE_ULDUM_SCENE_H
+#define SHATTERCORE_ULDUM_SCENE_H
+
+#include "Map.h"
+#include "MotionMaster.h"
+#include "ObjectAccessor.h"
+#include "PassiveAI.h"
+#include "PhasingHandler.h"
+#include "Player.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "TaskScheduler.h"
+#include "TemporarySummon.h"
+#include "Vehicle.h"
+#include "WorldSession.h"
+#include <map>
+
+namespace Uldum
+{
+// A camera owns one player's actors. Never pick an actor by proximity: several
+// parties can be playing the same sequence in the same place.
+class SceneCameraAI : public PassiveAI
+{
+public:
+    SceneCameraAI(Creature* camera, uint32 quest, uint32 aura) : PassiveAI(camera), _quest(quest), _aura(aura) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player || !me->GetVehicleKit() || !CanStart(player))
+        {
+            me->DespawnOrUnsummon(1ms);
+            return;
+        }
+
+        _owner = player->GetGUID();
+        _origin = player->GetPosition();
+        me->SetPrivateObjectOwner(_owner);
+        me->setActive(true);
+        me->SetDisableGravity(true);
+        // The other effects on the summon spell apply the phase and disguise.
+        At(100ms, [this](Player* player)
+        {
+            PhasingHandler::InheritPhaseShift(me, player);
+            player->RemoveAurasByType(SPELL_AURA_MOUNTED);
+            if (!_boarded && !player->GetVehicle())
+                player->EnterVehicle(me, 0);
+        });
+        At(3s, [this](Player* player)
+        {
+            if (!_boarded)
+                Finish(player, false);
+        });
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seat*/, bool apply) override
+    {
+        if (passenger->GetGUID() != _owner || !apply || _boarded)
+            return;
+
+        _boarded = true;
+        Start(passenger->ToPlayer());
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_finished)
+            return;
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _owner);
+        if (!player || !player->IsAlive() || player->GetSession()->PlayerLogout() || !CanStart(player))
+        {
+            Finish(player, false);
+            return;
+        }
+
+        // An explicit exit skips the rest of the scene. Seat changes complete
+        // asynchronously, so allow the new seat's join event to run first.
+        if (_boarded && player->GetVehicleBase() != me)
+        {
+            if ((_unseated += Milliseconds(diff)) >= 500ms)
+                Finish(player, !player->GetVehicle());
+            return;
+        }
+
+        _unseated = 0ms;
+        _scheduler.Update(diff);
+    }
+
+protected:
+    virtual bool CanStart(Player const* player) const { return player->GetQuestStatus(_quest) == QUEST_STATUS_INCOMPLETE; }
+    virtual void Start(Player* player) = 0;
+    virtual void Complete(Player* player) = 0;
+
+    template<class Action>
+    void At(Milliseconds delay, Action action)
+    {
+        _scheduler.Schedule(delay, [this, action](TaskContext)
+        {
+            if (!_finished)
+                if (Player* player = ObjectAccessor::GetPlayer(*me, _owner))
+                    action(player);
+        });
+    }
+
+    void EndAt(Milliseconds delay)
+    {
+        At(delay, [this](Player* player) { Finish(player, true); });
+    }
+
+    Creature* Actor(uint32 entry) const
+    {
+        auto itr = _actors.find(entry);
+        return itr != _actors.end() ? ObjectAccessor::GetCreature(*me, itr->second) : nullptr;
+    }
+
+    Creature* Spawn(uint32 entry, Position const& pos)
+    {
+        Creature* actor = me->SummonCreature(entry, pos, TEMPSUMMON_TIMED_DESPAWN, 4min, 0, _owner);
+        if (actor)
+        {
+            actor->SetReactState(REACT_PASSIVE);
+            actor->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+            actor->setActive(true);
+            _actors[entry] = actor->GetGUID();
+        }
+        return actor;
+    }
+
+    // The summon destination is stored with the spell, even for actors which
+    // the camera needs to move or speak through later in the scene.
+    Creature* SpawnAtSpell(uint32 spellId)
+    {
+        SpellInfo const* spell = sSpellMgr->GetSpellInfo(spellId);
+        SpellTargetPosition const* dest = sSpellMgr->GetSpellTargetPosition(spellId, EFFECT_0);
+        if (!spell || !dest || dest->target_mapId != me->GetMapId() || spell->Effects[0].Effect != SPELL_EFFECT_SUMMON)
+            return nullptr;
+        return Spawn(spell->Effects[0].MiscValue, { dest->target_X, dest->target_Y, dest->target_Z, dest->target_Orientation });
+    }
+
+    void Move(uint32 entry, Position const& pos, float speed)
+    {
+        if (Creature* actor = Actor(entry))
+            actor->GetMotionMaster()->MovePoint(0, pos, false, speed);
+    }
+
+    void Speak(uint32 entry, uint8 line, Player* player)
+    {
+        if (Creature* actor = Actor(entry))
+            actor->AI()->Talk(line, player);
+    }
+
+    void Focus(uint32 entry)
+    {
+        if (Creature* actor = Actor(entry))
+        {
+            me->CastStop();
+            me->SetFacingToObject(actor);
+            me->CastSpell(actor, 86822, true); // Invisible Beam
+        }
+    }
+
+    void ClearActors()
+    {
+        me->CastStop();
+        for (auto const& [entry, guid] : _actors)
+            if (Creature* actor = ObjectAccessor::GetCreature(*me, guid))
+                actor->DespawnOrUnsummon();
+        _actors.clear();
+    }
+
+private:
+    void Finish(Player* player, bool success)
+    {
+        if (_finished)
+            return;
+        _finished = true;
+
+        ClearActors();
+        if (player)
+        {
+            if (player->GetVehicleBase() == me)
+                player->ExitVehicle();
+            if (_aura)
+                player->RemoveAurasDueToSpell(_aura);
+
+            if (success)
+                Complete(player);
+            else if (_boarded && !player->GetVehicle() && !player->IsBeingTeleported() && !player->GetSession()->PlayerLogout())
+                player->NearTeleportTo(_origin);
+        }
+        me->DespawnOrUnsummon(100ms);
+    }
+
+    uint32 const _quest;
+    uint32 const _aura;
+    ObjectGuid _owner;
+    Position _origin;
+    TaskScheduler _scheduler;
+    std::map<uint32, ObjectGuid> _actors;
+    Milliseconds _unseated = 0ms;
+    bool _boarded = false;
+    bool _finished = false;
+};
+}
+
+#endif
