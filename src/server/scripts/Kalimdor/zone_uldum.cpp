@@ -535,7 +535,7 @@ class spell_uldum_tahret_mallet : public SpellScript
     void Register() override { OnHit.Register(&spell_uldum_tahret_mallet::HandleHit); }
 };
 
-enum UnderTheChockingSands
+enum UnderTheChokingSands
 {
     SPELL_SAND_BURST            = 85377,
     SPELL_CHOKING_SANDS_VISUAL  = 85704,
@@ -552,12 +552,14 @@ class spell_uldum_rescue_survivor : public SpellScript
 
     void HandleDummyEffect(SpellEffIndex /*effIndex*/)
     {
-        Unit* caster = GetCaster();
+        Player* caster = GetCaster()->ToPlayer();
         Creature* creature = GetHitCreature();
-        if (!creature || !caster)
+        // Several players can start the two-second cast at the same time.
+        if (!caster || !creature || !creature->HasAura(SPELL_CHOKING_SANDS_VISUAL))
             return;
 
         creature->RemoveAurasDueToSpell(SPELL_CHOKING_SANDS_VISUAL);
+        caster->RewardPlayerAndGroupAtEvent(creature->GetEntry(), creature);
         creature->CastSpell(nullptr, SPELL_SAND_BURST);
         creature->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
 
@@ -589,9 +591,6 @@ class spell_uldum_rescue_survivor : public SpellScript
             {
                 if (CreatureAI* ai = creature->AI())
                     ai->Talk(SAY_RESCUED, caster);
-
-                if (Player* player = caster->ToPlayer())
-                    player->KilledMonsterCredit(creature->GetEntry());
             }
         }, 4s);
     }
