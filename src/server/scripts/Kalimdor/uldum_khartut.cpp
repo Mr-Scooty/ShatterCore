@@ -306,26 +306,6 @@ public:
     }
 };
 
-// 84437 - The launch spell searches a 100-yard area. Only the party
-// that tapped the hyena should receive a quest offer.
-class spell_uldum_launch_hyena_quest : public SpellScript
-{
-    void Filter(std::list<WorldObject*>& targets)
-    {
-        Creature* hyena = GetCaster()->ToCreature();
-        targets.remove_if([hyena](WorldObject* obj)
-        {
-            Player* player = obj->ToPlayer();
-            return !hyena || !player || !hyena->isTappedBy(player);
-        });
-    }
-
-    void Register() override
-    {
-        OnObjectAreaTargetSelect.Register(&spell_uldum_launch_hyena_quest::Filter, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
-    }
-};
-
 enum OnToSomething
 {
     QUEST_ON_TO_SOMETHING          = 27196,
@@ -421,7 +401,6 @@ void AddSC_uldum_khartut()
     RegisterSpellScript(spell_uldum_powder_keg);
     RegisterCreatureAI(npc_uldum_powder_keg_camera);
     new player_uldum_khartut();
-    RegisterSpellScript(spell_uldum_launch_hyena_quest);
     RegisterCreatureAI(npc_uldum_harrison_at_obelisk);
     RegisterCreatureAI(npc_uldum_harrison_to_chamber);
 }
