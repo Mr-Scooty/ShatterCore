@@ -20,6 +20,7 @@
 #include "SpellScript.h"
 #include "MotionMaster.h"
 #include "PassiveAI.h"
+#include "Player.h"
 #include "Vehicle.h"
 
 namespace Deepholm
@@ -28,6 +29,136 @@ enum VehicleSeatIds
 {
     SEAT_1 = 0,
     SEAT_2 = 1
+};
+
+enum MastersGate
+{
+    QUEST_FLY_OVER_ALLIANCE             = 27006,
+    QUEST_FLY_OVER_HORDE                = 27008,
+    QUEST_FIGHT_FIRE_ALLIANCE           = 27042,
+    QUEST_FIGHT_FIRE_HORDE              = 27043,
+
+    NPC_BOUND_AIR_ELEMENTAL             = 44885,
+    NPC_BOUND_WATER_ELEMENTAL           = 44886,
+    NPC_BOUND_FIRE_ELEMENTAL            = 44887,
+
+    SPELL_FIRE_WARD                     = 83744,
+    SPELL_WATER_WARD                    = 83745,
+    SPELL_AIR_WARD                      = 83746,
+    SPELL_AIRBOLT                       = 83791,
+    SPELL_FIREBOLT                      = 83794,
+    SPELL_WATERBOLT                     = 83795,
+    SPELL_EARTHBOLT                     = 83799,
+    SPELL_WATERBOLT_DEFLECTED           = 83820,
+    SPELL_FIREBOLT_DEFLECTED            = 83821,
+    SPELL_AIRBOLT_DEFLECTED             = 83822
+};
+
+struct npc_deepholm_masters_gate : PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void MoveInLineOfSight(Unit* who) override
+    {
+        Player* player = who->ToPlayer();
+        if (!player || !me->IsWithinDistInMap(player, 40.0f))
+            return;
+
+        if (player->GetQuestStatus(QUEST_FLY_OVER_ALLIANCE) == QUEST_STATUS_INCOMPLETE ||
+            player->GetQuestStatus(QUEST_FLY_OVER_HORDE) == QUEST_STATUS_INCOMPLETE)
+        {
+            Talk(0, player);
+            player->KilledMonsterCredit(me->GetEntry());
+        }
+    }
+};
+
+struct npc_deepholm_bound_elemental : ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void JustDied(Unit* killer) override
+    {
+        Player* owner = me->GetLootRecipient();
+        if (!owner && killer)
+            owner = killer->GetCharmerOrOwnerPlayerOrPlayerItself();
+        if (!owner)
+            return;
+
+        uint32 ward;
+        switch (me->GetEntry())
+        {
+            case NPC_BOUND_AIR_ELEMENTAL:   ward = SPELL_AIR_WARD;   break;
+            case NPC_BOUND_WATER_ELEMENTAL: ward = SPELL_WATER_WARD; break;
+            case NPC_BOUND_FIRE_ELEMENTAL:  ward = SPELL_FIRE_WARD;  break;
+            default: return;
+        }
+
+        // Effect 1 of the ward awards the corresponding objective.
+        std::list<Unit*> party;
+        owner->GetPartyMembers(party);
+        for (Unit* member : party)
+            if (Player* player = member->ToPlayer())
+                if (player->IsAtGroupRewardDistance(me) && (player->GetQuestStatus(QUEST_FIGHT_FIRE_ALLIANCE) == QUEST_STATUS_INCOMPLETE ||
+                    player->GetQuestStatus(QUEST_FIGHT_FIRE_HORDE) == QUEST_STATUS_INCOMPLETE))
+                    player->CastSpell(player, ward, true);
+    }
+};
+
+struct npc_deepholm_haethen_kaul : ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        Talk(0);
+        _bolt = 0;
+        _timer = 1s;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _timer -= Milliseconds(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        if (_timer <= 0ms)
+        {
+            static constexpr struct Bolt
+            {
+                uint32 Spell;
+                uint32 Ward;
+                uint32 Deflected;
+            } const bolts[] =
+            {
+                { SPELL_AIRBOLT,   SPELL_AIR_WARD,   SPELL_AIRBOLT_DEFLECTED   },
+                { SPELL_FIREBOLT,  SPELL_FIRE_WARD,  SPELL_FIREBOLT_DEFLECTED  },
+                { SPELL_WATERBOLT, SPELL_WATER_WARD, SPELL_WATERBOLT_DEFLECTED }
+            };
+
+            if (_bolt < std::size(bolts))
+            {
+                Bolt const& bolt = bolts[_bolt++];
+                bool deflected = me->GetVictim()->HasAura(bolt.Ward);
+                if (deflected)
+                    Talk(_bolt);
+                DoCastVictim(deflected ? bolt.Deflected : bolt.Spell);
+            }
+            else
+                DoCastVictim(SPELL_EARTHBOLT);
+
+            _timer = 2500ms;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    Milliseconds _timer = 0ms;
+    uint8 _bolt = 0;
 };
 
 enum Xariona
@@ -288,6 +419,9 @@ class spell_deepholm_twilight_buffet_targeting : public SpellScript
 void AddSC_deepholm()
 {
     using namespace Deepholm;
+    RegisterCreatureAI(npc_deepholm_masters_gate);
+    RegisterCreatureAI(npc_deepholm_bound_elemental);
+    RegisterCreatureAI(npc_deepholm_haethen_kaul);
     RegisterCreatureAI(npc_deepholm_xariona);
     RegisterCreatureAI(npc_deepholm_wyvern);
     RegisterSpellScript(spell_deepholm_twilight_buffet_targeting);
