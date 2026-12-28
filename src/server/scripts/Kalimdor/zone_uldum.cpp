@@ -116,7 +116,7 @@ class spell_uldum_caravan_prep : public SpellScript
 
 struct npc_uldum_caravan_camera : SceneCameraAI
 {
-    npc_uldum_caravan_camera(Creature* creature) : SceneCameraAI(creature, QUEST_EASY_MONEY, SPELL_SUMMON_CAMERA) { }
+    npc_uldum_caravan_camera(Creature* creature) : SceneCameraAI(creature, QUEST_EASY_MONEY, SPELL_SUMMON_CAMERA, Complete) { }
 
     void Board(uint32 rider, uint32 mount, int8 seat = 0)
     {
@@ -346,7 +346,7 @@ struct npc_uldum_caravan_camera : SceneCameraAI
         EndAt(128s);
     }
 
-    void Complete(Player* player) override
+    static void Complete(Player* player)
     {
         // The client spell combines Adarrah credit and the cage destination.
         player->CastSpell(player, SPELL_IMPRISONED, true);

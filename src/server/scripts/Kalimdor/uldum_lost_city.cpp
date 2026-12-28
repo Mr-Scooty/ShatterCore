@@ -167,7 +167,7 @@ struct npc_uldum_neferset_jailer : ScriptedAI
 
 struct npc_uldum_betrayal_camera : SceneCameraAI
 {
-    npc_uldum_betrayal_camera(Creature* creature) : SceneCameraAI(creature, QUEST_TRAITORS, SPELL_BETRAYAL_RIDE) { }
+    npc_uldum_betrayal_camera(Creature* creature) : SceneCameraAI(creature, QUEST_TRAITORS, SPELL_BETRAYAL_RIDE, Complete) { }
 
     void Start(Player*) override
     {
@@ -201,7 +201,7 @@ struct npc_uldum_betrayal_camera : SceneCameraAI
         EndAt(24s);
     }
 
-    void Complete(Player* player) override
+    static void Complete(Player* player)
     {
         player->KilledMonsterCredit(NPC_BETRAYAL_CREDIT);
         player->NearTeleportTo(-10965.f, -1381.f, 35.53f, 5.45f);
@@ -228,7 +228,7 @@ class spell_uldum_burn_hay : public SpellScript
 
 struct npc_uldum_escape_camera : SceneCameraAI
 {
-    npc_uldum_escape_camera(Creature* creature) : SceneCameraAI(creature, QUEST_ESCAPE, SPELL_MANTAUR_RIDE) { }
+    npc_uldum_escape_camera(Creature* creature) : SceneCameraAI(creature, QUEST_ESCAPE, SPELL_MANTAUR_RIDE, Complete) { }
 
     bool CanStart(Player const* player) const override
     {
@@ -297,7 +297,7 @@ struct npc_uldum_escape_camera : SceneCameraAI
         EndAt(42s);
     }
 
-    void Complete(Player* player) override
+    static void Complete(Player* player)
     {
         player->CastSpell(player, SPELL_TELEPORT_RAMKAHEN, true);
     }

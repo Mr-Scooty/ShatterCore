@@ -40,7 +40,7 @@ enum SendWordToPhaoris
 // three council quests outside the palace when the player returns.
 struct npc_uldum_post_orsis_camera : SceneCameraAI
 {
-    npc_uldum_post_orsis_camera(Creature* creature) : SceneCameraAI(creature, QUEST_SEND_WORD_TO_PHAORIS, SPELL_PALACE_RIDE) { }
+    npc_uldum_post_orsis_camera(Creature* creature) : SceneCameraAI(creature, QUEST_SEND_WORD_TO_PHAORIS, SPELL_PALACE_RIDE, Complete) { }
 
     bool CanStart(Player const* player) const override
     {
@@ -96,7 +96,7 @@ struct npc_uldum_post_orsis_camera : SceneCameraAI
         EndAt(49s);
     }
 
-    void Complete(Player* player) override
+    static void Complete(Player* player)
     {
         player->NearTeleportTo(-9385.f, -959.f, 113.85f, 0.f);
     }

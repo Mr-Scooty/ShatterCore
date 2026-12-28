@@ -39,7 +39,9 @@ namespace Uldum
 class SceneCameraAI : public PassiveAI
 {
 public:
-    SceneCameraAI(Creature* camera, uint32 quest, uint32 aura) : PassiveAI(camera), _quest(quest), _aura(aura) { }
+    using Completion = void (*)(Player*);
+    SceneCameraAI(Creature* camera, uint32 quest, uint32 aura, Completion complete)
+        : PassiveAI(camera), _quest(quest), _aura(aura), _complete(complete) { }
 
     void IsSummonedBy(Unit* summoner) override
     {
@@ -72,8 +74,28 @@ public:
 
     void PassengerBoarded(Unit* passenger, int8 /*seat*/, bool apply) override
     {
-        if (passenger->GetGUID() != _owner || !apply || _boarded)
+        if (_finished || passenger->GetGUID() != _owner || apply == _boarded)
             return;
+
+        // A player-owned vehicle is unsummoned by Unit::_ExitVehicle on
+        // the next tick. Clean up here and finish on the passenger's event
+        // queue, after the vehicle pointer and ride aura have been cleared.
+        if (!apply)
+        {
+            if (me->HasUnitTypeMask(UNIT_MASK_MINION))
+            {
+                _finished = true;
+                ClearActors();
+                Player* player = passenger->ToPlayer();
+                if (player->IsAlive() && CanStart(player) && !player->GetSession()->PlayerLogout())
+                    player->m_Events.AddEventAtOffset([player, complete = _complete]()
+                    {
+                        if (player->IsAlive() && !player->GetVehicle() && !player->IsBeingTeleported() && !player->GetSession()->PlayerLogout())
+                            complete(player);
+                    }, 100ms);
+            }
+            return;
+        }
 
         _boarded = true;
         Start(passenger->ToPlayer());
@@ -107,7 +129,6 @@ public:
 protected:
     virtual bool CanStart(Player const* player) const { return player->GetQuestStatus(_quest) == QUEST_STATUS_INCOMPLETE; }
     virtual void Start(Player* player) = 0;
-    virtual void Complete(Player* player) = 0;
 
     template<class Action>
     void At(Milliseconds delay, Action action)
@@ -177,7 +198,7 @@ protected:
         }
     }
 
-    void ClearActors()
+    virtual void ClearActors()
     {
         me->CastStop();
         for (auto const& [entry, guid] : _actors)
@@ -202,7 +223,7 @@ private:
                 player->RemoveAurasDueToSpell(_aura);
 
             if (success)
-                Complete(player);
+                _complete(player);
             else if (_boarded && !player->GetVehicle() && !player->IsBeingTeleported() && !player->GetSession()->PlayerLogout())
                 player->NearTeleportTo(_origin);
         }
@@ -211,6 +232,7 @@ private:
 
     uint32 const _quest;
     uint32 const _aura;
+    Completion const _complete;
     ObjectGuid _owner;
     Position _origin;
     TaskScheduler _scheduler;
