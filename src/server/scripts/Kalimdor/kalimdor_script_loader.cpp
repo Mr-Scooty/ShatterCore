@@ -174,6 +174,7 @@ void AddSC_winterspring();
 void AddSC_uldum();
 void AddSC_uldum_lost_city();
 void AddSC_uldum_ramkahen();
+void AddSC_uldum_salhet();
 
 // The name of this function should match:
 // void Add${NameOfDirectory}Scripts()
@@ -337,5 +338,6 @@ void AddKalimdorScripts()
     AddSC_uldum();
     AddSC_uldum_lost_city();
     AddSC_uldum_ramkahen();
+    AddSC_uldum_salhet();
 }
 
