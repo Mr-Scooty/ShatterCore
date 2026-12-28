@@ -85,23 +85,42 @@ struct npc_deepholm_bound_elemental : ScriptedAI
         if (!owner)
             return;
 
-        uint32 ward;
-        switch (me->GetEntry())
+        // Leaving Deepholm removes the auras, but retains quest progress.
+        // Breaking another binding restores previously earned wards as well.
+        static constexpr struct Binding
         {
-            case NPC_BOUND_AIR_ELEMENTAL:   ward = SPELL_AIR_WARD;   break;
-            case NPC_BOUND_WATER_ELEMENTAL: ward = SPELL_WATER_WARD; break;
-            case NPC_BOUND_FIRE_ELEMENTAL:  ward = SPELL_FIRE_WARD;  break;
-            default: return;
-        }
+            uint32 Elemental;
+            uint32 Credit;
+            uint32 Ward;
+        } const bindings[] =
+        {
+            { NPC_BOUND_AIR_ELEMENTAL,   44890, SPELL_AIR_WARD   },
+            { NPC_BOUND_WATER_ELEMENTAL, 44888, SPELL_WATER_WARD },
+            { NPC_BOUND_FIRE_ELEMENTAL,  44889, SPELL_FIRE_WARD  }
+        };
 
-        // Effect 1 of the ward awards the corresponding objective.
         std::list<Unit*> party;
         owner->GetPartyMembers(party);
         for (Unit* member : party)
-            if (Player* player = member->ToPlayer())
-                if (player->IsAtGroupRewardDistance(me) && (player->GetQuestStatus(QUEST_FIGHT_FIRE_ALLIANCE) == QUEST_STATUS_INCOMPLETE ||
-                    player->GetQuestStatus(QUEST_FIGHT_FIRE_HORDE) == QUEST_STATUS_INCOMPLETE))
-                    player->CastSpell(player, ward, true);
+        {
+            Player* player = member->ToPlayer();
+            if (!player || !player->IsAtGroupRewardDistance(me))
+                continue;
+
+            uint32 questId;
+            if (player->GetQuestStatus(QUEST_FIGHT_FIRE_ALLIANCE) == QUEST_STATUS_INCOMPLETE)
+                questId = QUEST_FIGHT_FIRE_ALLIANCE;
+            else if (player->GetQuestStatus(QUEST_FIGHT_FIRE_HORDE) == QUEST_STATUS_INCOMPLETE)
+                questId = QUEST_FIGHT_FIRE_HORDE;
+            else
+                continue;
+
+            // Effect 1 of each ward awards the corresponding objective.
+            for (Binding const& binding : bindings)
+                if ((me->GetEntry() == binding.Elemental || player->GetReqKillOrCastCurrentCount(questId, binding.Credit)) &&
+                    !player->HasAura(binding.Ward))
+                    player->CastSpell(player, binding.Ward, true);
+        }
     }
 };
 
