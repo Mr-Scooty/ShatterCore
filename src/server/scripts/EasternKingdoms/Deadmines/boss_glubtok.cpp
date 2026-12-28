@@ -132,6 +132,9 @@ struct boss_glubtok : public BossAI
 
     void JustAppeared() override
     {
+        if (!IsHeroic())
+            return;
+
         if (Creature* platter = DoSummon(NPC_GLUBTOK_FIREWALL_PLATTER, FirewallPlatterSummonPos, 0, TEMPSUMMON_MANUAL_DESPAWN))
         {
             platter->m_Events.AddEventAtOffset([platter]()
@@ -147,6 +150,9 @@ struct boss_glubtok : public BossAI
         Talk(SAY_AGGRO);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
         events.SetPhase(PHASE_1);
+        // Two seconds to cast, then ten seconds of empowered melee before Blink.
+        if (!IsHeroic())
+            events.ScheduleEvent(EVENT_ELEMENTAL_FISTS, 4s, 0, PHASE_1);
         events.ScheduleEvent(EVENT_BLINK, 16s, 18s, 0, PHASE_1);
     }
 
@@ -187,6 +193,8 @@ struct boss_glubtok : public BossAI
             me->SetReactState(REACT_PASSIVE);
             me->AttackStop();
             me->InterruptNonMeleeSpells(true);
+            me->RemoveAurasDueToSpell(SPELL_FISTS_OF_FLAME);
+            me->RemoveAurasDueToSpell(SPELL_FISTS_OF_FROST);
             DoCastSelf(SPELL_TELEPORT, true);
             me->StopMoving();
             me->NearTeleportTo(me->GetHomePosition());
@@ -201,7 +209,7 @@ struct boss_glubtok : public BossAI
                 _defeated = true;
                 Talk(SAY_DEATH);
                 events.Reset();
-                DoCastSelf(SPELL_ARCANE_OVERLOAD);
+                DoCastSelf(SPELL_ARCANE_OVERLOAD, true);
                 events.ScheduleEvent(EVENT_KILL_SELF, 4s + 800ms);
 
                 // We really need this here because there are more of those triggers in the instance...
@@ -252,6 +260,8 @@ struct boss_glubtok : public BossAI
                         events.ScheduleEvent(EVENT_ELEMENTAL_FISTS, 800ms, 0, PHASE_1);
                         events.Repeat(13s, 14s);
                     }
+                    else
+                        events.Repeat(1s);
                     break;
                 case EVENT_ELEMENTAL_FISTS:
                     Talk(_lastFists == FISTS_OF_FLAME ? SAY_FISTS_OF_FROST : SAY_FISTS_OF_FLAME);

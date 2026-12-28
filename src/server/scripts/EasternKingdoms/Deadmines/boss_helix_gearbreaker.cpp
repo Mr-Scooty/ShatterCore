@@ -202,6 +202,8 @@ struct boss_helix_gearbreaker : public BossAI
         summons.DespawnAll();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_RIDE_VEHICLE);
+        if (!IsHeroic())
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_HELIX_RIDE);
         DoCastAOE(SPELL_FORCECAST_EJECT_PASSENGER_1, true);
     }
 
@@ -223,6 +225,8 @@ struct boss_helix_gearbreaker : public BossAI
 
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_RIDE_VEHICLE);
+        if (!IsHeroic())
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_HELIX_RIDE);
         if (Creature* lumberingOaf = instance->GetCreature(DATA_LUMBERING_OAF))
             if (lumberingOaf->IsAlive())
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, lumberingOaf);
@@ -243,7 +247,13 @@ struct boss_helix_gearbreaker : public BossAI
                 events.SetPhase(PHASE_2);
                 if (IsHeroic())
                     events.ScheduleEvent(EVENT_SUMMON_HELIX_CREW, 3s, 0, PHASE_2);
-                if (!me->GetVehicleBase())
+                else
+                {
+                    me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                    events.RescheduleEvent(EVENT_STICKY_BOMB, 2s, 0, PHASE_2);
+                }
+
+                if (!me->GetVehicleBase() || me->GetVehicleBase() == summon)
                     events.ScheduleEvent(EVENT_RIDE_FACE, 2s + 500ms, 0, PHASE_2);
                 break;
             default:
@@ -303,7 +313,7 @@ struct boss_helix_gearbreaker : public BossAI
                         Talk(SAY_STICKY_BOMB);
                         _firstStickyBomb = true;
                     }
-                    events.Repeat(3s + 500ms);
+                    events.Repeat(events.IsInPhase(PHASE_2) ? 2500ms : 3500ms);
                     break;
                 case EVENT_OAF_SMASH:
                     if (Creature* oaf = instance->GetCreature(DATA_LUMBERING_OAF))
@@ -503,7 +513,7 @@ struct npc_helix_sticky_bomb : public NullCreatureAI
                     break;
             case EVENT_PERIODIC_TRIGGER:
                 DoCastSelf(SPELL_STICKY_BOMB_PERIODIC_TRIGGER);
-                _events.ScheduleEvent(EVENT_EXPLOSION_COUNTDOWN, 15s + 500ms);
+                _events.ScheduleEvent(EVENT_EXPLOSION_COUNTDOWN, me->GetMap()->IsHeroic() ? 15500ms : 15000ms);
                 break;
             case EVENT_EXPLOSION_COUNTDOWN:
                 if (_countdown)
@@ -577,6 +587,9 @@ class spell_helix_throw_bomb_targeting : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
+        if (!GetCaster()->GetMap()->IsHeroic())
+            targets.remove_if([](WorldObject const* target) { return !target->IsPlayer(); });
+
         if (targets.empty())
             return;
 
@@ -629,6 +642,9 @@ class spell_helix_oaf_grab_targeting : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
+        if (!GetCaster()->GetMap()->IsHeroic())
+            targets.remove_if([](WorldObject const* target) { return !target->IsPlayer(); });
+
         if (targets.empty())
             return;
 
@@ -727,7 +743,14 @@ class spell_helix_ride_face_targeting : public SpellScript
             return !target || !target->HasAura(SPELL_HELIX_RIDE);
         });
 
-        // Make sure that we will always leap to a different player if available
+        // The player is the vehicle. It is Helix who has a vehicle base.
+        if (!GetCaster()->GetMap()->IsHeroic())
+        {
+            targets.remove_if([](WorldObject const* target) { return !target->IsPlayer(); });
+            if (targets.size() > 1)
+                targets.remove(GetCaster()->GetVehicleBase());
+        }
+
         if (targets.size() > 1)
         {
             targets.remove_if([](WorldObject const* obj)->bool
@@ -780,7 +803,7 @@ class spell_helix_helix_ride_face_timer_aura : public AuraScript
     {
         Unit* target = GetTarget();
         InstanceScript* instance = target->GetInstanceScript();
-        if (!instance)
+        if (!instance || !target->IsAlive() || !target->IsInCombat())
             return;
 
         if (target->GetMap()->IsHeroic())

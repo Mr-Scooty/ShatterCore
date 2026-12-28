@@ -124,6 +124,12 @@ class boss_admiral_ripsnarl: public CreatureScript
                     events.ScheduleEvent(EVENT_GO_FOR_THE_THROAT, Seconds(11));
             }
 
+            void KilledUnit(Unit* victim) override
+            {
+                if (victim->IsPlayer())
+                    Talk(SAY_SLAY);
+            }
+
             void JustDied(Unit* /*killer*/) override
             {
                 _JustDied();
@@ -138,7 +144,6 @@ class boss_admiral_ripsnarl: public CreatureScript
                 summons.DespawnAll();
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
                 instance->SetData(DATA_RIPSNARL_FOG, NOT_STARTED);
-                summons.DespawnAll();
                 _DespawnAtEvade();
             }
 
@@ -162,41 +167,29 @@ class boss_admiral_ripsnarl: public CreatureScript
                 }
             }
 
-            void DamageTaken(Unit* /*attacker*/, uint32& /*damage*/) override
+            void DamageTaken(Unit* /*attacker*/, uint32& damage) override
             {
-                if (HealthBelowPct(75) && _vanishCounter == 0)
-                {
-                    Talk(SAY_FOG_1);
-                    DoCastSelf(SPELL_EMOTE_TALK, true);
-                    me->AttackStop();
-                    me->SetReactState(REACT_PASSIVE);
-                    events.CancelEvent(EVENT_GO_FOR_THE_THROAT);
-                    events.CancelEvent(EVENT_SWIPE);
-                    events.CancelEvent(EVENT_SUMMON_VAPOR);
-                    events.ScheduleEvent(EVENT_VANISH, Seconds(3) + Milliseconds(600));
-                    events.ScheduleEvent(EVENT_SAY_VANISH_INTRO, Seconds(3) + Milliseconds(600));
-                    events.ScheduleEvent(EVENT_CAST_RIPSNARLS_FOG_AURA, Seconds(3) + Milliseconds(600));
-                    _vanishCounter++;
-                }
-                else if (HealthBelowPct(50) && _vanishCounter == 1)
+                // Damage during the first speech must not queue another retreat.
+                if (me->HasReactState(REACT_PASSIVE))
+                    return;
+
+                if (_vanishCounter < 3 && me->HealthBelowPctDamaged(75 - 25 * _vanishCounter, damage))
                 {
                     me->AttackStop();
                     me->SetReactState(REACT_PASSIVE);
                     events.CancelEvent(EVENT_GO_FOR_THE_THROAT);
                     events.CancelEvent(EVENT_SWIPE);
                     events.CancelEvent(EVENT_SUMMON_VAPOR);
-                    events.ScheduleEvent(EVENT_VANISH, Milliseconds(1));
-                    _vanishCounter++;
-                }
-                else if (HealthBelowPct(25) && _vanishCounter == 2)
-                {
-                    me->AttackStop();
-                    me->SetReactState(REACT_PASSIVE);
-                    events.CancelEvent(EVENT_GO_FOR_THE_THROAT);
-                    events.CancelEvent(EVENT_SWIPE);
-                    events.CancelEvent(EVENT_SUMMON_VAPOR);
-                    events.ScheduleEvent(EVENT_VANISH, Milliseconds(1));
-                    _vanishCounter++;
+
+                    if (!_vanishCounter)
+                    {
+                        Talk(SAY_FOG_1);
+                        DoCastSelf(SPELL_EMOTE_TALK, true);
+                        events.ScheduleEvent(EVENT_SAY_VANISH_INTRO, 3600ms);
+                        events.ScheduleEvent(EVENT_CAST_RIPSNARLS_FOG_AURA, 3600ms);
+                    }
+                    events.ScheduleEvent(EVENT_VANISH, _vanishCounter ? 1ms : 3600ms);
+                    ++_vanishCounter;
                 }
                 else if (IsHeroic() && HealthBelowPct(10) && _vanishCounter == 3)
                 {
@@ -253,7 +246,7 @@ class boss_admiral_ripsnarl: public CreatureScript
                             events.Repeat(Seconds(2));
                             break;
                         case EVENT_GO_FOR_THE_THROAT:
-                            if (me->HasAura(SPELL_VANISH))
+                            if (me->HasReactState(REACT_PASSIVE))
                             {
                                 me->RemoveAurasDueToSpell(SPELL_VANISH);
                                 me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
@@ -323,6 +316,9 @@ class npc_ripsnarl_vapor : public CreatureScript
 
             void UpdateAI(uint32 diff) override
             {
+                if (!UpdateVictim())
+                    return;
+
                 _events.Update(diff);
 
                 while (uint32 eventId = _events.ExecuteEvent())
@@ -384,7 +380,10 @@ class spell_ripsnarl_go_for_the_throat_targeting : public SpellScriptLoader
                 if (targets.empty())
                     return;
 
-                targets.remove_if(TargetingCheck());
+                if (GetCaster()->GetMap()->IsHeroic())
+                    targets.remove_if(TargetingCheck());
+                else
+                    targets.remove_if([](WorldObject const* target) { return !target->IsPlayer(); });
 
                 if (targets.empty())
                     return;
