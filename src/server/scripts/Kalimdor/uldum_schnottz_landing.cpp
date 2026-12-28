@@ -19,6 +19,7 @@
 #include "GameObject.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
+#include "PassiveAI.h"
 #include "PhasingHandler.h"
 #include "Player.h"
 #include "QuestDef.h"
@@ -211,6 +212,122 @@ struct npc_uldum_slacking_laborer : ScriptedAI
             me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_WORK);
     }
 };
+
+enum MissedMe
+{
+    QUEST_MISSED_ME                = 28187,
+    MENU_BURNING_COMMAND_POST      = 12354,
+    SPELL_SEE_COMMAND_POST         = 89153,
+    SPELL_SUMMON_ESCORT            = 89178,
+    SPELL_ESCORT_CREDIT            = 89179,
+    SPELL_UPDATE_SUMMONER          = 89180,
+    POINT_OUTSIDE                  = 1,
+    POINT_SAFETY                   = 2,
+    SAY_FOLLOW_ME                  = 0,
+    SAY_OUTRAGE                    = 1,
+    SAY_BANDITS                    = 2,
+    SAY_TREACHERY                  = 3,
+    SAY_BIG_PLANS                  = 4,
+    SAY_ASSASSINS                  = 5,
+    SAY_TREMBLE                    = 6
+};
+
+struct npc_uldum_burning_command_post : PassiveAI
+{
+    npc_uldum_burning_command_post(Creature* creature) : PassiveAI(creature) { }
+
+    bool GossipSelect(Player* player, uint32 menuId, uint32 option) override
+    {
+        if (menuId != MENU_BURNING_COMMAND_POST || option)
+            return false;
+
+        CloseGossipMenuFor(player);
+        if (player->GetQuestStatus(QUEST_MISSED_ME) == QUEST_STATUS_INCOMPLETE &&
+            player->IsAlive() && player->HasAura(SPELL_SEE_COMMAND_POST))
+            player->CastSpell(player, SPELL_SUMMON_ESCORT, true);
+        return true;
+    }
+};
+
+// 47957 - The player follows a private copy so that two visitors can
+// start the walk at different times. The final quest giver is shared.
+struct npc_uldum_schnottz_escort : PassiveAI
+{
+    npc_uldum_schnottz_escort(Creature* creature) : PassiveAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player || player->GetQuestStatus(QUEST_MISSED_ME) != QUEST_STATUS_INCOMPLETE ||
+            !player->HasAura(SPELL_SEE_COMMAND_POST))
+        {
+            me->DespawnOrUnsummon(1ms);
+            return;
+        }
+
+        _owner = player->GetGUID();
+        player->RemoveAurasDueToSpell(SPELL_SEE_COMMAND_POST);
+        me->setActive(true);
+        me->SetWalk(true);
+        Talk(SAY_FOLLOW_ME, player);
+        _scheduler.Schedule(1s, [this](TaskContext)
+        {
+            me->GetMotionMaster()->MovePoint(POINT_OUTSIDE, -10676.f, 946.f, 25.28f);
+        });
+    }
+
+    void MovementInform(uint32 type, uint32 point) override
+    {
+        if (type != POINT_MOTION_TYPE)
+            return;
+
+        if (point == POINT_OUTSIDE)
+        {
+            me->SetFacingTo(me->GetAngle(-10675.3f, 929.936f));
+            Talk(SAY_OUTRAGE);
+            _scheduler.Schedule(4s, [this](TaskContext)
+            {
+                me->GetMotionMaster()->MovePoint(POINT_SAFETY, -10638.f, 1047.f, 25.92f);
+            });
+            _scheduler.Schedule(6s, [this](TaskContext) { Talk(SAY_BANDITS); });
+            _scheduler.Schedule(16s, [this](TaskContext) { Talk(SAY_TREACHERY); });
+            _scheduler.Schedule(25s, [this](TaskContext) { Talk(SAY_BIG_PLANS); });
+            _scheduler.Schedule(34s, [this](TaskContext) { Talk(SAY_ASSASSINS); });
+            _scheduler.Schedule(43s, [this](TaskContext) { Talk(SAY_TREMBLE); });
+        }
+        else if (point == POINT_SAFETY)
+            _arrived = true;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        Player* player = ObjectAccessor::GetPlayer(*me, _owner);
+        _elapsed += Milliseconds(diff);
+        if (!player || !player->IsAlive() || player->GetSession()->PlayerLogout() ||
+            player->GetQuestStatus(QUEST_MISSED_ME) != QUEST_STATUS_INCOMPLETE ||
+            !me->IsWithinDistInMap(player, 80.f) || _elapsed > 2min)
+        {
+            if (player && !player->GetSession()->PlayerLogout())
+                me->CastSpell(me, SPELL_UPDATE_SUMMONER, true);
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        _scheduler.Update(diff);
+        if (_arrived && me->IsWithinDistInMap(player, 25.f))
+        {
+            me->CastSpell(me, SPELL_ESCORT_CREDIT, true);
+            me->CastSpell(me, SPELL_UPDATE_SUMMONER, true);
+            me->DespawnOrUnsummon();
+        }
+    }
+
+private:
+    ObjectGuid _owner;
+    TaskScheduler _scheduler;
+    Milliseconds _elapsed = 0ms;
+    bool _arrived = false;
+};
 }
 
 void AddSC_uldum_schnottz_landing()
@@ -221,4 +338,6 @@ void AddSC_uldum_schnottz_landing()
     RegisterSpellScript(spell_summon_schnottz);
     RegisterSpellScript(spell_uldum_gobbles_phase);
     RegisterCreatureAI(npc_uldum_slacking_laborer);
+    RegisterCreatureAI(npc_uldum_burning_command_post);
+    RegisterCreatureAI(npc_uldum_schnottz_escort);
 }
