@@ -81,7 +81,9 @@ public:
     {
         if (questId != QUEST_REDUCED_PRODUCTIVITY && questId != QUEST_MISSING_PIECES && questId != QUEST_SHROUD_OF_THE_MAKERS)
             return;
-        if (!player->IsInWorld() || player->GetZoneId() != 5034)
+        // Terrain swaps apply to the entire map. Abandoning in Tanaris
+        // must also restore the intact camp before the player returns.
+        if (!player->IsInWorld())
             return;
 
         // One of the assignments may already have been handed in. Start
@@ -90,7 +92,7 @@ public:
         if (questId == QUEST_SHROUD_OF_THE_MAKERS && status != QUEST_STATUS_INCOMPLETE)
             player->RemoveAurasDueToSpell(SPELL_SHROUD);
 
-        if (status == QUEST_STATUS_COMPLETE && player->IsAlive() && !player->GetVehicle())
+        if (status == QUEST_STATUS_COMPLETE && player->GetZoneId() == 5034 && player->IsAlive() && !player->GetVehicle())
         {
             if (questId == QUEST_SHROUD_OF_THE_MAKERS && !player->HasAura(SPELL_OBELISK_EXPLOSION))
                 player->CastSpell(player, SPELL_OBELISK_EXPLOSION, true);
