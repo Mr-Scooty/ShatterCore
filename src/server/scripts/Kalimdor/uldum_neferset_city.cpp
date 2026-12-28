@@ -266,10 +266,255 @@ private:
     bool _moving = false;
     bool _finished = false;
 };
+
+enum FallOfNefersetCity
+{
+    QUEST_FALL_OF_NEFERSET_CITY = 28520,
+
+    AREA_NEFERSET_CITY           = 5663,
+    NPC_PYRAMID_WATCHER          = 47810,
+    NPC_KING_PHAORIS             = 47867,
+    NPC_CHAMPION_LEFT            = 47868,
+    NPC_CHAMPION_RIGHT           = 39410,
+    NPC_FALLING_COLOSSUS         = 49377,
+    NPC_LEGIONNAIRE              = 49382,
+    NPC_HIGH_COMMANDER_KAMSES    = 49383,
+
+    SPELL_STATUE                 = 88639,
+    SPELL_BLAZING_ERUPTION       = 87753,
+    SPELL_PACT_OF_DARKNESS       = 88883,
+    SPELL_SHADOW_BOLT            = 88886,
+    SPELL_DARK_RUNE              = 88887,
+    SPELL_PHARAOHS_MARK          = 89005,
+    SPELL_HEROIC_PRESENCE        = 89019,
+    SPELL_FALL_OF_NEFERSET       = 91956,
+    SPELL_CAMERA_RIDE            = 89082,
+    SPELL_FADE_TO_BLACK          = 89404
+};
+
+struct npc_uldum_dark_pharaoh_tekahn : ScriptedAI
+{
+    npc_uldum_dark_pharaoh_tekahn(Creature* creature) : ScriptedAI(creature), _allies(me) { }
+
+    enum Events
+    {
+        EVENT_BOLT = 1,
+        EVENT_PACT,
+        EVENT_RUNE,
+        EVENT_ERUPTION
+    };
+
+    void Reset() override
+    {
+        _events.Reset();
+        _allies.DespawnAll();
+        if (Player* player = ObjectAccessor::GetPlayer(*me, _marked))
+            player->RemoveAurasDueToSpell(SPELL_PHARAOHS_MARK, me->GetGUID());
+        _marked.Clear();
+        for (ObjectGuid const& guid : _watchers)
+            if (Creature* watcher = ObjectAccessor::GetCreature(*me, guid))
+            {
+                watcher->RemoveAurasDueToSpell(SPELL_BLAZING_ERUPTION);
+                watcher->CastSpell(watcher, SPELL_STATUE, true);
+                watcher->CombatStop(true);
+            }
+        _watchers.clear();
+    }
+
+    void JustEngagedWith(Unit* who) override
+    {
+        Talk(0);
+        std::list<Creature*> watchers;
+        me->GetCreatureListWithEntryInGrid(watchers, NPC_PYRAMID_WATCHER, 60.f);
+        for (Creature* watcher : watchers)
+        {
+            watcher->RemoveAurasDueToSpell(SPELL_STATUE);
+            _watchers.push_back(watcher->GetGUID());
+        }
+
+        CallForHelp(who);
+        _events.ScheduleEvent(EVENT_BOLT, 1s);
+        _events.ScheduleEvent(EVENT_PACT, 5s);
+        _events.ScheduleEvent(EVENT_RUNE, 7s);
+        _events.ScheduleEvent(EVENT_ERUPTION, 8s);
+    }
+
+    void DamageTaken(Unit* attacker, uint32&) override
+    {
+        if (attacker)
+            CallForHelp(attacker);
+    }
+
+    void CallForHelp(Unit* unit)
+    {
+        if (_marked)
+            return;
+        Player* player = unit->GetCharmerOrOwnerPlayerOrPlayerItself();
+        if (!player || player->GetQuestStatus(QUEST_FALL_OF_NEFERSET_CITY) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        // The three summons belong to the questing player, so their damage
+        // also counts towards the player's loot and kill credit.
+        _marked = player->GetGUID();
+        DoCast(player, SPELL_PHARAOHS_MARK, true);
+        player->CastSpell(player, SPELL_HEROIC_PRESENCE, true);
+        for (uint32 entry : { NPC_KING_PHAORIS, NPC_CHAMPION_LEFT, NPC_CHAMPION_RIGHT })
+            if (Creature* ally = me->FindNearestCreature(entry, 75.f))
+                if (TempSummon* summon = ally->ToTempSummon())
+                    if (summon->GetSummonerGUID() == player->GetGUID())
+                    {
+                        _allies.Summon(ally);
+                        ally->SetReactState(REACT_DEFENSIVE);
+                        ally->AI()->AttackStart(me);
+                    }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        while (uint32 event = _events.ExecuteEvent())
+        {
+            switch (event)
+            {
+                case EVENT_BOLT:
+                    DoCastVictim(SPELL_SHADOW_BOLT);
+                    _events.ScheduleEvent(EVENT_BOLT, 3400ms, 4700ms);
+                    break;
+                case EVENT_PACT:
+                    DoCastSelf(SPELL_PACT_OF_DARKNESS);
+                    _events.ScheduleEvent(EVENT_PACT, 11s, 13s);
+                    break;
+                case EVENT_RUNE:
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 35.f, true))
+                        DoCast(target, SPELL_DARK_RUNE);
+                    _events.ScheduleEvent(EVENT_RUNE, 15800ms, 18300ms);
+                    break;
+                case EVENT_ERUPTION:
+                    for (ObjectGuid const& guid : _watchers)
+                        if (Creature* watcher = ObjectAccessor::GetCreature(*me, guid))
+                            watcher->CastSpell(watcher, SPELL_BLAZING_ERUPTION, true);
+                    _events.ScheduleEvent(EVENT_ERUPTION, 16s, 19s);
+                    break;
+                default:
+                    break;
+            }
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
+        }
+        DoMeleeAttackIfReady();
+    }
+
+    void JustDied(Unit*) override
+    {
+        Reset();
+
+        // RewardPlayerAndGroupAtKill runs before JustDied. Only show the
+        // scene to members of this kill's party who completed the quest.
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, 100.f);
+        for (Player* player : players)
+            if (player->IsAlive() && me->isTappedBy(player) && player->GetQuestStatus(QUEST_FALL_OF_NEFERSET_CITY) == QUEST_STATUS_COMPLETE)
+            {
+                player->m_Events.AddEventAtOffset([player]()
+                {
+                    if (player->IsAlive() && !player->GetVehicle() && !player->IsBeingTeleported() &&
+                        player->GetAreaId() == AREA_NEFERSET_CITY && player->GetQuestStatus(QUEST_FALL_OF_NEFERSET_CITY) == QUEST_STATUS_COMPLETE)
+                        player->CastSpell(player, SPELL_FALL_OF_NEFERSET, true);
+                }, 1s);
+            }
+    }
+
+private:
+    SummonList _allies;
+    std::vector<ObjectGuid> _watchers;
+    EventMap _events;
+    ObjectGuid _marked;
+};
+
+// 91956 - The victory is seen from the front line outside the city.
+// Use the camera's own immortals and soldiers. A player still fighting
+// their way through the siege must continue to see the real army.
+struct npc_uldum_fall_of_neferset_camera : SceneCameraAI
+{
+    npc_uldum_fall_of_neferset_camera(Creature* creature) : SceneCameraAI(creature, QUEST_FALL_OF_NEFERSET_CITY, SPELL_CAMERA_RIDE, Complete), _army(me) { }
+
+    bool CanStart(Player const* player) const override
+    {
+        return player->GetQuestStatus(QUEST_FALL_OF_NEFERSET_CITY) == QUEST_STATUS_COMPLETE;
+    }
+
+    void SpawnTroop(uint32 entry, Position const& pos)
+    {
+        if (Creature* unit = me->SummonCreature(entry, pos, TEMPSUMMON_TIMED_DESPAWN, 25s, 0, me->GetPrivateObjectOwner()))
+        {
+            unit->SetReactState(REACT_PASSIVE);
+            unit->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+            _army.Summon(unit);
+        }
+    }
+
+    void Start(Player*) override
+    {
+        // Cross-grid relocation completes at the end of a map update.
+        // Starting the pan in the same tick would start it at the pyramid.
+        At(400ms, [this](Player*) { me->NearTeleportTo(-10725.f, -774.f, 114.f, 3.14f); });
+        At(1s, [this](Player*)
+        {
+            SpawnTroop(NPC_FALLING_COLOSSUS, { -10798.7f, -806.43f, 88.20f, 6.05f });
+            SpawnTroop(NPC_FALLING_COLOSSUS, { -10840.9f, -854.81f, 88.33f, 0.17f });
+            SpawnTroop(NPC_FALLING_COLOSSUS, { -10813.6f, -699.90f, 86.13f, 3.99f });
+            Spawn(NPC_HIGH_COMMANDER_KAMSES, { -10763.f, -781.f, 88.5f, 3.14f });
+            for (float y : { -769.f, -775.f, -787.f, -793.f })
+                SpawnTroop(NPC_LEGIONNAIRE, { -10754.f, y, 88.f, 3.14f });
+            me->GetMotionMaster()->MovePoint(0, -10757.f, -776.f, 105.f, false, 3.f);
+        });
+        At(3s, [this](Player* player)
+        {
+            for (ObjectGuid const& guid : _army)
+                if (Creature* unit = ObjectAccessor::GetCreature(*me, guid))
+                    if (unit->GetEntry() == NPC_FALLING_COLOSSUS)
+                        unit->KillSelf();
+            Speak(NPC_HIGH_COMMANDER_KAMSES, 0, player);
+        });
+        At(8s, [this](Player* player)
+        {
+            Speak(NPC_HIGH_COMMANDER_KAMSES, 1, player);
+            Move(NPC_HIGH_COMMANDER_KAMSES, { -10828.f, -781.f, 88.f }, 8.f);
+            for (ObjectGuid const& guid : _army)
+                if (Creature* unit = ObjectAccessor::GetCreature(*me, guid))
+                    if (unit->GetEntry() == NPC_LEGIONNAIRE)
+                        unit->GetMotionMaster()->MovePoint(0, -10819.f, unit->GetPositionY(), 88.f, false, 8.f);
+        });
+        At(14s, [this](Player*) { DoCastSelf(SPELL_FADE_TO_BLACK, true); });
+        EndAt(15s);
+    }
+
+    void ClearActors() override
+    {
+        _army.DespawnAll();
+        SceneCameraAI::ClearActors();
+    }
+
+    static void Complete(Player* player)
+    {
+        player->NearTeleportTo(-11428.f, -775.f, 136.60f, 1.6f);
+    }
+
+private:
+    SummonList _army;
+};
 }
 
 void AddSC_uldum_neferset_city()
 {
     using namespace Uldum::NefersetCity;
     RegisterCreatureAI(npc_uldum_ranger_captain);
+    RegisterCreatureAI(npc_uldum_dark_pharaoh_tekahn);
+    RegisterCreatureAI(npc_uldum_fall_of_neferset_camera);
 }
