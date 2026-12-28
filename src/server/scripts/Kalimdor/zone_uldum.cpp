@@ -49,7 +49,8 @@ enum EasyMoney
     SPELL_COPY_OFFHAND             = 45206,
     SPELL_FADE_TO_BLACK            = 88267,
     SPELL_FADE_TO_BLACK_LONG       = 94642,
-    SPELL_IMPRISONED               = 96180,
+    SPELL_NETTED                   = 87097,
+    SPELL_IMPRISONED               = 89318,
 
     NPC_ADARRAH                    = 46533,
     NPC_LADY_HUMPS                 = 46536,
@@ -57,6 +58,8 @@ enum EasyMoney
     NPC_BUDDS_CAMEL                = 46538,
     NPC_BUDD                       = 46539,
     NPC_SAMIRS_CAMEL               = 46540,
+    NPC_SAMIR                      = 46541,
+    NPC_MACK                       = 46542,
     NPC_MACKS_CAMEL                = 46543,
     NPC_ADARRAHS_CAMEL             = 46546,
     NPC_CLONED_IMAGE               = 46554,
@@ -145,8 +148,8 @@ struct npc_uldum_caravan_camera : SceneCameraAI
 
         Clone(player, _start);
         Board(NPC_BUDD, NPC_BUDDS_CAMEL);
-        Board(46541, NPC_SAMIRS_CAMEL);
-        Board(46542, NPC_MACKS_CAMEL);
+        Board(NPC_SAMIR, NPC_SAMIRS_CAMEL);
+        Board(NPC_MACK, NPC_MACKS_CAMEL);
         Board(46544, NPC_HARNESS);
         Board(46547, NPC_HARNESS, 2);
         Board(46548, NPC_HARNESS, 3);
@@ -294,10 +297,31 @@ struct npc_uldum_caravan_camera : SceneCameraAI
             Move(NPC_LADY_HUMPS, { -9030.65f, -1549.04f, 94.58f }, 7.f);
             Move(NPC_PACK_MULE, { -8953.83f, -1501.06f, 94.58f }, 7.f);
         });
+        At(86s, [this](Player*)
+        {
+            for (uint32 entry : { NPC_ADARRAH, NPC_BUDD, NPC_MACK, NPC_SAMIR })
+                if (Creature* actor = Actor(entry))
+                {
+                    actor->ExitVehicle();
+                    actor->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_COWER);
+                }
+
+            if (Creature* image = Actor(NPC_CLONED_IMAGE))
+            {
+                image->ExitVehicle();
+                image->HandleEmoteCommand(EMOTE_ONESHOT_RUDE);
+            }
+        });
         At(90s, [this](Player* player)
         {
             player->ChangeSeat(2);
             me->GetMotionMaster()->MoveAlongSplineChain(0, 5, false);
+        });
+        At(94s, [this](Player*)
+        {
+            for (uint32 entry : { NPC_ADARRAH, NPC_BUDD, NPC_MACK, NPC_SAMIR, NPC_CLONED_IMAGE })
+                if (Creature* actor = Actor(entry))
+                    actor->CastSpell(actor, SPELL_NETTED, true);
         });
         At(102s, [this](Player* player) { Speak(NPC_PYGMY_AMBUSHER, 0, player); });
         At(111s, [this](Player*)

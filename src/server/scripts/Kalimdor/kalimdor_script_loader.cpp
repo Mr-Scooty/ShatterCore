@@ -172,6 +172,7 @@ void AddSC_thunder_bluff();
 void AddSC_ungoro_crater();
 void AddSC_winterspring();
 void AddSC_uldum();
+void AddSC_uldum_lost_city();
 
 // The name of this function should match:
 // void Add${NameOfDirectory}Scripts()
@@ -333,5 +334,6 @@ void AddKalimdorScripts()
     AddSC_ungoro_crater();
     AddSC_winterspring();
     AddSC_uldum();
+    AddSC_uldum_lost_city();
 }
 
