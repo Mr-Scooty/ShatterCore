@@ -18,6 +18,7 @@
 #include "ScriptMgr.h"
 #include "GameObject.h"
 #include "MotionMaster.h"
+#include "MoveSplineInit.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
 #include "ScriptedGossip.h"
@@ -27,6 +28,133 @@
 
 namespace Uldum::Ramkahen
 {
+// 27623 - Colossal Guardians
+struct npc_uldum_orsis_colossus : ScriptedAI
+{
+    npc_uldum_orsis_colossus(Creature* creature) : ScriptedAI(creature) { }
+
+    enum
+    {
+        NPC_COLOSSUS_OF_THE_SUN = 46041,
+        NPC_SUN_VEHICLE         = 46024,
+        NPC_MOON_VEHICLE        = 46087,
+        SPELL_THUNDERCLAP       = 85840,
+        SPELL_SAND_BURST        = 85843,
+        SAY_AWAKEN              = 0,
+        EVENT_BURY              = 1,
+        EVENT_AWAKEN,
+        EVENT_THUNDERCLAP
+    };
+
+    void Reset() override
+    {
+        _events.Reset();
+        _activator.Clear();
+        me->RestoreFaction();
+        me->SetReactState(REACT_PASSIVE);
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        _events.ScheduleEvent(EVENT_BURY, 200ms);
+    }
+
+    void OnSpellClick(Unit* clicker, bool& result) override
+    {
+        // The spell-click conditions check the quest and the matching stone.
+        Player* player = clicker->ToPlayer();
+        if (!result || !player || !player->IsAlive() || !me->IsAlive() || !player->CanSeeOrDetect(me) ||
+            !me->IsWithinDistInMap(player, INTERACTION_DISTANCE) || !me->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK))
+        {
+            result = false;
+            return;
+        }
+
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        _activator = player->GetGUID();
+        me->ExitVehicle();
+
+        // The normal dismount probes for ground at the base of the vehicle.
+        // These seats are buried below the sand, so start the height search
+        // above the statue and replace the fall with the seat's exit animation.
+        Position surface = me->GetPosition();
+        float ground = me->GetMapHeight(surface.GetPositionX(), surface.GetPositionY(), surface.GetPositionZ() + 12.f, true, 16.f);
+        if (ground > surface.GetPositionZ())
+        {
+            surface.m_positionZ = ground;
+            me->SetHomePosition(surface);
+            Movement::MoveSplineInit rise(me);
+            rise.MoveTo(surface.GetPositionX(), surface.GetPositionY(), ground, false);
+            rise.SetTransportExit();
+            rise.SetFacing(surface.GetOrientation());
+            rise.SetVelocity(7.f);
+            me->GetMotionMaster()->LaunchMoveSpline(std::move(rise), EVENT_VEHICLE_EXIT, MOTION_SLOT_CONTROLLED);
+        }
+
+        DoCastSelf(SPELL_SAND_BURST, true);
+        Talk(SAY_AWAKEN, player);
+        _events.ScheduleEvent(EVENT_AWAKEN, 3s);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_BURY:
+                {
+                    if (me->IsInEvadeMode())
+                    {
+                        _events.Repeat(500ms);
+                        break;
+                    }
+
+                    // Each statue has its own seat. The moon seat is four
+                    // yards below its invisible vehicle's origin.
+                    uint32 entry = me->GetEntry() == NPC_COLOSSUS_OF_THE_SUN ? NPC_SUN_VEHICLE : NPC_MOON_VEHICLE;
+                    if (Creature* base = me->FindNearestCreature(entry, 10.f))
+                        me->EnterVehicle(base, 0);
+                    me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+                    break;
+                }
+                case EVENT_AWAKEN:
+                {
+                    Player* player = ObjectAccessor::GetPlayer(*me, _activator);
+                    me->SetFaction(FACTION_MONSTER);
+                    if (!player || !player->IsAlive() || !me->IsWithinDistInMap(player, 60.f) ||
+                        !player->CanSeeOrDetect(me) || !me->IsValidAttackTarget(player))
+                    {
+                        Reset();
+                        break;
+                    }
+
+                    me->SetReactState(REACT_AGGRESSIVE);
+                    AttackStart(player);
+                    _events.ScheduleEvent(EVENT_THUNDERCLAP, 1s);
+                    break;
+                }
+                case EVENT_THUNDERCLAP:
+                    if (Unit* victim = me->GetVictim(); victim && me->IsWithinDistInMap(victim, 8.f))
+                    {
+                        DoCastSelf(SPELL_THUNDERCLAP);
+                        _events.Repeat(15s, 17s);
+                    }
+                    else
+                        _events.Repeat(1s);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        if (UpdateVictim())
+            DoMeleeAttackIfReady();
+    }
+
+private:
+    EventMap _events;
+    ObjectGuid _activator;
+};
+
 enum SendWordToPhaoris
 {
     QUEST_SEND_WORD_TO_PHAORIS = 27628,
@@ -823,6 +951,7 @@ struct npc_uldum_high_council_camera : SceneCameraAI
 void AddSC_uldum_ramkahen()
 {
     using namespace Uldum::Ramkahen;
+    RegisterCreatureAI(npc_uldum_orsis_colossus);
     RegisterCreatureAI(npc_uldum_post_orsis_camera);
     RegisterCreatureAI(npc_uldum_ramkahen_prisoner);
     RegisterCreatureAI(npc_uldum_tahet);
