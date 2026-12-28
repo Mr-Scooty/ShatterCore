@@ -1835,15 +1835,15 @@ bool WorldObject::CanDetect(WorldObject const* obj, bool ignoreStealth, bool che
 
 bool WorldObject::CanDetectInvisibilityOf(WorldObject const* obj) const
 {
-    uint32 mask = obj->m_invisibility.GetFlags() & m_invisibilityDetect.GetFlags();
+    uint64 mask = obj->m_invisibility.GetFlags() & m_invisibilityDetect.GetFlags();
 
     // Check for not detected types
     if (mask != obj->m_invisibility.GetFlags())
         return false;
 
-    for (uint32 i = 0; i < TOTAL_INVISIBILITY_TYPES; ++i)
+    for (uint32 i = 0; mask; ++i, mask >>= 1)
     {
-        if (!(mask & (1 << i)))
+        if (!(mask & 1))
             continue;
 
         int32 objInvisibilityValue = obj->m_invisibility.GetValue(InvisibilityType(i));
