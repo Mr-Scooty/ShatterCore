@@ -39,6 +39,7 @@ void LfgGroupData::SetState(LfgState state)
     {
         case LFG_STATE_NONE:
             m_Dungeon = 0;
+            m_QueueOrigins.clear();
             m_KicksLeft = LFG_GROUP_MAX_KICKS;
             [[fallthrough]];
         case LFG_STATE_FINISHED_DUNGEON:
@@ -62,6 +63,7 @@ void LfgGroupData::AddPlayer(ObjectGuid guid)
 
 uint8 LfgGroupData::RemovePlayer(ObjectGuid guid)
 {
+    m_QueueOrigins.erase(guid);
     GuidSet::iterator it = m_Players.find(guid);
     if (it != m_Players.end())
         m_Players.erase(it);
@@ -71,6 +73,7 @@ uint8 LfgGroupData::RemovePlayer(ObjectGuid guid)
 void LfgGroupData::RemoveAllPlayers()
 {
     m_Players.clear();
+    m_QueueOrigins.clear();
 }
 
 void LfgGroupData::SetLeader(ObjectGuid guid)
@@ -80,7 +83,37 @@ void LfgGroupData::SetLeader(ObjectGuid guid)
 
 void LfgGroupData::SetDungeon(uint32 dungeon)
 {
+    if (m_Dungeon != dungeon)
+        m_QueueOrigins.clear();
     m_Dungeon = dungeon;
+}
+
+void LfgGroupData::SetQueueOrigins(LfgGroupsMap origins, ObjectGuid continuingGroup)
+{
+    // On a refill the proposal lists the survivors as one group even
+    // though they may originally have queued separately.
+    for (auto& [player, origin] : origins)
+    {
+        if (!origin)
+            origin = player;
+        else if (origin == continuingGroup)
+            if (auto itr = m_QueueOrigins.find(player); itr != m_QueueOrigins.end())
+                origin = itr->second;
+    }
+    m_QueueOrigins.swap(origins);
+}
+
+uint8 LfgGroupData::GetLuckOfTheDrawStacks(ObjectGuid player) const
+{
+    auto itr = m_QueueOrigins.find(player);
+    if (itr == m_QueueOrigins.end())
+        return 0;
+
+    uint8 stacks = 0;
+    for (auto const& member : m_QueueOrigins)
+        if (member.second != itr->second && ++stacks == 3)
+            break;
+    return stacks;
 }
 
 void LfgGroupData::DecreaseKicksLeft()

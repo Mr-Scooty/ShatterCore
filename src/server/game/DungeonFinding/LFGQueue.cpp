@@ -458,7 +458,11 @@ LfgCompatibility LFGQueue::CheckCompatibility(GuidList check)
     // Check if more than one LFG group and number of players joining
     uint8 numPlayers = 0;
     uint8 numLfgGroups = 0;
-    for (GuidList::const_iterator it = check.begin(); it != check.end() && numLfgGroups < 1 && numPlayers <= dungeon->GetMaxGroupSize(); ++it)
+    // For a refill, include applicants after the existing party too. A
+    // second existing group makes the proposal incompatible.
+    bool const trackOrigins = dungeon->TracksQueueOrigins();
+    uint8 const groupLimit = trackOrigins ? 2 : 1;
+    for (GuidList::const_iterator it = check.begin(); it != check.end() && numLfgGroups < groupLimit && numPlayers <= dungeon->GetMaxGroupSize(); ++it)
     {
         ObjectGuid guid = *it;
         LfgQueueDataContainer::iterator itQueue = QueueDataStore.find(guid);
@@ -557,7 +561,8 @@ LfgCompatibility LFGQueue::CheckCompatibility(GuidList check)
         return LFG_COMPATIBLES_WITH_LESS_PLAYERS;
     }
 
-    ObjectGuid gguid = check.front();
+    // The first applicant can be the replacement instead of the group.
+    ObjectGuid gguid = trackOrigins ? proposal.group : check.front();
     proposal.queues = check;
     proposal.isNew = numLfgGroups != 1 || sLFGMgr->GetOldState(gguid) != LFG_STATE_DUNGEON;
 

@@ -313,6 +313,7 @@ struct LFGDungeonData
     // Helpers
     uint32 Entry() const { return id + (type << 24); }
     uint32 GetMaxGroupSize() const { return requiredTanks + requiredHealers + requiredDamageDealers; }
+    bool TracksQueueOrigins() const;
     bool IsRaid() const;
     // 4.3.4 Raid Finder wings are dungeon-typed LFGDungeons entries on raid maps
     bool IsRaidFinder() const { return type == LFG_TYPE_DUNGEON && IsRaid(); }
@@ -341,6 +342,7 @@ class TC_GAME_API LFGMgr
         // Multiple files
         /// Check if given guid applied for random dungeon
         bool selectedRandomLfgDungeon(ObjectGuid guid);
+        void UpdateLuckOfTheDraw(Player* player, ObjectGuid group);
         /// Check if given guid applied for given map and difficulty. Used to know
         bool inLfgDungeonMap(ObjectGuid guid, uint32 map, Difficulty difficulty);
         /// Get selected dungeons
@@ -498,6 +500,7 @@ class TC_GAME_API LFGMgr
         void SendLfgUpdateProposal(ObjectGuid guid, LfgProposal const& proposal);
 
         GuidSet const& GetPlayers(ObjectGuid guid);
+        void RefreshLuckOfTheDraw(ObjectGuid group);
 
         // General variables
         uint32 m_QueueTimer;                               ///< used to check interval of update

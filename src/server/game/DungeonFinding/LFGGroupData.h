@@ -49,6 +49,9 @@ class TC_GAME_API LfgGroupData
 
         // Dungeon
         void SetDungeon(uint32 dungeon);
+        void SetQueueOrigins(LfgGroupsMap origins, ObjectGuid continuingGroup);
+        bool HasQueueOrigins() const { return !m_QueueOrigins.empty(); }
+        uint8 GetLuckOfTheDrawStacks(ObjectGuid player) const;
 
         // VoteKick
         void DecreaseKicksLeft();
@@ -77,6 +80,7 @@ class TC_GAME_API LfgGroupData
         GuidSet m_Players;                                 ///< Players in group
         // Dungeon
         uint32 m_Dungeon;                                  ///< Dungeon entry
+        LfgGroupsMap m_QueueOrigins;                        ///< Premade group or solo player GUID at match time
         // Vote Kick
         uint8 m_KicksLeft;                                 ///< Number of kicks left
         bool m_VoteKickActive;
