@@ -54,9 +54,7 @@ enum Spells
 enum Events
 {
     // Karsh Steelbender
-    EVENT_CLEAVE = 1,
-    EVENT_QUICKSILVER_ARMOR,
-    EVENT_SUPERHEATED_QUICKSILVER_ARMOR
+    EVENT_CLEAVE = 1
 };
 
 enum Actions
@@ -91,7 +89,9 @@ struct boss_karsh_steelbender : public BossAI
     void Reset() override
     {
         _Reset();
-        DoCastSelf(SPELL_QUICKSILVER_ARMOR);
+        _heatCooldown = 0;
+        if (IsHeroic())
+            DoCastSelf(SPELL_QUICKSILVER_ARMOR);
         DoCastSelf(SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION);
         DoCastSelf(SPELL_SUPERHEATED_QUICKSILVER_ARMOR_PROC_AURA);
     }
@@ -150,6 +150,26 @@ struct boss_karsh_steelbender : public BossAI
         if (!UpdateVictim())
             return;
 
+        if (!IsHeroic())
+        {
+            // At 12 yards/sec Karsh can cross the entire stream between
+            // two ticks of 75854. Check his position on each update, but
+            // still apply only one stack and Heat Wave per second.
+            _heatCooldown = diff >= _heatCooldown ? 0 : _heatCooldown - diff;
+            if (!_heatCooldown && me->GetExactDist2dSq(InvisibleStalkerLavaFountainPos) <= 5.0f * 5.0f
+                && std::abs(me->GetPositionZ() - InvisibleStalkerLavaFountainPos.GetPositionZ()) < 5.0f)
+            {
+                if (me->HasAura(SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION))
+                {
+                    me->RemoveAurasDueToSpell(SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION);
+                    DoCastSelf(SPELL_TRANSFORM, true);
+                }
+
+                DoCastSelf(SPELL_SUPERHEATED_QUICKSILVER_ARMOR, true);
+                _heatCooldown = 1000;
+            }
+        }
+
         events.Update(diff);
 
         if (me->HasUnitState(UNIT_STATE_CASTING))
@@ -170,6 +190,9 @@ struct boss_karsh_steelbender : public BossAI
 
         DoMeleeAttackIfReady();
     }
+
+private:
+    uint32 _heatCooldown = 0;
 };
 
 class spell_karsh_quicksilver_armor : public AuraScript
@@ -186,23 +209,13 @@ class spell_karsh_quicksilver_armor : public AuraScript
     void HandlePeriodic(AuraEffect const* /*aurEff*/)
     {
         Unit* target = GetTarget();
-        if (!target->GetMap()->IsHeroic())
-        {
-            // The fountain stalker has a large combat reach. A melee
-            // distance check heats Karsh well outside the molten stream.
-            if (!target->IsInCombat() || target->GetExactDist(InvisibleStalkerLavaFountainPos) > 5.0f)
-                return;
-        }
-        else
-        {
-            Creature* stalker = target->FindNearestCreature(NPC_INVISIBLE_STALKER, 5.0f - target->GetCombatReach(), true);
-            if (!stalker || stalker->GetExactDist2d(InvisibleStalkerLavaFountainPos) >= 1.0f)
-                return;
-        }
+        Creature* stalker = target->FindNearestCreature(NPC_INVISIBLE_STALKER, 5.0f - target->GetCombatReach(), true);
+        if (!stalker || stalker->GetExactDist2d(InvisibleStalkerLavaFountainPos) >= 1.0f)
+            return;
 
         target->RemoveAurasDueToSpell(SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION);
         target->CastSpell(target, SPELL_TRANSFORM, true);
-        target->CastSpell(target, SPELL_SUPERHEATED_QUICKSILVER_ARMOR, !target->GetMap()->IsHeroic());
+        target->CastSpell(target, SPELL_SUPERHEATED_QUICKSILVER_ARMOR);
     }
 
     void Register() override
