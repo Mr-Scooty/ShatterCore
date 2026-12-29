@@ -89,11 +89,13 @@ enum GBCreatureIds
     NPC_ENSLAVED_GRONN_BRUTE            = 40166,
     NPC_NET                             = 42570,
     NPC_BATTERED_RED_DRAKE_BOMBARDMENT  = 39294,
+    NPC_FLAMES                          = 42496,
 };
 
 enum GBSpells
 {
-    SPELL_PORTAL_VISUAL = 82847
+    SPELL_PORTAL_VISUAL = 82847,
+    SPELL_FLAMES_VISUAL = 39199
 };
 
 enum GBSummonGroups

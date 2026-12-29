@@ -105,6 +105,11 @@ class instance_grim_batol : public InstanceMapScript
                     case NPC_BATTERED_RED_DRAKE_BOMBARDMENT:
                         _batteredRedDrakeGuidSet.insert(creature->GetGUID());
                         break;
+                    case NPC_FLAMES:
+                        // The moving fire's waypoint addon replaces the template's visual.
+                        if (!instance->IsHeroic() && !creature->HasAura(SPELL_FLAMES_VISUAL))
+                            creature->AddAura(SPELL_FLAMES_VISUAL, creature);
+                        break;
                     default:
                         break;
                 }
