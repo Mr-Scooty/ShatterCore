@@ -32,7 +32,7 @@
  *    69459 summon tentacle -> 69460 ride -> 69522 summon submerge bunny ->
  *    69523 ride / 69524 phase 179 -> seat shuffles 75647/75711 -> Erunak
  *    rescue (75726/75680/75733/75746/74345/75751) -> 75757/73734 blackout ->
- *    73716 + eject + 74427/75759/75777/75974 + teleport 73727 (A) / Horde cave.
+ *    73716 + eject + 74427/75759 + faction-specific invisibility and cave teleport.
  */
 
 #include "ScriptMgr.h"
@@ -84,6 +84,10 @@ enum IntroCreatureIds
     NPC_STAGING_SOLDIER             = 42096,
     NPC_CAPTAIN_TAYLOR              = 42103,
 
+    // Bladefist Bay expedition
+    NPC_LEGIONNAIRE_NAZGRIM         = 43844,
+    NPC_HELLSCREAMS_VANGUARD        = 44523,
+
     // Wreck-site event
     NPC_TENTACLE_GREMBUL            = 36826, // grabs Grembul
     NPC_TENTACLE_BELINDAH           = 36835, // grabs Belindah
@@ -127,6 +131,8 @@ enum IntroSpells
     SPELL_SEE_ADARRAH               = 74481,
     SPELL_SEE_DROWNING_SOLDIERS     = 77823,
     SPELL_KELP_FOREST_QUEST_INVIS_1 = 74145,
+    SPELL_SEE_DROWNING_WARRIORS    = 77822,
+    SPELL_IMMORTAL_COIL_QUEST_INVIS_1 = 77784,
 
     // Personal grab chain
     SPELL_SUMMON_TENTACLE           = 69459, // 36878, spell_target_position
@@ -158,7 +164,7 @@ enum IntroSpells
     SPELL_POST_SEA_MONSTER_BINDING  = 74427, // A261 PhaseId 169 (default)
     SPELL_WAKE_UP_DEAD              = 75759,
     SPELL_INTRO_INVIS               = 75777,
-    SPELL_QUEST_INVIS_DETECT_ERUNAK = 75974,
+    SPELL_IMMORTAL_COIL_INVIS_SELF = 77874,
     SPELL_TELEPORT_ALLIANCE_PLAYER  = 73727  // spell_target_position -> Alliance cave
 };
 
@@ -336,8 +342,8 @@ CrewSlot const AllianceCrew[] =
     { NPC_STAGING_RECRUIT,   {  -1.00f,  3.00f,  5.66f, 2.90f } }
 };
 
-// Horde ship: same mercenary crew, no Stormwind troops (no sniff data for a
-// Horde escort - simplification).
+// Only Samir's mercenaries are shared. Grembul and his sailors belong to
+// the Alliance and would attack Horde passengers on the way to Vashj'ir.
 CrewSlot const HordeCrew[] =
 {
     { NPC_SHIP_CONTROLLER,   {   7.73f, -0.81f,  5.26f, 0.00f } },
@@ -345,10 +351,12 @@ CrewSlot const HordeCrew[] =
     { NPC_MACK_FEARSEN,      {  15.46f, -3.40f,  5.15f, 3.11f } },
     { NPC_BUDD,              { -13.18f, -0.03f,  5.66f, 0.00f } },
     { NPC_CAPTAIN_SAMIR,     {  36.46f,  0.05f, 12.04f, 3.11f } },
-    { NPC_CAPTAIN_GREMBUL,   {  25.00f,  3.50f,  5.15f, 3.50f } },
-    { NPC_BELINDAH,          {  -8.00f,  3.50f,  5.66f, 4.00f } },
-    { NPC_BILLYCLUB_BILLY,   {   5.00f, -4.00f,  5.15f, 1.80f } },
-    { NPC_CREWMAN_BANNON,    {   8.00f,  4.00f,  5.15f, 4.50f } }
+    { NPC_LEGIONNAIRE_NAZGRIM,  { -2.00f,  0.50f,  5.66f, 3.14f } },
+    { NPC_HELLSCREAMS_VANGUARD, { -8.00f,  3.50f,  5.66f, 4.00f } },
+    { NPC_HELLSCREAMS_VANGUARD, {  5.00f, -4.00f,  5.15f, 1.80f } },
+    { NPC_HELLSCREAMS_VANGUARD, {  8.00f,  4.00f,  5.15f, 4.50f } },
+    { NPC_HELLSCREAMS_VANGUARD, {  2.50f,  2.00f,  5.66f, 3.50f } },
+    { NPC_HELLSCREAMS_VANGUARD, { -1.00f,  3.00f,  5.66f, 2.90f } }
 };
 
 // Stormwind dock conversation loop, offsets in seconds after the ship departs
@@ -474,8 +482,8 @@ void FinishIntroArrival(Player* player)
     player->RemoveAurasDueToSpell(SPELL_INTRO_DAZED);
     player->CastSpell(player, SPELL_POST_SEA_MONSTER_BINDING, true);
     player->CastSpell(player, SPELL_WAKE_UP_DEAD, true);
-    player->CastSpell(player, SPELL_INTRO_INVIS, true);
-    player->CastSpell(player, SPELL_QUEST_INVIS_DETECT_ERUNAK, true);
+    // Erunak detection is applied by spell_area after entering the cave.
+    player->CastSpell(player, player->GetTeam() == ALLIANCE ? SPELL_INTRO_INVIS : SPELL_IMMORTAL_COIL_INVIS_SELF, true);
 
     player->RemoveAurasDueToSpell(SPELL_PHASE_1_INTRO_AURA);
 
@@ -492,6 +500,7 @@ void FinishIntroArrival(Player* player)
     player->m_Events.AddEventAtOffset([player]()
     {
         player->RemoveAurasDueToSpell(SPELL_INTRO_INVIS);
+        player->RemoveAurasDueToSpell(SPELL_IMMORTAL_COIL_INVIS_SELF);
     }, 90s);
 }
 
@@ -660,10 +669,11 @@ protected:
     transport_vashjir_ship(char const* scriptName, uint32 dockMapId, Position const& dockPos,
         uint32 questId, CrewSlot const* crew, size_t crewSize)
         : TransportScript(scriptName), _dockMapId(dockMapId), _dockPos(dockPos), _questId(questId),
-        _crew(crew), _crewSize(crewSize), _crewGuids(crewSize), _state(SHIP_STATE_SAILING), _checkTimer(0) { }
+        _crew(crew), _home(crewSize), _overseas(crewSize) { }
 
     enum ShipState
     {
+        SHIP_STATE_INACTIVE,
         SHIP_STATE_SAILING,
         SHIP_STATE_DOCK_APPROACH,
         SHIP_STATE_DOCKED,
@@ -673,56 +683,90 @@ protected:
         SHIP_STATE_WRECK_LEAVING
     };
 
+    // Each map updates its own copy of the Horde transport. The script
+    // itself is shared, even when the maps run on different threads.
+    struct Voyage
+    {
+        explicit Voyage(size_t crewSize) : CrewGuids(crewSize) { }
+
+        std::vector<ObjectGuid> CrewGuids;
+        ObjectGuid ControllerGuid;
+        ShipState State = SHIP_STATE_SAILING;
+        uint32 CheckTimer = 0;
+    };
+
 public:
+    void OnRelocate(Transport* /*transport*/, uint32 mapId, float /*x*/, float /*y*/, float /*z*/) override
+    {
+        // The incoming copy still has its last stop's coordinates when it
+        // reappears. Wait for a new position before processing the next leg.
+        Voyage& voyage = mapId == _dockMapId ? _home : _overseas;
+        if (voyage.State == SHIP_STATE_INACTIVE)
+            voyage.State = SHIP_STATE_SAILING;
+    }
+
     void OnUpdate(Transport* transport, uint32 diff) override
     {
+        Voyage& voyage = transport->GetMapId() == _dockMapId ? _home : _overseas;
         if (!transport->IsInWorld())
+            voyage.State = SHIP_STATE_INACTIVE;
+
+        if (voyage.State == SHIP_STATE_INACTIVE)
             return;
 
-        _checkTimer += diff;
-        if (_checkTimer < 500)
+        voyage.CheckTimer += diff;
+        if (voyage.CheckTimer < 500)
             return;
-        _checkTimer = 0;
+        voyage.CheckTimer = 0;
 
+        bool hasRider = false;
         for (WorldObject* passenger : transport->GetPassengers())
             if (Player* player = passenger->ToPlayer())
-                RefreshShipPhase(player);
+                if (RefreshShipPhase(player))
+                    hasRider = true;
+
+        // Static passengers can be unloaded on grid changes and are always
+        // unloaded on a map transfer. Restore the crew for riders on board.
+        if (hasRider && !GetController(transport, voyage))
+            EnsureCrew(transport, voyage);
 
         float distDock = DistanceTo(transport, _dockMapId, _dockPos);
         float distWreck = DistanceTo(transport, 0, WreckStopPos);
 
-        switch (_state)
+        switch (voyage.State)
         {
             case SHIP_STATE_SAILING:
                 if (distDock < 150.0f)
                 {
-                    _state = SHIP_STATE_DOCK_APPROACH;
-                    EnsureCrew(transport);
+                    voyage.State = SHIP_STATE_DOCK_APPROACH;
+                    EnsureCrew(transport, voyage);
                     if (Creature* taylor = FindDockTaylor(transport))
                         taylor->AI()->SetData(DATA_SHIP_EVENT, DOCK_EVENT_SHIP_APPROACH);
                 }
                 else if (distWreck < 420.0f)
                 {
-                    _state = SHIP_STATE_WRECK_APPROACH;
-                    OnWreckApproach(transport);
+                    voyage.State = SHIP_STATE_WRECK_APPROACH;
+                    OnWreckApproach(transport, voyage);
                 }
                 break;
             case SHIP_STATE_DOCK_APPROACH:
-                if (distDock < 10.0f)
+                if (distDock < 0.5f)
                 {
-                    _state = SHIP_STATE_DOCKED;
-                    EnsureCrew(transport);
-                    if (Creature* controller = GetController(transport))
+                    voyage.State = SHIP_STATE_DOCKED;
+                    EnsureCrew(transport, voyage);
+                    if (Creature* controller = GetController(transport, voyage))
                         controller->AI()->SetData(DATA_SHIP_EVENT, SHIP_EVENT_DOCKED);
                     if (Creature* taylor = FindDockTaylor(transport))
                         taylor->AI()->SetData(DATA_SHIP_EVENT, DOCK_EVENT_SHIP_DOCKED);
                 }
+                else if (distDock > 200.0f)
+                    voyage.State = SHIP_STATE_SAILING;
                 break;
             case SHIP_STATE_DOCKED:
                 if (distDock > 30.0f)
                 {
-                    _state = SHIP_STATE_DOCK_LEAVING;
-                    if (Creature* controller = GetController(transport))
+                    voyage.State = SHIP_STATE_DOCK_LEAVING;
+                    if (Creature* controller = GetController(transport, voyage))
                         controller->AI()->SetData(DATA_SHIP_EVENT, SHIP_EVENT_VOYAGE);
                     if (Creature* taylor = FindDockTaylor(transport))
                         taylor->AI()->SetData(DATA_SHIP_EVENT, DOCK_EVENT_SHIP_DEPARTED);
@@ -730,22 +774,24 @@ public:
                 break;
             case SHIP_STATE_DOCK_LEAVING:
                 if (distDock > 200.0f)
-                    _state = SHIP_STATE_SAILING;
+                    voyage.State = SHIP_STATE_SAILING;
                 break;
             case SHIP_STATE_WRECK_APPROACH:
-                if (distWreck < 10.0f)
+                if (distWreck < 0.5f)
                 {
-                    _state = SHIP_STATE_AT_WRECK;
-                    OnWreckArrive(transport);
+                    voyage.State = SHIP_STATE_AT_WRECK;
+                    OnWreckArrive(transport, voyage);
                 }
+                else if (distWreck > 450.0f)
+                    voyage.State = SHIP_STATE_SAILING;
                 break;
             case SHIP_STATE_AT_WRECK:
                 if (distWreck > 30.0f)
-                    _state = SHIP_STATE_WRECK_LEAVING;
+                    voyage.State = SHIP_STATE_WRECK_LEAVING;
                 break;
             case SHIP_STATE_WRECK_LEAVING:
                 if (distWreck > 450.0f)
-                    _state = SHIP_STATE_SAILING;
+                    voyage.State = SHIP_STATE_SAILING;
                 break;
             default:
                 break;
@@ -758,12 +804,12 @@ public:
     }
 
 private:
-    void RefreshShipPhase(Player* player) const
+    bool RefreshShipPhase(Player* player) const
     {
         // A phase aura survives OnAreaChange on the open sea. Apply it
         // immediately on boarding, then refresh only actual quest riders.
         if (GetIntroQuestId(player) != _questId || !IsOnIntroQuest(player) || player->HasAura(SPELL_SUBMERGE_BUNNY_PHASE))
-            return;
+            return false;
 
         if (Aura* aura = player->GetAura(SPELL_PHASE_1_INTRO_AURA))
         {
@@ -772,6 +818,8 @@ private:
         }
         else
             player->AddAura(SPELL_PHASE_1_INTRO_AURA, player);
+
+        return true;
     }
 
     static float DistanceTo(Transport* transport, uint32 mapId, Position const& pos)
@@ -781,25 +829,27 @@ private:
         return transport->GetExactDist2d(&pos);
     }
 
-    void EnsureCrew(Transport* transport)
+    void EnsureCrew(Transport* transport, Voyage& voyage)
     {
-        for (size_t i = 0; i < _crewSize; ++i)
+        for (size_t i = 0; i < voyage.CrewGuids.size(); ++i)
         {
-            if (!_crewGuids[i].IsEmpty() && ObjectAccessor::GetCreature(*transport, _crewGuids[i]))
-                continue;
+            if (Creature* member = ObjectAccessor::GetCreature(*transport, voyage.CrewGuids[i]))
+                if (member->IsInWorld() && member->GetTransport() == transport)
+                    continue;
 
             if (TempSummon* summon = transport->SummonPassenger(_crew[i].Entry, _crew[i].Offset, TEMPSUMMON_MANUAL_DESPAWN))
             {
-                _crewGuids[i] = summon->GetGUID();
+                voyage.CrewGuids[i] = summon->GetGUID();
                 if (_crew[i].Entry == NPC_SHIP_CONTROLLER)
-                    _controllerGUID = summon->GetGUID();
+                    voyage.ControllerGuid = summon->GetGUID();
             }
         }
     }
 
-    Creature* GetController(Transport* transport) const
+    Creature* GetController(Transport* transport, Voyage const& voyage) const
     {
-        return ObjectAccessor::GetCreature(*transport, _controllerGUID);
+        Creature* controller = ObjectAccessor::GetCreature(*transport, voyage.ControllerGuid);
+        return controller && controller->IsInWorld() && controller->GetTransport() == transport ? controller : nullptr;
     }
 
     // The dock captain is a world spawn (not aboard); only exists at Stormwind.
@@ -813,9 +863,9 @@ private:
         return nullptr;
     }
 
-    void OnWreckApproach(Transport* transport)
+    void OnWreckApproach(Transport* transport, Voyage const& voyage)
     {
-        if (Creature* controller = GetController(transport))
+        if (Creature* controller = GetController(transport, voyage))
             controller->AI()->SetData(DATA_SHIP_EVENT, SHIP_EVENT_WRECK_APPROACH);
 
         for (WorldObject* passenger : transport->GetPassengers())
@@ -831,13 +881,14 @@ private:
             {
                 player->CastSpell(player, SPELL_SEE_SAMIR, true);
                 player->CastSpell(player, SPELL_SEE_ADARRAH, true);
-                player->CastSpell(player, SPELL_SEE_DROWNING_SOLDIERS, true);
-                player->CastSpell(player, SPELL_KELP_FOREST_QUEST_INVIS_1, true);
+                bool alliance = player->GetTeam() == ALLIANCE;
+                player->CastSpell(player, alliance ? SPELL_SEE_DROWNING_SOLDIERS : SPELL_SEE_DROWNING_WARRIORS, true);
+                player->CastSpell(player, alliance ? SPELL_KELP_FOREST_QUEST_INVIS_1 : SPELL_IMMORTAL_COIL_QUEST_INVIS_1, true);
             }
         }
     }
 
-    void OnWreckArrive(Transport* transport)
+    void OnWreckArrive(Transport* transport, Voyage const& voyage)
     {
         bool anyEligible = false;
         for (WorldObject* passenger : transport->GetPassengers())
@@ -854,7 +905,7 @@ private:
 
         // Deck chaos is cosmetic and runs once per stop (not per player).
         if (anyEligible)
-            if (Creature* controller = GetController(transport))
+            if (Creature* controller = GetController(transport, voyage))
                 controller->AI()->SetData(DATA_SHIP_EVENT, SHIP_EVENT_WRECK_CHAOS);
     }
 
@@ -862,11 +913,8 @@ private:
     Position _dockPos;
     uint32 _questId;
     CrewSlot const* _crew;
-    size_t _crewSize;
-    std::vector<ObjectGuid> _crewGuids;
-    ObjectGuid _controllerGUID;
-    ShipState _state;
-    uint32 _checkTimer;
+    Voyage _home;
+    Voyage _overseas;
 };
 
 class transport_vashjir_ship_a : public transport_vashjir_ship
@@ -1351,6 +1399,11 @@ struct npc_vashjir_intro_tentacle : public PassiveAI
             return;
         }
 
+        // A summon inherits its caster's transport. The grab takes place
+        // at a fixed point in the sea, independent of the departing ship.
+        if (TransportBase* ship = me->GetTransport())
+            ship->RemovePassenger(me);
+
         _playerGUID = player->GetGUID();
         _events.ScheduleEvent(EVENT_INTRO_TENTACLE_ENTRY, 5s);
     }
@@ -1390,10 +1443,18 @@ struct npc_vashjir_intro_tentacle : public PassiveAI
                         me->DespawnOrUnsummon();
                         return;
                     }
+                    // Stop ship relocations before the vehicle takes control.
+                    if (TransportBase* ship = player->GetTransport())
+                        ship->RemovePassenger(player);
                     player->CastSpell(me, SPELL_PLAYER_RIDE_TENTACLE, true);
                     _events.ScheduleEvent(EVENT_INTRO_TENTACLE_HANDOFF, Milliseconds(2500));
                     break;
                 case EVENT_INTRO_TENTACLE_HANDOFF:
+                    if (player->GetVehicleBase() != me)
+                    {
+                        me->DespawnOrUnsummon();
+                        return;
+                    }
                     // Summons the 36901 submerge bunny (spell_target_position);
                     // its AI takes over the rest of the chain.
                     player->CastSpell(player, SPELL_SUMMON_SUBMERGE_BUNNY, true);
