@@ -22,6 +22,7 @@
 
 #include "ScriptMgr.h"
 #include "ahnkahet.h"
+#include "GameEventMgr.h"
 #include "InstanceScript.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
@@ -41,6 +42,7 @@ enum Yells
 
 enum Spells
 {
+    SPELL_WEAR_CHRISTMAS_HAT_RED                  = 61400,
     SPELL_SPHERE_VISUAL                           = 56075,
     SPELL_GIFT_OF_THE_HERALD                      = 56219,
     SPELL_CYCLONE_STRIKE                          = 56855, // Self
@@ -241,6 +243,9 @@ public:
             me->AttackStop();
             me->RemoveAllAuras();
             me->LoadCreaturesAddon();
+            if (IsHeroic() && IsHolidayActive(HOLIDAY_FEAST_OF_WINTER_VEIL))
+                me->AddAura(SPELL_WEAR_CHRISTMAS_HAT_RED, me);
+
             me->GetMotionMaster()->MovePoint(0, JedogaPosition[0]);
 
             instance->SetData(DATA_JEDOGA_TRIGGER_SWITCH, 1);

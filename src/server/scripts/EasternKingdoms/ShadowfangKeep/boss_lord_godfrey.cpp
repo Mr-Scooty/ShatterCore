@@ -82,7 +82,7 @@ struct boss_lord_godfrey : public BossAI
 
     void JustAppeared() override
     {
-        if (sGameEventMgr->IsActiveEvent(GAME_EVENT_WINTER_VEIL))
+        if (IsHeroic() && sGameEventMgr->IsActiveEvent(GAME_EVENT_WINTER_VEIL))
             DoCastSelf(SPELL_WEAR_CHRISTMAS_HAT_GREEN_SELF_DND);
     }
 
