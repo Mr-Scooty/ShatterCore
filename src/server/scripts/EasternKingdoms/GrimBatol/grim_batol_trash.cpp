@@ -683,6 +683,293 @@ class spell_gb_water_shell : public AuraScript
         AfterEffectRemove.Register(&spell_gb_water_shell::AfterRemove, EFFECT_0, SPELL_AURA_SCHOOL_ABSORB, AURA_EFFECT_HANDLE_REAL);
     }
 };
+
+enum AscendedCreatures
+{
+    NPC_ASCENDED_WINDWALKER    = 39414,
+    NPC_ASCENDED_FLAMESEEKER   = 39415,
+    NPC_ENSLAVED_BURNING_EMBER = 39892,
+    NPC_ENSLAVED_ROCK          = 39900,
+    NPC_ENSLAVED_WATER         = 39961,
+    NPC_ENSLAVED_THUNDER       = 40269,
+    NPC_ASCENDED_ROCKBREAKER   = 40272,
+    NPC_ASCENDED_WATERLASHER   = 40273,
+    NPC_FISSURE                = 41091
+};
+
+enum AscendedSpells
+{
+    SPELL_RIDE_FLAMESEEKER       = 43671,
+    SPELL_ABSORB_EARTH           = 76004,
+    SPELL_SHRINK_EARTH           = 76005,
+    SPELL_JAGGED_ROCK_SHIELD     = 76014,
+    SPELL_JAGGED_ROCKS           = 76022,
+    SPELL_ABSORB_WATER           = 76029,
+    SPELL_ABSORB_FIRE            = 76068,
+    SPELL_ABSORB_THUNDER         = 76095,
+    SPELL_CONFOUNDING_FLAMES     = 76514,
+    SPELL_ERUPTING_FIRE          = 76517,
+    SPELL_ALPHA_STRIKE           = 76523,
+    SPELL_WINDWALK               = 76557,
+    SPELL_ROCK_SMASH             = 76779,
+    SPELL_FISSURE                = 76785,
+    SPELL_PETRIFIED_SKIN         = 76792,
+    SPELL_WATER_SPOUT            = 76794,
+    SPELL_FOCUSED_GEYSER         = 76797
+};
+
+enum AscendedEvents
+{
+    EVENT_ABSORB_ELEMENTAL = 1,
+    EVENT_WINDWALK,
+    EVENT_CONFOUNDING_FLAMES,
+    EVENT_ERUPTING_FIRE,
+    EVENT_ROCK_SMASH,
+    EVENT_PETRIFIED_SKIN,
+    EVENT_WATER_SPOUT,
+    EVENT_FOCUSED_GEYSER
+};
+
+struct npc_gb_ascended : public ScriptedAI
+{
+    explicit npc_gb_ascended(Creature* creature) : ScriptedAI(creature), _summons(me) { }
+
+    void Reset() override
+    {
+        _events.Reset();
+        _summons.DespawnAll();
+        _windwalkTargets.clear();
+    }
+
+    void JustSummoned(Creature* summon) override
+    {
+        if (summon->GetEntry() == NPC_FISSURE)
+        {
+            _summons.Summon(summon);
+            summon->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+            summon->CastSpell(summon, SPELL_FISSURE, true);
+        }
+    }
+
+    void SummonedCreatureDespawn(Creature* summon) override
+    {
+        _summons.Despawn(summon);
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        switch (me->GetEntry())
+        {
+            case NPC_ASCENDED_WINDWALKER:
+                _events.ScheduleEvent(EVENT_WINDWALK, 3s, 5s);
+                break;
+            case NPC_ASCENDED_FLAMESEEKER:
+                _events.ScheduleEvent(EVENT_ERUPTING_FIRE, 2s, 4s);
+                _events.ScheduleEvent(EVENT_CONFOUNDING_FLAMES, 5s, 7s);
+                break;
+            case NPC_ASCENDED_ROCKBREAKER:
+                _events.ScheduleEvent(EVENT_PETRIFIED_SKIN, 3s, 5s);
+                _events.ScheduleEvent(EVENT_ROCK_SMASH, 6s, 9s);
+                break;
+            case NPC_ASCENDED_WATERLASHER:
+                _events.ScheduleEvent(EVENT_WATER_SPOUT, 1s, 3s);
+                break;
+        }
+
+        _events.ScheduleEvent(EVENT_ABSORB_ELEMENTAL, 12s, 16s);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        if (me->HasAura(SPELL_WINDWALK))
+        {
+            _strike -= Milliseconds(diff);
+            if (_strike <= 0ms && !_windwalkTargets.empty())
+            {
+                ObjectGuid guid = _windwalkTargets.back();
+                _windwalkTargets.pop_back();
+                if (Player* target = ObjectAccessor::GetPlayer(*me, guid))
+                    if (target->IsAlive() && me->IsInCombatWith(target) && me->IsWithinLOSInMap(target))
+                        DoCast(target, SPELL_ALPHA_STRIKE, true);
+                _strike = 400ms;
+            }
+            return;
+        }
+
+        switch (_events.ExecuteEvent())
+        {
+            case EVENT_ABSORB_ELEMENTAL:
+                Absorb();
+                break;
+            case EVENT_WINDWALK:
+            {
+                std::list<Unit*> targets;
+                SelectTargetList(targets, 5, SELECT_TARGET_RANDOM, 0, 40.0f, true);
+                _windwalkTargets.clear();
+                for (Unit* target : targets)
+                    _windwalkTargets.push_back(target->GetGUID());
+                _strike = 0ms;
+                DoCastAOE(SPELL_WINDWALK);
+                _events.Repeat(16s, 20s);
+                break;
+            }
+            case EVENT_ERUPTING_FIRE:
+                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 40.0f, true))
+                    DoCast(target, SPELL_ERUPTING_FIRE);
+                _events.Repeat(7s, 9s);
+                break;
+            case EVENT_CONFOUNDING_FLAMES:
+                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 20.0f, true))
+                    DoCast(target, SPELL_CONFOUNDING_FLAMES);
+                _events.Repeat(17s, 20s);
+                break;
+            case EVENT_ROCK_SMASH:
+                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 15.0f, true))
+                    DoCast(target, SPELL_ROCK_SMASH);
+                _events.Repeat(14s, 17s);
+                break;
+            case EVENT_PETRIFIED_SKIN:
+                DoCastVictim(SPELL_PETRIFIED_SKIN);
+                _events.Repeat(12s, 15s);
+                break;
+            case EVENT_WATER_SPOUT:
+                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 40.0f, true))
+                    DoCast(target, SPELL_WATER_SPOUT);
+                _events.ScheduleEvent(EVENT_FOCUSED_GEYSER, 9s);
+                break;
+            case EVENT_FOCUSED_GEYSER:
+                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 25.0f, true))
+                {
+                    me->SetFacingToObject(target);
+                    DoCast(target, SPELL_FOCUSED_GEYSER);
+                }
+                _events.ScheduleEvent(EVENT_WATER_SPOUT, 9s);
+                break;
+            default:
+                DoMeleeAttackIfReady();
+                break;
+        }
+    }
+
+private:
+    void Absorb()
+    {
+        switch (me->GetEntry())
+        {
+            case NPC_ASCENDED_WINDWALKER:
+                TryAbsorb(NPC_ENSLAVED_WATER, SPELL_ABSORB_WATER, 15.0f);
+                break;
+            case NPC_ASCENDED_FLAMESEEKER:
+                TryAbsorb(NPC_ENSLAVED_ROCK, SPELL_ABSORB_EARTH, 15.0f);
+                break;
+            case NPC_ASCENDED_ROCKBREAKER:
+                TryAbsorb(NPC_ENSLAVED_BURNING_EMBER, SPELL_ABSORB_FIRE, 15.0f);
+                break;
+            case NPC_ASCENDED_WATERLASHER:
+                TryAbsorb(NPC_ENSLAVED_THUNDER, SPELL_ABSORB_THUNDER, 20.0f);
+                break;
+        }
+    }
+
+    void TryAbsorb(uint32 entry, uint32 spellId, float range)
+    {
+        if (Creature* pet = me->FindNearestCreature(entry, range))
+            if (me->IsWithinLOSInMap(pet))
+            {
+                DoCast(pet, spellId);
+                return;
+            }
+
+        _events.Repeat(5s);
+    }
+
+    EventMap _events;
+    SummonList _summons;
+    std::vector<ObjectGuid> _windwalkTargets;
+    Milliseconds _strike = 0ms;
+};
+
+class spell_gb_absorb_earth : public AuraScript
+{
+    bool Load() override
+    {
+        return !GetUnitOwner()->GetMap()->IsHeroic();
+    }
+
+    bool Validate(SpellInfo const* /*spell*/) override
+    {
+        return ValidateSpellInfo({ SPELL_RIDE_FLAMESEEKER, SPELL_SHRINK_EARTH, SPELL_JAGGED_ROCK_SHIELD });
+    }
+
+    void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Unit* caster = GetCaster())
+            GetTarget()->CastSpell(caster, SPELL_RIDE_FLAMESEEKER, true);
+    }
+
+    void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Unit* rock = GetTarget();
+        rock->RemoveAurasDueToSpell(SPELL_SHRINK_EARTH);
+        Unit* caster = rock->GetVehicleBase();
+        if (!rock->IsAlive() || !caster || caster->GetGUID() != GetCasterGUID())
+            return;
+
+        // The shield spell targets the vehicle, so it must land before dismount.
+        bool absorbed = caster->IsAlive() && GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired);
+        if (absorbed)
+            rock->CastSpell(caster, SPELL_JAGGED_ROCK_SHIELD, true);
+        rock->ExitVehicle();
+        if (absorbed)
+            Unit::Kill(caster, rock);
+    }
+
+    void Register() override
+    {
+        AfterEffectApply.Register(&spell_gb_absorb_earth::AfterApply, EFFECT_0, SPELL_AURA_MOD_STUN, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove.Register(&spell_gb_absorb_earth::AfterRemove, EFFECT_0, SPELL_AURA_MOD_STUN, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+class spell_gb_jagged_rock_shield : public AuraScript
+{
+    bool Load() override
+    {
+        return !GetUnitOwner()->GetMap()->IsHeroic();
+    }
+
+    bool Validate(SpellInfo const* /*spell*/) override
+    {
+        return ValidateSpellInfo({ SPELL_JAGGED_ROCKS });
+    }
+
+    bool CanReflect(ProcEventInfo& eventInfo)
+    {
+        return eventInfo.GetActor() && eventInfo.GetActor() != GetTarget() && eventInfo.GetDamageInfo() &&
+            eventInfo.GetDamageInfo()->GetDamage() > 0 && (!eventInfo.GetSpellInfo() || eventInfo.GetSpellInfo()->Id != SPELL_JAGGED_ROCKS);
+    }
+
+    void Reflect(AuraEffect const* aurEff, ProcEventInfo& eventInfo)
+    {
+        PreventDefaultAction();
+        Unit* attacker = eventInfo.GetActor();
+        attacker->CastSpell(attacker, SPELL_JAGGED_ROCKS, CastSpellExtraArgs(aurEff)
+            .SetOriginalCaster(GetTarget()->GetGUID()).AddSpellBP0(eventInfo.GetDamageInfo()->GetDamage() / 2));
+    }
+
+    void Register() override
+    {
+        DoCheckProc.Register(&spell_gb_jagged_rock_shield::CanReflect);
+        OnEffectProc.Register(&spell_gb_jagged_rock_shield::Reflect, EFFECT_0, SPELL_AURA_DUMMY);
+    }
+};
 }
 
 void AddSC_grim_batol_trash()
@@ -699,9 +986,12 @@ void AddSC_grim_batol_trash()
     RegisterCreatureAIWithFactory(npc_gb_twilight_drake, GetNormalAI);
     RegisterCreatureAIWithFactory(npc_gb_earthshaper_stormbreaker, GetNormalAI);
     RegisterCreatureAIWithFactory(npc_gb_twilight_elementalist, GetNormalAI);
+    RegisterCreatureAIWithFactory(npc_gb_ascended, GetNormalAI);
     RegisterSpellScript(spell_gb_warped_twilight);
     RegisterSpellScript(spell_gb_meat_grinder);
     RegisterSpellScript(spell_gb_flame_conduit);
     RegisterSpellScript(spell_gb_electric_blast);
     RegisterSpellScript(spell_gb_water_shell);
+    RegisterSpellScript(spell_gb_absorb_earth);
+    RegisterSpellScript(spell_gb_jagged_rock_shield);
 }

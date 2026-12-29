@@ -4402,6 +4402,12 @@ void SpellMgr::LoadSpellInfoCorrections()
     //
     // GRIM BATOL SPELLS
     //
+    // Windwalk - the missing server trigger 76556 is handled by npc_gb_ascended.
+    ApplySpellFix({ 76557 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->Effects[EFFECT_2].Effect = 0;
+    });
+
     // Conjure Twisted Visage is a zero-radius party aura on an ungrouped NPC.
     // Only the channeling warlord should fire the periodic summon missiles.
     ApplySpellFix({ 76626 }, [](SpellInfo* spellInfo)
