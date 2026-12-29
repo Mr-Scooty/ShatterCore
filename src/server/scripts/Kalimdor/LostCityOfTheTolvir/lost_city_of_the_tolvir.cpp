@@ -16,6 +16,10 @@
 */
 
 #include "lost_city_of_the_tolvir.h"
+#include "Map.h"
+#include "MotionMaster.h"
+#include "MoveSpline.h"
+#include "MoveSplineInit.h"
 #include "ScriptedCreature.h"
 #include "SpellAuraEffects.h"
 #include "ScriptMgr.h"
@@ -134,7 +138,15 @@ struct npc_lct_wind_tunnel_landing_zone : public ScriptedAI
         if (apply)
         {
             who->SetDisableGravity(true, true);
-            _events.ScheduleEvent(EVENT_EJECT_ALL_PASSENGERS, 1s + 500ms);
+            if (IsHeroic())
+                _events.ScheduleEvent(EVENT_EJECT_ALL_PASSENGERS, 1s + 500ms);
+            else
+                who->m_Events.AddEventAtOffset([who, landing = me->GetGUID()]
+                {
+                    if (Unit* vehicle = who->GetVehicleBase())
+                        if (vehicle->GetGUID() == landing)
+                            who->ExitVehicle();
+                }, 1s + 500ms);
         }
         else
             who->SetDisableGravity(false, true);
@@ -169,7 +181,8 @@ class SlipstreamEvent : public BasicEvent
         bool Execute(uint64 /*time*/, uint32 /*diff*/) override
         {
             if (Creature* windtunnel = ObjectAccessor::GetCreature(*_owner, _windTunnelGUID))
-                windtunnel->CastSpell(_owner, SPELL_SLIPSTREAM);
+                if (windtunnel->GetMap()->IsHeroic() || _owner->GetVehicleBase() == windtunnel)
+                    windtunnel->CastSpell(_owner, SPELL_SLIPSTREAM);
             return true;
         }
     private:
@@ -190,11 +203,39 @@ struct npc_lct_wind_tunnel : public ScriptedAI
         {
             who->SetDisableGravity(true, true);
             who->m_Events.AddEvent(new SlipstreamEvent(who, me->GetGUID()), who->m_Events.CalculateTime(500));
+            // A missing destination or interrupted transfer must not strand
+            // a rider in the first vehicle with gravity disabled.
+            if (!IsHeroic())
+                who->m_Events.AddEventAtOffset([who, source = me->GetGUID()]
+                {
+                    if (Unit* vehicle = who->GetVehicleBase())
+                        if (vehicle->GetGUID() == source)
+                            who->ExitVehicle();
+                }, 5s);
+        }
+        else if (!IsHeroic())
+        {
+            who->RemoveAurasDueToSpell(SPELL_SLIPSTREAM, me->GetGUID());
+            who->SetDisableGravity(false, true);
+
+            // Unit::_ExitVehicle launches its exit spline after this hook. If
+            // the transfer failed, dismount at the base of the 16-yard column.
+            who->m_Events.AddEventAtOffset([who, start = me->GetPosition()]
+            {
+                if (!who->IsAlive() || who->GetVehicle() || who->movespline->Finalized())
+                    return;
+
+                auto dest = who->movespline->FinalDestination();
+                if (start.GetExactDist2d(dest.x, dest.y) > 1.0f || dest.z < start.GetPositionZ() + 10.0f)
+                    return;
+
+                Movement::MoveSplineInit exit(who);
+                exit.MoveTo(start.GetPositionX(), start.GetPositionY(), start.GetPositionZ(), false);
+                exit.SetTransportExit();
+                who->GetMotionMaster()->LaunchMoveSpline(std::move(exit), EVENT_VEHICLE_EXIT, MOTION_SLOT_CONTROLLED);
+            }, 1ms);
         }
     }
-
-private:
-    EventMap _events;
 };
 }
 
