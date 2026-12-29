@@ -392,6 +392,8 @@ class instance_throne_of_the_tides : public InstanceMapScript
                 {
                     case DATA_CURRENT_EVENT_PROGRESS:
                         return _eventIndex;
+                    case DATA_TAINTED_SENTRIES_DEFEATED:
+                        return _killedTaintedSentryCount >= 4;
                 }
                 return 0;
             }
@@ -534,7 +536,7 @@ class instance_throne_of_the_tides : public InstanceMapScript
             void OnUnitDeath(Unit* who) override
             {
                 if (who->IsPlayer() && GetBossState(DATA_OZUMAT) == IN_PROGRESS)
-                    events.ScheduleEvent(EVENT_CHECK_DEAD_PLAYERS, 100ms);
+                    events.RescheduleEvent(EVENT_CHECK_DEAD_PLAYERS, 100ms);
 
                 if (!who->IsCreature())
                     return;
@@ -601,25 +603,21 @@ class instance_throne_of_the_tides : public InstanceMapScript
                             break;
                         case EVENT_CHECK_DEAD_PLAYERS:
                         {
-                            uint8 instancePlayersCount = instance->GetPlayersCountExceptGMs();
-                            uint8 deadPlayersCount = 0;
-                            Map::PlayerList const& players = instance->GetPlayers();
+                            if (GetBossState(DATA_OZUMAT) != IN_PROGRESS)
+                                break;
 
-                            for (auto const& i : players)
-                            {
-                                if (Player* player = i.GetSource())
-                                {
-                                    if (player->IsGameMaster())
-                                        continue;
+                            bool wipe = true;
+                            for (auto const& ref : instance->GetPlayers())
+                                if (Player* player = ref.GetSource())
+                                    if (!player->IsGameMaster() && player->IsAlive())
+                                    {
+                                        wipe = false;
+                                        break;
+                                    }
 
-                                    if (player->isDead())
-                                        deadPlayersCount++;
-
-                                    if (deadPlayersCount == instancePlayersCount)
-                                        if (Creature* neptulon = GetCreature(DATA_NEPTULON))
-                                            neptulon->AI()->EnterEvadeMode(CreatureAI::EVADE_REASON_OTHER);
-                                }
-                            }
+                            if (wipe)
+                                if (Creature* neptulon = GetCreature(DATA_NEPTULON))
+                                    neptulon->AI()->EnterEvadeMode(CreatureAI::EVADE_REASON_OTHER);
                             break;
                         }
                         case EVENT_SUMMON_GHURSHA_FLOOR_ADDS:

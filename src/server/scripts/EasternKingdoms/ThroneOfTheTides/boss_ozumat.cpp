@@ -137,7 +137,8 @@ enum Events
 enum Actions
 {
     // ACTION_CORAL_GARDEN_ENTERED = 1,
-    ACTION_COMPLETE_ENCOUNTER   = 2
+    ACTION_COMPLETE_ENCOUNTER   = 2,
+    ACTION_EXPOSE_OZUMAT        = 3
 };
 
 enum MovePoints
@@ -251,6 +252,8 @@ struct boss_ozumat : public BossAI
     {
         _dead = false;
         me->SetReactState(REACT_PASSIVE);
+        if (!IsHeroic())
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
     }
 
     void Reset() override
@@ -259,26 +262,41 @@ struct boss_ozumat : public BossAI
         events.ScheduleEvent(EVENT_BLIGHT_OF_OZUMAT, 3s + 500ms);
     }
 
-    void DamageTaken(Unit* /*attacker*/, uint32 &damage) override
+    void DoAction(int32 action) override
     {
-        if (damage >= me->GetHealth())
+        if (action == ACTION_EXPOSE_OZUMAT && !_dead)
+            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
+    }
+
+    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
+    {
+        if (_dead || (!IsHeroic() && me->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE)))
         {
-            damage = me->GetHealth() - 1;
-            if (!_dead)
-            {
-                me->InterruptNonMeleeSpells(false);
-                DoCastSelf(SPELL_GRAB_NEPTULON);
-                if (Creature* neptulon = instance->GetCreature(DATA_NEPTULON))
-                    neptulon->AI()->DoAction(ACTION_COMPLETE_ENCOUNTER);
-
-                if (GameObject* cache = me->SummonGameObject(IsHeroic() ? GO_NEPTULONS_CACHE_HEROIC : GO_NEPTULONS_CACHE_NORMAL, NeptulonsCachePos, NeptulonsCacheRot, WEEK, GO_SUMMON_TIMED_DESPAWN))
-                    cache->RemoveFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
-
-                events.Reset();
-                events.ScheduleEvent(EVENT_CHANGE_SEAT, 3s + 500ms);
-                _dead = true;
-            }
+            damage = 0;
+            return;
         }
+
+        // On normal Ozumat retreats below 10%. A lethal hit must also
+        // take the escape path, never a second kill or a second cache.
+        if (IsHeroic() ? damage < me->GetHealth() : !me->HealthBelowPctDamaged(10, damage))
+            return;
+
+        _dead = true;
+        if (damage >= me->GetHealth())
+            damage = me->GetHealth() - 1;
+
+        me->InterruptNonMeleeSpells(false);
+        DoCastSelf(SPELL_GRAB_NEPTULON);
+        if (!IsHeroic())
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
+        if (Creature* neptulon = instance->GetCreature(DATA_NEPTULON))
+            neptulon->AI()->DoAction(ACTION_COMPLETE_ENCOUNTER);
+
+        if (GameObject* cache = me->SummonGameObject(IsHeroic() ? GO_NEPTULONS_CACHE_HEROIC : GO_NEPTULONS_CACHE_NORMAL, NeptulonsCachePos, NeptulonsCacheRot, WEEK, GO_SUMMON_TIMED_DESPAWN))
+            cache->RemoveFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
+
+        events.Reset();
+        events.ScheduleEvent(EVENT_CHANGE_SEAT, 3s + 500ms);
     }
 
     void UpdateAI(uint32 diff) override
@@ -300,7 +318,7 @@ struct boss_ozumat : public BossAI
                     break;
                 case EVENT_CHANGE_SEAT:
                     DoCastAOE(SPELL_SUMMON_CHEST_VISUAL);
-                    if (instance->GetCreature(DATA_OZUMAT_VEHICLE))
+                    if (me->GetVehicle())
                         me->ChangeSeat(SEAT_1);
 
                     events.ScheduleEvent(EVENT_SWIM_AWAY, 1s);
@@ -312,22 +330,30 @@ struct boss_ozumat : public BossAI
                     break;
                 case EVENT_COMPLETE_ENCOUNTER:
                     DoCastAOE(SPELL_CLEAR_TIDAL_SURGE, true);
+                    instance->DoUpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_BE_SPELL_TARGET, SPELL_THRONE_OF_TIDES_COMPLETE, 0, me);
                     if (Creature* neptulon = instance->GetCreature(DATA_NEPTULON))
                     {
-                        instance->DoUpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_BE_SPELL_TARGET, SPELL_THRONE_OF_TIDES_COMPLETE, 0, me);
-                        instance->SetBossState(DATA_OZUMAT, DONE);
                         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, neptulon);
-
-                        if (IsHeroic())
-                            instance->instance->PermBindAllPlayers();
-
                         neptulon->DespawnOrUnsummon();
-
-                        if (Player* player = me->SelectNearestPlayer(500.0f))
-                            player->RewardPlayerAndGroupAtKill(me, false);
-
-                        me->DespawnOrUnsummon();
                     }
+
+                    if (IsHeroic())
+                        instance->instance->PermBindAllPlayers();
+                    else
+                    {
+                        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TIDAL_SURGE_1);
+                        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TIDAL_SURGE_2);
+                    }
+
+                    // This boss escapes alive. Award encounter credit before
+                    // saving DONE, even if Neptulon has already despawned.
+                    if (Player* player = me->SelectNearestPlayer(500.0f))
+                        player->RewardPlayerAndGroupAtKill(me, false);
+                    else
+                        instance->UpdateEncounterStateForKilledCreature(me->GetEntry(), me);
+
+                    instance->SetBossState(DATA_OZUMAT, DONE);
+                    me->DespawnOrUnsummon();
                     break;
                 default:
                     break;
@@ -356,33 +382,51 @@ struct npc_ozumat_neptulon : public ScriptedAI
     void Reset() override
     {
         Initialize();
+        _events.Reset();
+        if (_instance->GetBossState(DATA_OZUMAT) == DONE)
+        {
+            me->DespawnOrUnsummon(1ms);
+            return;
+        }
+
         _instance->SetBossState(DATA_OZUMAT, NOT_STARTED);
     }
 
     void EnterEvadeMode(EvadeReason why) override
     {
-        if (why != EVADE_REASON_OTHER)
+        if (why != EVADE_REASON_OTHER || _finishing || _instance->GetBossState(DATA_OZUMAT) != IN_PROGRESS)
             return;
 
         _EnterEvadeMode();
-        _summons.DespawnAll();
-        _instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-        _instance->SetBossState(DATA_OZUMAT, FAIL);
-        DoCastAOE(SPELL_CLEAR_TIDAL_SURGE);
-        me->DespawnOrUnsummon(0, 30s);
+        FailEncounter();
     }
 
     void JustDied(Unit* /*killer*/) override
     {
+        if (!_finishing)
+            FailEncounter();
+    }
+
+    void FailEncounter()
+    {
+        _events.Reset();
         _summons.DespawnAll();
         _instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         _instance->SetBossState(DATA_OZUMAT, FAIL);
-        DoCastAOE(SPELL_CLEAR_TIDAL_SURGE);
+        DoCastAOE(SPELL_CLEAR_TIDAL_SURGE, true);
+        if (!IsHeroic())
+        {
+            _instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TIDAL_SURGE_1);
+            _instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TIDAL_SURGE_2);
+        }
         me->DespawnOrUnsummon(0, 30s);
     }
 
     bool GossipSelect(Player* /*player*/, uint32 /*menuId*/, uint32 gossipListId) override
     {
+        if (!IsHeroic() && (!_instance->GetData(DATA_TAINTED_SENTRIES_DEFEATED) || _instance->GetBossState(DATA_OZUMAT) != NOT_STARTED))
+            return false;
+
         if (gossipListId == GOSSIP_OPTION_START_ENCOUNTER)
         {
             me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
@@ -421,6 +465,7 @@ struct npc_ozumat_neptulon : public ScriptedAI
                 _events.ScheduleEvent(EVENT_TALK_INTRO, 7s);
                 break;
             case ACTION_COMPLETE_ENCOUNTER:
+                _finishing = true;
                 for (ObjectGuid guid : _summons)
                     if (Creature* summon = ObjectAccessor::GetCreature(*me, guid))
                         if (summon->GetEntry() != BOSS_OZUMAT)
@@ -562,6 +607,10 @@ struct npc_ozumat_neptulon : public ScriptedAI
                     _events.ScheduleEvent(EVENT_MAKE_OZUMAT_ATTACKABLE, 5s + 500ms);
                     break;
                 case EVENT_MAKE_OZUMAT_ATTACKABLE:
+                    if (!IsHeroic())
+                        if (Creature* ozumat = _instance->GetCreature(DATA_OZUMAT))
+                            ozumat->AI()->DoAction(ACTION_EXPOSE_OZUMAT);
+
                     Talk(SAY_WATERS_CLEANSED_2);
                     Talk(SAY_ANNOUNCE_OZUMAT_VULNERABLE);
                     DoCastAOE(SPELL_PURE_WATER);
@@ -589,6 +638,7 @@ private:
     EventMap _events;
     ObjectGuid _friendlyTriggerGUID;
     uint8 _deadAddsCount;
+    bool _finishing = false;
 };
 
 struct npc_ozumat_vicious_mindlasher : public ScriptedAI
