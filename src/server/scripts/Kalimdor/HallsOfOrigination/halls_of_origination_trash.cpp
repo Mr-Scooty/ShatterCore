@@ -573,7 +573,7 @@ struct npc_hoo_void_seeker : public ScriptedAI
                 }
                 else
                 {
-                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 20.0f, true, -SPELL_ANTI_MAGIC_PRISON))
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 20.0f, true, true, -SPELL_ANTI_MAGIC_PRISON))
                         DoCast(target, SPELL_ANTI_MAGIC_PRISON);
                     _events.Repeat(30s);
                 }
