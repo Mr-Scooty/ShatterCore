@@ -1080,6 +1080,28 @@ void GameEventMgr::StartArenaSeason()
 uint32 GameEventMgr::Update()                               // return the next event delay in ms
 {
     time_t currenttime = GameTime::GetGameTime();
+    // The client has one annual Winter Veil entry. Presents appear ten days
+    // into that same season, at 05:00, and disappear with the main event.
+    // Re-anchor both after New Year instead of accumulating fixed-year drift.
+    constexpr uint16 WinterVeil = 2;
+    constexpr uint16 WinterVeilGifts = 52;
+    if (mGameEvent.size() > WinterVeilGifts && mGameEvent[WinterVeil].holiday_id == HOLIDAY_FEAST_OF_WINTER_VEIL)
+    {
+        GameEventData& feast = mGameEvent[WinterVeil];
+        GameEventData& gifts = mGameEvent[WinterVeilGifts];
+        if (!isSystemInit || (IsActiveEvent(WinterVeil) && currenttime >= feast.start + time_t(feast.length * MINUTE)))
+        {
+            SetHolidayEventTime(feast);
+            constexpr uint32 giftOffset = (10 * DAY - HOUR) / MINUTE;
+            if (gifts.length && feast.length > giftOffset)
+            {
+                gifts.start = feast.start + giftOffset * MINUTE;
+                gifts.length = feast.length - giftOffset;
+                gifts.occurence = feast.occurence;
+            }
+        }
+    }
+
     uint32 nextEventDelay = max_ge_check_delay;             // 1 day
     uint32 calcDelay;
     std::set<uint16> activate, deactivate;
@@ -1738,7 +1760,8 @@ class GameEventAIHookWorker
         {
             for (auto const& p : gameObjectMap)
                 if (p.second->IsInWorld())
-                    p.second->AI()->OnGameEvent(_activate, _eventId);
+                    if (GameObjectAI* ai = p.second->AI())
+                        ai->OnGameEvent(_activate, _eventId);
         }
 
         template<class T>
