@@ -215,6 +215,18 @@ struct boss_high_prophet_barim : public BossAI
         summons.Summon(summon);
     }
 
+    void SpellHit(WorldObject* /*caster*/, SpellInfo const* spell) override
+    {
+        // Repentance grants immunity and pulses Hallowed Ground. The
+        // stun only protects kneeling players, leaving the forced pull
+        // and the knockback exposed if both effects start together.
+        // SpellHit runs before the aura is applied to its target.
+        if (!IsHeroic() && spell->Id == SPELL_REPENTANCE)
+            if (Aura* shield = me->GetOwnedAura(SPELL_REPENTANCE, me->GetGUID()))
+                if (AuraEffect* ground = shield->GetEffect(EFFECT_1))
+                    ground->SetPeriodic(false);
+    }
+
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
         if (_repentance == Repentance::Complete)
@@ -334,7 +346,13 @@ struct boss_high_prophet_barim : public BossAI
                     DoCastAOE(SPELL_REPENTANCE_PHASE_AURA);
                     DoCastSelf(SPELL_WAIL_OF_DARKNESS);
                     if (!IsHeroic())
+                    {
+                        // Start the first one-second interval as the party
+                        // enters the spirit world and is knocked clear.
+                        if (AuraEffect* ground = me->GetAuraEffect(SPELL_REPENTANCE, EFFECT_1))
+                            ground->SetPeriodic(true);
                         events.ScheduleEvent(EVENT_CHECK_HARBINGER, 6s);
+                    }
 
                     // The phoenix is in a passive state so he won't evade on his own in that state so we give him a little push here.
                     if (Creature* blaze = instance->GetCreature(DATA_BLAZE_OF_THE_HEAVENS))
