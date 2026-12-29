@@ -25,6 +25,8 @@
 #include "SpellAuraEffects.h"
 #include "InstanceScript.h"
 #include "ObjectAccessor.h"
+#include "Player.h"
+#include "PlayerAI.h"
 
 namespace BlackrockCaverns::CorlaHeraldOfTwilight
 {
@@ -114,6 +116,116 @@ Position const TwilightZealotSummonPositions[] =
     { 573.4844f, 978.5851f, 155.4369f, 1.570796f } // Heroic only
 };
 
+// The evolved zealots in the corridor, Corla's transformed adds and
+// players taken over by Twilight Evolution use the same four attacks.
+struct TwilightDrakonidSpells
+{
+    void Start(bool player = false)
+    {
+        _events.Reset();
+        _events.ScheduleEvent(EVENT_GRIEVOUS_WHIRL, 1ms);
+        _events.ScheduleEvent(EVENT_SHADOW_STRIKE, 50ms);
+        if (!player)
+            _events.ScheduleEvent(EVENT_INVISIBILITY_AND_STEALTH_DETECTION, 2s);
+        _events.ScheduleEvent(EVENT_FORCE_BLAST, 2s);
+        _events.ScheduleEvent(EVENT_GRAVITY_STRIKE, 3s);
+    }
+
+    void Update(UnitAI& ai, Unit* owner, uint32 diff)
+    {
+        _events.Update(diff);
+        while (owner->GetMap()->IsHeroic() || !owner->HasUnitState(UNIT_STATE_CASTING))
+        {
+            uint32 eventId = _events.ExecuteEvent();
+            if (!eventId)
+                break;
+
+            switch (eventId)
+            {
+                case EVENT_GRIEVOUS_WHIRL:
+                    ai.DoCastAOE(SPELL_GRIEVOUS_WHIRL);
+                    _events.Repeat(16s, 19s);
+                    break;
+                case EVENT_SHADOW_STRIKE:
+                    ai.DoCastVictim(SPELL_SHADOW_STRIKE);
+                    _events.Repeat(14s, 17s);
+                    break;
+                case EVENT_INVISIBILITY_AND_STEALTH_DETECTION:
+                    ai.DoCastAOE(SPELL_INVISIBILITY_AND_STEALTH_DETECTION, true);
+                    break;
+                case EVENT_FORCE_BLAST:
+                {
+                    // A charmed player doesn't have a threat list of their own.
+                    Unit* source = owner->IsPlayer() ? owner->GetCharmer() : owner;
+                    if (source && source->IsAIEnabled())
+                        if (Unit* target = source->GetAI()->SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
+                            ai.DoCast(target, SPELL_FORCE_BLAST);
+                    _events.Repeat(14s, 17s);
+                    break;
+                }
+                case EVENT_GRAVITY_STRIKE:
+                    ai.DoCastVictim(SPELL_GRAVITY_STRIKE);
+                    _events.Repeat(10s, 11s);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        ai.DoMeleeAttackIfReady();
+    }
+
+private:
+    EventMap _events;
+};
+
+struct npc_brc_evolved_twilight_zealot : public ScriptedAI
+{
+    explicit npc_brc_evolved_twilight_zealot(Creature* creature) : ScriptedAI(creature) { }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        _spells.Start();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (UpdateVictim())
+            _spells.Update(*this, me, diff);
+    }
+
+private:
+    TwilightDrakonidSpells _spells;
+};
+
+struct TwilightDrakonidPlayerAI : public SimpleCharmedPlayerAI
+{
+    explicit TwilightDrakonidPlayerAI(Player* player) : SimpleCharmedPlayerAI(player)
+    {
+        _spells.Start(true);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        Creature* corla = GetCharmer();
+        if (!corla || !corla->IsEngaged())
+            return;
+
+        if (!me->GetVictim() || !CanAIAttack(me->GetVictim()))
+        {
+            Unit* target = SelectAttackTarget();
+            if (!target)
+                return;
+            AttackStart(target);
+        }
+
+        _spells.Update(*this, me, diff);
+    }
+
+private:
+    TwilightDrakonidSpells _spells;
+};
+
 struct boss_corla_herald_of_twilight : public BossAI
 {
     boss_corla_herald_of_twilight(Creature* creature) : BossAI(creature, DATA_CORLA_HERALD_OF_TWILIGHT), _killedZealots(0) { }
@@ -139,12 +251,20 @@ struct boss_corla_herald_of_twilight : public BossAI
         DoCastSelf(SPELL_AURA_OF_ACCELERATION);
 
         events.SetPhase(PHASE_IN_COMBAT);
-        events.ScheduleEvent(EVENT_DARK_COMMAND, 24s, 0, PHASE_IN_COMBAT);
+        events.ScheduleEvent(EVENT_DARK_COMMAND, IsHeroic() ? 24s : 22s, 0, PHASE_IN_COMBAT);
 
         for (ObjectGuid guid : summons)
             if (Creature* zealot = ObjectAccessor::GetCreature(*me, guid))
                 if (zealot->IsAIEnabled())
                     zealot->AI()->DoAction(ACTION_START_EVOLUTION);
+    }
+
+    PlayerAI* GetAIForCharmedPlayer(Player* player) override
+    {
+        if (IsHeroic())
+            return nullptr;
+
+        return new TwilightDrakonidPlayerAI(player);
     }
 
     void KilledUnit(Unit* who) override
@@ -220,7 +340,10 @@ struct boss_corla_herald_of_twilight : public BossAI
                         me->MakeInterruptable(true);
                         DoCast(target, SPELL_DARK_COMMAND);
                     }
-                    events.Repeat(23s, 28s);
+                    if (IsHeroic())
+                        events.Repeat(23s, 28s);
+                    else
+                        events.Repeat(25s);
                     break;
                 default:
                     break;
@@ -232,6 +355,8 @@ struct boss_corla_herald_of_twilight : public BossAI
 private:
     void ClearAuras()
     {
+        if (!IsHeroic())
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TWILIGHT_EVOLUTION);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DARK_COMMAND);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_EVOLUTION_STACKS_N);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_EVOLUTION_STACKS_HC);
@@ -279,11 +404,7 @@ struct npc_corla_twilight_zealot : public ScriptedAI
                 me->SetReactState(REACT_AGGRESSIVE);
                 me->UpdateEntry(NPC_EVOLVED_TWILIGHT_ZEALOT);
                 DoZoneInCombat();
-                _events.ScheduleEvent(EVENT_GRIEVOUS_WHIRL, 1ms);
-                _events.ScheduleEvent(EVENT_SHADOW_STRIKE, 50ms);
-                _events.ScheduleEvent(EVENT_INVISIBILITY_AND_STEALTH_DETECTION, 2s);
-                _events.ScheduleEvent(EVENT_FORCE_BLAST, 2s);
-                _events.ScheduleEvent(EVENT_GRAVITY_STRIKE, 3s);
+                _spells.Start();
                 break;
             default:
                 break;
@@ -292,44 +413,12 @@ struct npc_corla_twilight_zealot : public ScriptedAI
 
     void UpdateAI(uint32 diff) override
     {
-        if (!UpdateVictim())
-            return;
-
-        _events.Update(diff);
-
-        while (uint32 eventId = _events.ExecuteEvent())
-        {
-            switch (eventId)
-            {
-                case EVENT_GRIEVOUS_WHIRL:
-                    DoCastAOE(SPELL_GRIEVOUS_WHIRL);
-                    _events.Repeat(16s, 19s);
-                    break;
-                case EVENT_SHADOW_STRIKE:
-                    DoCastVictim(SPELL_SHADOW_STRIKE);
-                    _events.Repeat(14s, 17s);
-                    break;
-                case EVENT_INVISIBILITY_AND_STEALTH_DETECTION:
-                    DoCastAOE(SPELL_INVISIBILITY_AND_STEALTH_DETECTION, true);
-                    break;
-                case EVENT_FORCE_BLAST:
-                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true, true, 0))
-                        DoCast(target, SPELL_FORCE_BLAST);
-                    _events.Repeat(14s, 17s);
-                    break;
-                case EVENT_GRAVITY_STRIKE:
-                    DoCastVictim(SPELL_GRAVITY_STRIKE);
-                    _events.Repeat(10s, 11s);
-                    break;
-                default:
-                    break;
-            }
-        }
-
-        DoMeleeAttackIfReady();
+        if (UpdateVictim())
+            _spells.Update(*this, me, diff);
     }
+
 private:
-    EventMap _events;
+    TwilightDrakonidSpells _spells;
 };
 
 class spell_corla_nether_dragon_essence : public AuraScript
@@ -545,6 +634,7 @@ void AddSC_boss_corla()
     using namespace BlackrockCaverns::CorlaHeraldOfTwilight;
     RegisterBlackrockCavernsCreatureAI(boss_corla_herald_of_twilight);
     RegisterBlackrockCavernsCreatureAI(npc_corla_twilight_zealot);
+    RegisterNormalBlackrockCavernsCreatureAI(npc_brc_evolved_twilight_zealot);
     RegisterSpellScript(spell_corla_nether_dragon_essence);
     RegisterSpellScript(spell_corla_nether_dragon_essence_visual);
     RegisterSpellScript(spell_corla_nether_beam);

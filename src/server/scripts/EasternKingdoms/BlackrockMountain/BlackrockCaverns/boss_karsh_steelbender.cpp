@@ -90,6 +90,7 @@ struct boss_karsh_steelbender : public BossAI
 
     void Reset() override
     {
+        _Reset();
         DoCastSelf(SPELL_QUICKSILVER_ARMOR);
         DoCastSelf(SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION);
         DoCastSelf(SPELL_SUPERHEATED_QUICKSILVER_ARMOR_PROC_AURA);
@@ -185,15 +186,23 @@ class spell_karsh_quicksilver_armor : public AuraScript
     void HandlePeriodic(AuraEffect const* /*aurEff*/)
     {
         Unit* target = GetTarget();
-        if (Creature* stalker = target->FindNearestCreature(NPC_INVISIBLE_STALKER, 5.0f - target->GetCombatReach(), true))
+        if (!target->GetMap()->IsHeroic())
         {
-            if (stalker->GetExactDist2d(InvisibleStalkerLavaFountainPos) < 1.0f)
-            {
-                target->RemoveAurasDueToSpell(SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION);
-                target->CastSpell(target, SPELL_TRANSFORM, true);
-                target->CastSpell(target, SPELL_SUPERHEATED_QUICKSILVER_ARMOR);
-            }
+            // The fountain stalker has a large combat reach. A melee
+            // distance check heats Karsh well outside the molten stream.
+            if (!target->IsInCombat() || target->GetExactDist(InvisibleStalkerLavaFountainPos) > 5.0f)
+                return;
         }
+        else
+        {
+            Creature* stalker = target->FindNearestCreature(NPC_INVISIBLE_STALKER, 5.0f - target->GetCombatReach(), true);
+            if (!stalker || stalker->GetExactDist2d(InvisibleStalkerLavaFountainPos) >= 1.0f)
+                return;
+        }
+
+        target->RemoveAurasDueToSpell(SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION);
+        target->CastSpell(target, SPELL_TRANSFORM, true);
+        target->CastSpell(target, SPELL_SUPERHEATED_QUICKSILVER_ARMOR, !target->GetMap()->IsHeroic());
     }
 
     void Register() override
@@ -250,11 +259,14 @@ class spell_karsh_superheated_quicksilver_armor_AuraScript : public AuraScript
                 creature->AI()->DoAction(ACTION_ANNOUNCE_SUPERHEATED_QUICKSILVER_ARMOR);
     }
 
-    void AfterRemmove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         Unit* target = GetTarget();
         target->RemoveAurasDueToSpell(SPELL_TRANSFORM);
-        target->CastSpell(target, SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION);
+        if (!target->GetMap()->IsHeroic() && (!target->IsAlive() || !GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired)))
+            return;
+
+        target->CastSpell(target, SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION, !target->GetMap()->IsHeroic());
         target->CastSpell(target, SPELL_FORCECAST_LAVA_SPOUT, true);
 
         if (target->GetMap()->IsHeroic())
@@ -264,7 +276,7 @@ class spell_karsh_superheated_quicksilver_armor_AuraScript : public AuraScript
     void Register() override
     {
         AfterEffectApply.Register(&spell_karsh_superheated_quicksilver_armor_AuraScript::AfterApply, EFFECT_1, SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN, AURA_EFFECT_HANDLE_REAL);
-        AfterEffectRemove.Register(&spell_karsh_superheated_quicksilver_armor_AuraScript::AfterRemmove, EFFECT_1, SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove.Register(&spell_karsh_superheated_quicksilver_armor_AuraScript::AfterRemove, EFFECT_1, SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN, AURA_EFFECT_HANDLE_REAL);
     }
 };
 
