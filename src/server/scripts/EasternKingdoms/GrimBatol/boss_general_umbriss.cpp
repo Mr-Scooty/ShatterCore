@@ -216,11 +216,14 @@ struct boss_general_umbriss : public BossAI
                     break;
                 case EVENT_SUMMON_SKARDYN:
                     summons.RemoveNotExisting();
-                    if (!summons.HasEntry(NPC_MALIGNANT_TROGG) && !summons.HasEntry(NPC_TROGG_DWELLER))
+                    if (!IsHeroic() || (!summons.HasEntry(NPC_MALIGNANT_TROGG) && !summons.HasEntry(NPC_TROGG_DWELLER)))
                     {
                         Talk(SAY_SUMMON_SKARDYN);
                         DoCastAOE(SPELL_SUMMON_SKARDYN); // sends a event but since event_scripts does not support multiple spawns...
-                        SummonTrogg(NPC_MALIGNANT_TROGG, MalignantTroggSummonPosition, MalignantTroggMovePosition);
+                        // Keeping the Malignant Trogg under control prevents a second
+                        // one spawning, but the three dwellers still join each wave.
+                        if (IsHeroic() || !HasLivingMalignantTrogg())
+                            SummonTrogg(NPC_MALIGNANT_TROGG, MalignantTroggSummonPosition, MalignantTroggMovePosition);
                         for (uint8 i = 0; i < 3; ++i)
                             SummonTrogg(NPC_TROGG_DWELLER, TroggDwellerSummonPositions[i], TroggDwellerMovePositions[i]);
                     }
@@ -234,6 +237,16 @@ struct boss_general_umbriss : public BossAI
     }
 
 private:
+    bool HasLivingMalignantTrogg() const
+    {
+        for (ObjectGuid guid : summons)
+            if (Creature* trogg = me->GetMap()->GetCreature(guid))
+                if (trogg->GetEntry() == NPC_MALIGNANT_TROGG && trogg->IsAlive())
+                    return true;
+
+        return false;
+    }
+
     void SummonTrogg(uint32 entry, Position const& ledge, Position const& landing)
     {
         Creature* trogg = DoSummon(entry, ledge, 5000);
