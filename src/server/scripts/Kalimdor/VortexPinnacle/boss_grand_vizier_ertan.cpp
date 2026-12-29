@@ -16,6 +16,7 @@
  */
 
 #include "ScriptMgr.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "PassiveAI.h"
 #include "ScriptedCreature.h"
@@ -191,9 +192,19 @@ struct npc_ertan_ertans_vortex : public NullCreatureAI
         switch (action)
         {
             case ACTION_STORMS_EDGE:
-                me->GetMotionMaster()->MovePoint(POINT_NONE, ErtansVortexMiddlePoints[_nextPointId]);
+            {
+                Position const& inner = ErtansVortexMiddlePoints[_nextPointId];
+                // Reach the inner ring when the six second knockback aura starts.
+                if (me->GetMap()->IsHeroic())
+                    me->GetMotionMaster()->MovePoint(POINT_NONE, inner);
+                else
+                {
+                    _events.CancelEvent(EVENT_MOVE_POINT);
+                    me->GetMotionMaster()->MovePoint(POINT_NONE, inner, false, std::max(1.0f, me->GetExactDist2d(inner) / 3.0f));
+                }
                 _events.ScheduleEvent(EVENT_MOVE_POINT, 9s);
                 break;
+            }
             default:
                 break;
         }
@@ -250,7 +261,10 @@ class spell_ertan_storms_edge : public SpellScript
 
         if (GetSpellInfo()->Id == SPELL_STORMS_EDGE_TRIGGERED_1)
         {
-            if (caster->GetExactDist2d(target) > GetEffectValue())
+            // The ring is centered on Ertan. A distance condition subtracts
+            // both combat reaches, leaving a safe strip outside the cyclones.
+            if (caster->GetExactDist2d(target) > GetEffectValue() &&
+                (!caster->GetMap()->IsHeroic() || caster->GetDistance(target) >= 25.0f))
                 target->CastSpell(target, SPELL_STORMS_EDGE_SCRIPT, true);
         }
         else

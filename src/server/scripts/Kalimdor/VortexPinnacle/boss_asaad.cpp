@@ -409,7 +409,9 @@ struct npc_asaad_unstable_grounding_field : public NullCreatureAI
         switch (type)
         {
             case DATA_PREVIOUS_STORM_TARGET:
-                return _stormTargetGUIDs[_stormTargetIndex - 1];
+                if (_stormTargetIndex && _stormTargetIndex <= _stormTargetGUIDs.size())
+                    return _stormTargetGUIDs[_stormTargetIndex - 1];
+                break;
             default:
                 return ObjectGuid::Empty;
         }
