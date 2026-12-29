@@ -27,6 +27,7 @@
 #include "Player.h"
 #include "ScriptedCreature.h"
 #include "Spell.h"
+#include "SpellHistory.h"
 #include "SpellMgr.h"
 #include "SpellScript.h"
 #include "SpellAuraEffects.h"
@@ -151,6 +152,7 @@ class boss_high_priestess_azil : public CreatureScript
             {
                 _seismicShardCount = 0;
                 _isChannelingForceGrip = false;
+                _gripEvents.Reset();
             }
 
             void JustAppeared() override
@@ -204,13 +206,26 @@ class boss_high_priestess_azil : public CreatureScript
             {
                 if (spell->Id == SPELL_FORCE_GRIP && reason != SPELL_FINISHED_SUCCESSFUL_CAST)
                 {
-                    MakeInterruptable(false);
-                    SetVehicleId(VEHICLE_ID_DEFAULT);
-                    events.CancelEvent(EVENT_FORCE_GRIP_DAMAGE);
-                    events.CancelEvent(EVENT_FORCE_GRIP_SMASH);
-                    events.CancelEvent(EVENT_REPEAT_FORCE_GRIP_SMASH);
-                    _isChannelingForceGrip = false;
+                    EndForceGrip();
                 }
+            }
+
+            bool DelayForCooldown(uint32 spellId)
+            {
+                // Force Grip locks the shared spell category for six seconds.
+                if (IsHeroic() || me->GetSpellHistory()->IsReady(sSpellMgr->GetSpellInfo(spellId)))
+                    return false;
+
+                events.Repeat(250ms);
+                return true;
+            }
+
+            void EndForceGrip()
+            {
+                _isChannelingForceGrip = false;
+                _gripEvents.Reset();
+                MakeInterruptable(false);
+                SetVehicleId(VEHICLE_ID_DEFAULT);
             }
 
             void PassengerBoarded(Unit* who, int8 seatId, bool apply) override
@@ -220,17 +235,17 @@ class boss_high_priestess_azil : public CreatureScript
 
                 if (seatId == SEAT_FORCE_GRIP_PREPARE_SMASH)
                 {
-                    events.ScheduleEvent(EVENT_FORCE_GRIP_SMASH, Milliseconds(800));
+                    _gripEvents.ScheduleEvent(EVENT_FORCE_GRIP_SMASH, 800ms);
                     _isChannelingForceGrip = true;
                 }
                 else if (seatId == SEAT_FORCE_GRIP_SMASH)
                     if (_isChannelingForceGrip)
-                        events.ScheduleEvent(EVENT_FORCE_GRIP_DAMAGE, Milliseconds(800));
+                        _gripEvents.ScheduleEvent(EVENT_FORCE_GRIP_DAMAGE, 800ms);
             }
 
             void MovementInform(uint32 type, uint32 id) override
             {
-                if (type != POINT_MOTION_TYPE && id != POINT_INTRO_MOVE)
+                if (type != POINT_MOTION_TYPE && (type != EFFECT_MOTION_TYPE || id != POINT_INTRO_MOVE))
                     return;
 
                 switch (id)
@@ -271,9 +286,38 @@ class boss_high_priestess_azil : public CreatureScript
                 if (!UpdateVictim())
                     return;
 
-                events.Update(diff);
+                // Only the vehicle seat changes and slams can run during Force Grip.
+                // Leave other casts queued until the channel finishes or is interrupted.
+                _gripEvents.Update(diff);
+                while (uint32 eventId = _gripEvents.ExecuteEvent())
+                {
+                    switch (eventId)
+                    {
+                        case EVENT_FORCE_GRIP_SMASH:
+                            if (Vehicle* vehicle = me->GetVehicleKit())
+                                if (Unit* passenger = vehicle->GetPassenger(SEAT_FORCE_GRIP_PREPARE_SMASH))
+                                    DoCast(passenger, SPELL_FORCE_GRIP_CHANGE_SEAT, true);
+                            break;
+                        case EVENT_FORCE_GRIP_DAMAGE:
+                            if (Vehicle* vehicle = me->GetVehicleKit())
+                                if (Unit* passenger = vehicle->GetPassenger(SEAT_FORCE_GRIP_SMASH))
+                                    DoCast(passenger, SPELL_FORCE_GRIP_DAMAGE, true);
+                            _gripEvents.ScheduleEvent(EVENT_REPEAT_FORCE_GRIP_SMASH, 400ms);
+                            break;
+                        case EVENT_REPEAT_FORCE_GRIP_SMASH:
+                            if (Vehicle* vehicle = me->GetVehicleKit())
+                                if (Unit* passenger = vehicle->GetPassenger(SEAT_FORCE_GRIP_SMASH))
+                                    if (SpellInfo const* spell = sSpellMgr->GetSpellInfo(SPELL_FORCE_GRIP_DAMAGE))
+                                        if (uint32 spellId = spell->Effects[EFFECT_0].TriggerSpell)
+                                            passenger->CastSpell(me, spellId, true);
+                            break;
+                        default:
+                            break;
+                    }
+                }
 
-                if (me->HasUnitState(UNIT_STATE_CASTING) && !_isChannelingForceGrip)
+                events.Update(diff);
+                if (me->HasUnitState(UNIT_STATE_CASTING))
                     return;
 
                 while (uint32 eventId = events.ExecuteEvent())
@@ -284,40 +328,31 @@ class boss_high_priestess_azil : public CreatureScript
                             me->GetMotionMaster()->MoveJump(GroundPos, me->GetSpeed(MOVE_FLIGHT), 1.918408f, POINT_INTRO_MOVE);
                             break;
                         case EVENT_CURSE_OF_BLOOD:
+                            if (DelayForCooldown(SPELL_CURSE_OF_BLOOD))
+                                break;
                             if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
                                 DoCast(target, SPELL_CURSE_OF_BLOOD);
                             events.Repeat(13s, 15s);
                             break;
                         case EVENT_FORCE_GRIP:
+                            if (DelayForCooldown(SPELL_FORCE_GRIP))
+                                break;
                             MakeInterruptable(true);
                             SetVehicleId(VEHICLE_ID_FORCE_GRIP);
-                            DoCastVictim(SPELL_FORCE_GRIP);
+                            if (DoCastVictim(SPELL_FORCE_GRIP) != SPELL_CAST_OK)
+                                EndForceGrip();
                             events.Repeat(13s, 15s);
                             break;
-                        case EVENT_FORCE_GRIP_SMASH:
-                            if (Vehicle* vehicle = me->GetVehicleKit())
-                                if (Unit* passenger = vehicle->GetPassenger(SEAT_FORCE_GRIP_PREPARE_SMASH))
-                                    DoCast(passenger, SPELL_FORCE_GRIP_CHANGE_SEAT, true);
-                            break;
-                        case EVENT_FORCE_GRIP_DAMAGE:
-                            if (Vehicle* vehicle = me->GetVehicleKit())
-                                if (Unit* passenger = vehicle->GetPassenger(SEAT_FORCE_GRIP_SMASH))
-                                    DoCast(passenger, SPELL_FORCE_GRIP_DAMAGE, true);
-                            events.ScheduleEvent(EVENT_REPEAT_FORCE_GRIP_SMASH, 400ms, 0, PHASE_ONE);
-                            break;
-                        case EVENT_REPEAT_FORCE_GRIP_SMASH:
-                            if (Vehicle* vehicle = me->GetVehicleKit())
-                                if (Unit* passenger = vehicle->GetPassenger(SEAT_FORCE_GRIP_SMASH))
-                                    if (SpellInfo const* spell = sSpellMgr->GetSpellInfo(SPELL_FORCE_GRIP_DAMAGE))
-                                        if (uint32 spellId = spell->Effects[EFFECT_0].TriggerSpell)
-                                            passenger->CastSpell(me, spellId, true);
-                            break;
                         case EVENT_SUMMON_GRAVITY_WELL:
+                            if (DelayForCooldown(SPELL_SUMMON_GRAVITY_WELL))
+                                break;
                             if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
                                 DoCast(target, SPELL_SUMMON_GRAVITY_WELL);
                             events.Repeat(13s, 15s);
                             break;
                         case EVENT_ENERGY_SHIELD:
+                            if (DelayForCooldown(SPELL_EARTH_FURY_ENERGY_SHIELD))
+                                break;
                             events.SetPhase(PHASE_TWO);
                             DoCastSelf(SPELL_EARTH_FURY_ENERGY_SHIELD);
                             events.ScheduleEvent(EVENT_EARTH_FURY, 1ms, 0, PHASE_TWO);
@@ -355,7 +390,8 @@ class boss_high_priestess_azil : public CreatureScript
                             me->RemoveAurasDueToSpell(SPELL_EARTH_FURY_CASTING_VISUAL);
                             me->RemoveAurasDueToSpell(sSpellMgr->GetSpellIdForDifficulty(SPELL_EARTH_FURY_ENERGY_SHIELD, me));
                             Position pos = me->GetPosition();
-                            pos.m_positionZ = me->GetMap()->GetStaticHeight(me->GetPhaseShift(), pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ());
+                            float floor = me->GetMap()->GetStaticHeight(me->GetPhaseShift(), pos);
+                            pos.m_positionZ = floor > INVALID_HEIGHT ? floor : me->GetHomePosition().GetPositionZ();
                             me->GetMotionMaster()->MovePoint(POINT_GROUND, pos, false);
                             break;
                         }
@@ -378,6 +414,9 @@ class boss_high_priestess_azil : public CreatureScript
                         default:
                             break;
                     }
+
+                    if (me->HasUnitState(UNIT_STATE_CASTING))
+                        return;
                 }
 
                 DoMeleeAttackIfReady();
@@ -402,6 +441,7 @@ class boss_high_priestess_azil : public CreatureScript
             }
 
             uint8 _seismicShardCount;
+            EventMap _gripEvents;
             bool _isChannelingForceGrip;
         };
 
@@ -455,7 +495,7 @@ class npc_azil_gravity_well : public CreatureScript
 
             void KilledUnit(Unit* victim) override
             {
-                if (victim->GetEntry() != NPC_DEVOUT_FOLLOWER)
+                if (!IsHeroic() || victim->GetEntry() != NPC_DEVOUT_FOLLOWER)
                     return;
 
                 if (Aura const* aura = me->GetAura(SPELL_GRAVITY_WELL_SHRINK))
@@ -534,7 +574,8 @@ class npc_azil_seismic_shard : public CreatureScript
                         case EVENT_SEISMIC_SHARD_MOUNT:
                             if (Creature* highPriestAzil = _instance->GetCreature(DATA_HIGH_PRIESTESS_AZIL))
                                 if (Vehicle* vehicle = highPriestAzil->GetVehicleKit())
-                                    me->EnterVehicle(highPriestAzil, vehicle->GetNextEmptySeat(0, false)->first);
+                                    if (auto seat = vehicle->GetNextEmptySeat(0, false); seat != vehicle->Seats.end())
+                                        me->EnterVehicle(highPriestAzil, seat->first);
                             break;
                         default:
                             break;
@@ -622,7 +663,8 @@ class spell_azil_summon_follower : public SpellScript
         float x = pos.GetPositionX() + dist * std::cos(angle);
         float y = pos.GetPositionY() + dist * std::sin(angle);
         float z = caster->GetMapHeight(x, y, pos.GetPositionZ() + 5.f);
-        GetHitDest()->Relocate({ x, y, z });
+        if (z > INVALID_HEIGHT)
+            GetHitDest()->Relocate({ x, y, z });
     }
 
     void Register()

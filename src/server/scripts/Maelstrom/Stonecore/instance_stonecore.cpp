@@ -118,6 +118,15 @@ class instance_stonecore : public InstanceMapScript
             {
                 switch (creature->GetEntry())
                 {
+                    case NPC_MILLHOUSE_MANASTORM:
+                        if (_eventIndex >= EVENT_INDEX_CORBORUS_INTRO)
+                            creature->DespawnOrUnsummon(1ms);
+                        break;
+                    case NPC_TWILIGHT_DOCUMENTS_TRIGGER:
+                        // The summon from the intro is not part of an instance save.
+                        if (_eventIndex >= EVENT_INDEX_CORBORUS_INTRO && !creature->FindNearestGameObject(GAMEOBJECT_TWILIGHT_DOCUMENTS, 5.0f))
+                            creature->SummonGameObject(GAMEOBJECT_TWILIGHT_DOCUMENTS, creature->GetPosition(), QuaternionData(), 7200, GO_SUMMON_TIMED_DESPAWN);
+                        break;
                     case NPC_STONECORE_TELEPORTER_1:
                     case NPC_STONECORE_TELEPORTER_2:
                         if (GetBossState(DATA_SLABHIDE) == DONE)
@@ -135,7 +144,6 @@ class instance_stonecore : public InstanceMapScript
                 }
 
                 // Check if creature is part of Millhouse event
-                creature->SearchFormation();
                 if (CreatureGroup* group = creature->GetFormation())
                 {
                     switch (group->GetId())
@@ -144,6 +152,11 @@ class instance_stonecore : public InstanceMapScript
                             _millhouseTrashGUIDs.push_back(creature->GetGUID());
                             break;
                         case CREATURE_FORMATION_MILLHOUSE_EVENT_LAST_GROUP:
+                            if (_eventIndex >= EVENT_INDEX_CORBORUS_INTRO)
+                            {
+                                creature->DespawnOrUnsummon(1ms);
+                                break;
+                            }
                             _millhouseLastGroupGUIDs.push_back(creature->GetGUID());
                             creature->SetReactState(REACT_PASSIVE);
                             creature->SetMeleeAnimKitId(ANIM_READY2H);
@@ -158,6 +171,9 @@ class instance_stonecore : public InstanceMapScript
 
             bool SetBossState(uint32 type, EncounterState state) override
             {
+                if (!InstanceScript::SetBossState(type, state))
+                    return false;
+
                 switch (type)
                 {
                     case DATA_CORBORUS:
@@ -192,7 +208,7 @@ class instance_stonecore : public InstanceMapScript
                         break;
                 }
 
-                return InstanceScript::SetBossState(type, state);
+                return true;
             }
 
             void SetData(uint32 type, uint32 data) override
@@ -257,12 +273,25 @@ class instance_stonecore : public InstanceMapScript
 
             void WriteSaveDataMore(std::ostringstream& data) override
             {
-                data << _eventIndex;
+                data << uint32(_eventIndex);
             }
 
             void ReadSaveDataMore(std::istringstream& data) override
             {
-                data >> _eventIndex;
+                // Older saves stored the byte directly, including a NUL for a fresh run.
+                uint8 progress = EVENT_INDEX_NONE;
+                if (data >> progress)
+                {
+                    if (progress >= '0' && progress <= '2')
+                        progress -= '0';
+                    if (progress <= EVENT_INDEX_SLABHIDE_INTRO)
+                        _eventIndex = progress;
+                }
+
+                if (GetBossState(DATA_SLABHIDE) == DONE)
+                    _eventIndex = EVENT_INDEX_SLABHIDE_INTRO;
+                else if (GetBossState(DATA_CORBORUS) == DONE && _eventIndex == EVENT_INDEX_NONE)
+                    _eventIndex = EVENT_INDEX_CORBORUS_INTRO;
             }
 
         private:
