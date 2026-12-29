@@ -25,6 +25,7 @@
 #include "ScriptedCreature.h"
 #include "SpellScript.h"
 #include "SpellAuraEffects.h"
+#include "SpellHistory.h"
 #include "SpellMgr.h"
 #include "Spell.h"
 #include "Map.h"
@@ -240,6 +241,14 @@ struct boss_erudax : public BossAI
                     DoCastVictim(SPELL_ENFEEBLING_BLOW);
                     break;
                 case EVENT_SHADOW_GALE:
+                    // Movement can delay Enfeebling Blow into the gale's
+                    // six-second lockout (category 1152). Keep the corruptor
+                    // and the next cycle relative to the actual gale.
+                    if (!IsHeroic() && me->GetSpellHistory()->HasCooldown(SPELL_SHADOW_GALE_TRIGGER))
+                    {
+                        events.Repeat(250ms);
+                        break;
+                    }
                     DoCastSelf(SPELL_SHADOW_GALE_TRIGGER);
                     events.ScheduleEvent(EVENT_SUMMON_FACELESS_CORRUPTOR, 18s);
                     events.RescheduleEvent(EVENT_BINDING_SHADOWS, 20s, 22s);
