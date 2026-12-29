@@ -16,6 +16,7 @@
 */
 
 #include "GameEventMgr.h"
+#include "Map.h"
 #include "ObjectMgr.h"
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
@@ -104,7 +105,7 @@ class boss_admiral_ripsnarl: public CreatureScript
 
             void JustAppeared() override
             {
-                if (sGameEventMgr->IsActiveEvent(GAME_EVENT_WINTER_VEIL))
+                if (IsHeroic() && sGameEventMgr->IsActiveEvent(GAME_EVENT_WINTER_VEIL))
                     DoCastSelf(SPELL_WEAR_CHRISTMAS_HAT_RED_SELF_DND);
 
                 if (Creature* bunny = me->FindNearestCreature(NPC_GENERAL_PURPOSE_DUMMY_JMF, 50.0f, true))

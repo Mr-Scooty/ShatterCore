@@ -23,6 +23,7 @@ SDCategory: Instance Script
 EndScriptData */
 
 #include "ScriptMgr.h"
+#include "GameEventMgr.h"
 #include "MotionMaster.h"
 #include "oculus.h"
 #include "ScriptedCreature.h"
@@ -32,6 +33,7 @@ namespace Oculus::Urom
 {
 enum Spells
 {
+    SPELL_WEAR_CHRISTMAS_HAT_GREEN                = 61401,
     SPELL_ARCANE_SHIELD                           = 53813, //Dummy --> Channeled, shields the caster from damage.
     SPELL_EMPOWERED_ARCANE_EXPLOSION              = 51110,
     SPELL_EMPOWERED_ARCANE_EXPLOSION_2            = 59377,
@@ -126,6 +128,8 @@ class boss_urom : public CreatureScript
                 me->CastSpell(me, SPELL_EVOCATE);
 
                 _Reset();
+                if (IsHeroic() && IsHolidayActive(HOLIDAY_FEAST_OF_WINTER_VEIL))
+                    me->AddAura(SPELL_WEAR_CHRISTMAS_HAT_GREEN, me);
 
                 me->GetMotionMaster()->MoveIdle();
             }
