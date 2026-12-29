@@ -20,6 +20,9 @@
 
 #include "CreatureAIImpl.h"
 
+class Unit;
+struct Position;
+
 namespace LostCityOfTheTolvir
 {
 #define LCTScriptName "instance_lost_city_of_the_tolvir"
@@ -62,7 +65,8 @@ enum LCTCreatureIds
     NPC_BAD_INTENTIONS_TARGET           = 44586,
     NPC_SHOCKWAVE_STALKER               = 44711,
     NPC_SHOCKWAVE_VISUAL                = 44712,
-    NPC_TOLVIR_LAND_MINE                = 44840,
+    NPC_TOLVIR_LAND_MINE_TARGET         = 44840,
+    NPC_TOLVIR_LAND_MINE                = 44796,
 
     /*High Prophet Barom*/
     NPC_REPENTANCE                      = 43817,
@@ -107,6 +111,8 @@ enum LCTMisc
     ASSISTANCE_SUMMON_AUGH_WHIRLWIND    = 2,
     ASSISTANCE_SUMMON_CROCOLISKS        = 3
 };
+
+void DismountAtGround(Unit* passenger, Position const& ground);
 
 template <class AI, class T>
 inline AI* GetLostCityOfTheTolvirAI(T* obj)

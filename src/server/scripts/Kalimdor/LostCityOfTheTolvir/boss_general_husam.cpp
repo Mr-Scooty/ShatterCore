@@ -18,6 +18,7 @@
 #include "ScriptMgr.h"
 #include "G3DPosition.hpp"
 #include "InstanceScript.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "MoveSplineInit.h"
 #include "PassiveAI.h"
@@ -172,7 +173,9 @@ struct boss_general_husam : public BossAI
                 }
                 break;
             }
-            case NPC_TOLVIR_LAND_MINE:
+            case NPC_TOLVIR_LAND_MINE_TARGET:
+                if (!IsHeroic())
+                    summons.Summon(summon);
                 DoCast(summon, SPELL_THROW_LAND_MINES);
                 summon->DespawnOrUnsummon(6s);
                 break;
@@ -188,10 +191,15 @@ struct boss_general_husam : public BossAI
             Talk(SAY_DETONATE_MINES);
     }
 
-    void PassengerBoarded(Unit* /*passenger*/, int8 /*seatId*/, bool apply) override
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
     {
         if (apply)
             events.ScheduleEvent(EVENT_THROW_PLAYER, 1s);
+        else if (!IsHeroic())
+        {
+            events.CancelEvent(EVENT_THROW_PLAYER);
+            DismountAtGround(passenger, me->GetPosition());
+        }
     }
 
     void UpdateAI(uint32 diff) override
@@ -218,7 +226,13 @@ struct boss_general_husam : public BossAI
                     break;
                 case EVENT_BAD_INTENTIONS:
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, NonTankTargetSelector(me)))
-                        DoCast(target, SPELL_BAD_INTENTIONS);
+                    {
+                        // Hammer Fist shares the charge's cooldown. Retry on a
+                        // blocked charge without tying the next one to Shockwave.
+                        SpellCastResult result = DoCast(target, SPELL_BAD_INTENTIONS);
+                        if (!IsHeroic())
+                            events.Repeat(result == SPELL_CAST_OK ? 25s : 2s);
+                    }
                     break;
                 case EVENT_SHOCKWAVE:
                     Talk(SAY_ANNOUNCE_SHOCKWAVE);
@@ -230,7 +244,8 @@ struct boss_general_husam : public BossAI
 
                     events.RescheduleEvent(EVENT_MYSTIC_TRAP, 8s, 10s);
                     events.RescheduleEvent(EVENT_HAMMER_FIST, 10s, 12s);
-                    events.RescheduleEvent(EVENT_BAD_INTENTIONS, 17s);
+                    if (IsHeroic())
+                        events.RescheduleEvent(EVENT_BAD_INTENTIONS, 17s);
                     events.Repeat(39s);
                     break;
                 case EVENT_DETONATE_TRAPS:
@@ -274,6 +289,9 @@ struct npc_husam_tolvir_land_mine : public NullCreatureAI
                 _events.RescheduleEvent(EVENT_START_COUNTDOWN, 1ms);
                 break;
             case ACTION_DETONATE:
+                // The search spell hits once per nearby unit.
+                if (!me->GetMap()->IsHeroic() && !me->HasAura(SPELL_LAND_MINE_PLAYER_SEARCH_TRIGGER))
+                    break;
                 _events.Reset();
                 DoCastSelf(SPELL_MYSTIC_TRAP_DAMAGE);
                 me->RemoveAurasDueToSpell(SPELL_LAND_MINE_PLAYER_SEARCH_TRIGGER);
@@ -326,14 +344,33 @@ struct npc_husam_bad_intentions_target : public NullCreatureAI
     {
         if (apply)
         {
-            me->m_Events.AddEventAtOffset([this, passenger]()
+            passenger->m_Events.AddEventAtOffset([passenger, wall = me->GetGUID()]
             {
-                if (passenger)
-                {
-                    DoCast(passenger, SPELL_HARD_IMPACT);
-                    DoCastSelf(SPELL_EJECT_ALL_PASSENGERS);
-                }
+                Creature* target = passenger->GetVehicleCreatureBase();
+                if (!target || target->GetGUID() != wall)
+                    return;
+
+                target->CastSpell(passenger, SPELL_HARD_IMPACT);
+                target->CastSpell(target, SPELL_EJECT_ALL_PASSENGERS);
             }, 400ms);
+        }
+        else if (!me->GetMap()->IsHeroic())
+        {
+            // The targets sit above ledges. Slide down to the arena side
+            // during Hard Impact, including for server-controlled players.
+            Creature* husam = me->GetInstanceScript()->GetCreature(DATA_GENERAL_HUSAM);
+            if (!husam)
+                return;
+
+            Position const& home = husam->GetHomePosition();
+            float angle = me->GetAngle(&home);
+            float x = me->GetPositionX() + 2.0f * std::cos(angle);
+            float y = me->GetPositionY() + 2.0f * std::sin(angle);
+            float z = me->GetMapHeight(x, y, home.GetPositionZ() + 2.0f);
+            if (std::abs(z - home.GetPositionZ()) > 3.0f)
+                return;
+
+            DismountAtGround(passenger, { x, y, z });
         }
     }
 };
@@ -480,7 +517,7 @@ class spell_husam_land_mine_player_search_effect : public SpellScript
     {
         if (Unit* caster = GetCaster())
             if (Creature* creature = caster->ToCreature())
-                if (creature->IsAIEnabled())
+                if (creature->IsAIEnabled() && (creature->GetMap()->IsHeroic() || GetHitPlayer()))
                     creature->AI()->DoAction(ACTION_DETONATE);
     }
 
