@@ -40,7 +40,10 @@
 #include "CreatureTextMgr.h"
 #include "GameObject.h"
 #include "GameObjectAI.h"
+#include "Map.h"
 #include "MotionMaster.h"
+#include "MoveSpline.h"
+#include "MoveSplineInit.h"
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
 #include "PhasingHandler.h"
@@ -51,8 +54,10 @@
 #include "SpellScript.h"
 #include "TemporarySummon.h"
 #include "Transport.h"
+#include "TransportMgr.h"
 #include "Vehicle.h"
 #include "vashjir.h"
+#include <array>
 #include <cmath>
 #include <limits>
 #include <type_traits>
@@ -80,6 +85,7 @@ enum IntroCreatureIds
     NPC_STORMWIND_SOLDIER           = 42021,
     NPC_STORMWIND_RECRUIT_A         = 42022,
     NPC_STORMWIND_RECRUIT_B         = 42059,
+    NPC_STAGING_RECRUIT_94          = 42094,
     NPC_STAGING_RECRUIT             = 42095,
     NPC_STAGING_SOLDIER             = 42096,
     NPC_CAPTAIN_TAYLOR              = 42103,
@@ -180,6 +186,7 @@ enum IntroTexts
     TEXT_MACK_BOARDING_3            = 3,
     TEXT_MACK_BUDD_REACT            = 4,
     TEXT_MACK_WHAT_THE              = 5,
+    TEXT_MACK_NEVERMIND             = 6,
     // 39480 Budd
     TEXT_BUDD_AHOY                  = 0,
     TEXT_BUDD_SAILING               = 1,
@@ -222,7 +229,6 @@ enum IntroEvents
 {
     // ship controller (40559)
     EVENT_MACK_BOARDING             = 1,
-    EVENT_BUDD_SAILING,
     EVENT_CHAOS_START,
     EVENT_CHAOS_GRABS_PIRATES,
     EVENT_CHAOS_SHAKE,
@@ -235,10 +241,6 @@ enum IntroEvents
     EVENT_CHAOS_SOLDIER_3,
     EVENT_CHAOS_SOLDIER_4,
     EVENT_CHAOS_CLEANUP,
-
-    // dock Taylor
-    EVENT_DOCK_LINE,
-    EVENT_DOCK_FALL_IN,
 
     // grab tentacle
     EVENT_TENTACLE_GRAB,
@@ -276,14 +278,8 @@ enum IntroData
 
     // values for DATA_SHIP_EVENT (controller 40559)
     SHIP_EVENT_DOCKED               = 1,
-    SHIP_EVENT_VOYAGE               = 2,
     SHIP_EVENT_WRECK_APPROACH       = 3,
-    SHIP_EVENT_WRECK_CHAOS          = 4,
-
-    // values for DATA_SHIP_EVENT (dock Taylor 42103)
-    DOCK_EVENT_SHIP_APPROACH        = 5,
-    DOCK_EVENT_SHIP_DOCKED          = 6,
-    DOCK_EVENT_SHIP_DEPARTED        = 7
+    SHIP_EVENT_WRECK_CHAOS          = 4
 };
 
 enum IntroActions
@@ -294,7 +290,8 @@ enum IntroActions
 enum IntroPoints
 {
     POINT_BUNNY_DESCENT             = 1,
-    POINT_NAGA_SCENE                = 2
+    POINT_NAGA_SCENE                = 2,
+    POINT_BUDD_SPLASH               = 3
 };
 
 enum IntroPhases
@@ -328,7 +325,7 @@ struct CrewSlot
 };
 
 // Transport-relative offsets from the sniffed crew manifest; the deck extras
-// (Taylor, staging troops, pirates) use plausible deck offsets (main deck z ~5.2-5.7).
+// use local deck offsets. The Alliance expedition boards separately.
 CrewSlot const AllianceCrew[] =
 {
     { NPC_SHIP_CONTROLLER,   {   7.73f, -0.81f,  5.26f, 0.00f } },
@@ -339,13 +336,7 @@ CrewSlot const AllianceCrew[] =
     { NPC_CAPTAIN_GREMBUL,   {  25.00f,  3.50f,  5.15f, 3.50f } },
     { NPC_BELINDAH,          {  -8.00f,  3.50f,  5.66f, 4.00f } },
     { NPC_BILLYCLUB_BILLY,   {   5.00f, -4.00f,  5.15f, 1.80f } },
-    { NPC_CREWMAN_BANNON,    {   8.00f,  4.00f,  5.15f, 4.50f } },
-    // Alliance-only deck passengers (voyage speech + wreck chaos victims)
-    { NPC_CAPTAIN_TAYLOR,    {  -2.00f,  0.50f,  5.66f, 3.14f } },
-    { NPC_STAGING_SOLDIER,   {  -4.00f, -2.50f,  5.66f, 3.14f } },
-    { NPC_STAGING_SOLDIER,   {   0.50f, -3.50f,  5.66f, 2.80f } },
-    { NPC_STAGING_SOLDIER,   {   2.50f,  2.00f,  5.66f, 3.50f } },
-    { NPC_STAGING_RECRUIT,   {  -1.00f,  3.00f,  5.66f, 2.90f } }
+    { NPC_CREWMAN_BANNON,    {   8.00f,  4.00f,  5.15f, 4.50f } }
 };
 
 // Only Samir's mercenaries are shared. Grembul and his sailors belong to
@@ -365,20 +356,68 @@ CrewSlot const HordeCrew[] =
     { NPC_HELLSCREAMS_VANGUARD, { -1.00f,  3.00f,  5.66f, 2.90f } }
 };
 
-// Stormwind dock conversation loop, offsets in seconds after the ship departs
-// (sniffed cycle period == transport period ~318 s).
+// Each row is one person, in the order they file onto the ship. The pier
+// uses world coordinates. All positions on the deck are ship-relative.
 enum DockSpeaker : uint8
 {
     SPEAK_TAYLOR,
-    SPEAK_RECRUIT_22,       // 42022
-    SPEAK_RECRUIT_59,       // 42059
-    SPEAK_RECRUIT_95,       // 42095
-    SPEAK_SOLDIER_0,        // 42021 by spawn-guid order
+    SPEAK_RECRUIT_22,
+    SPEAK_RECRUIT_59,
+    SPEAK_RECRUIT_95,
+    SPEAK_SOLDIER_0,
     SPEAK_SOLDIER_1,
     SPEAK_SOLDIER_2,
     SPEAK_SOLDIER_3,
-    SPEAK_HORIZON_96        // 42096 closest to the 42095 pair spot
+    SPEAK_HORIZON_96
 };
+
+struct ExpeditionMember
+{
+    uint32 Entry;
+    Position Start;
+    Position Waiting;
+    Position Deck;
+};
+
+ExpeditionMember const Expedition[] =
+{
+    { NPC_CAPTAIN_TAYLOR,      { -8286.76f, 1343.75f, 5.31f }, { -8285.7f, 1402.8f, 4.46f, 0.7f }, { -6.0f,  0.0f, 5.39f, 0.0f } },
+    { NPC_STORMWIND_RECRUIT_A, { -8296.49f, 1328.95f, 5.31f }, { -8299.6f, 1390.2f, 4.90f, 1.8f }, { -9.5f, -5.2f, 5.48f, 0.8f } },
+    { NPC_STORMWIND_RECRUIT_B, { -8282.89f, 1335.82f, 5.31f }, { -8280.3f, 1387.2f, 5.09f, 2.9f }, { 10.0f, -5.3f, 5.23f, 1.9f } },
+    { NPC_STAGING_RECRUIT,     { -8285.10f, 1332.00f, 5.31f }, { -8279.4f, 1406.1f, 4.46f, 1.9f }, {  0.5f, -6.1f, 5.18f, 1.6f } },
+    { NPC_STORMWIND_SOLDIER,   { -8300.92f, 1329.84f, 5.31f }, { -8300.2f, 1393.1f, 4.68f, 4.9f }, { -7.0f, -5.0f, 5.38f, 1.6f } },
+    { NPC_STORMWIND_SOLDIER,   { -8288.77f, 1328.65f, 5.31f }, { -8283.0f, 1387.7f, 5.03f, 6.1f }, { 10.5f,  3.4f, 5.14f, 3.1f } },
+    { NPC_STORMWIND_SOLDIER,   { -8299.44f, 1330.72f, 5.31f }, { -8284.1f, 1396.0f, 4.50f, 1.1f }, { -3.8f, -3.8f, 5.31f, 1.7f } },
+    { NPC_STORMWIND_SOLDIER,   { -8293.96f, 1330.38f, 5.31f }, { -8282.8f, 1398.7f, 4.46f, 4.2f }, {  4.6f,  5.8f, 5.10f, 4.9f } },
+    { NPC_STAGING_SOLDIER,     { -8283.00f, 1332.00f, 5.31f }, { -8283.0f, 1406.7f, 4.46f, 1.4f }, { -3.0f,  4.7f, 5.20f, 4.8f } },
+    { NPC_STAGING_SOLDIER,     { -8299.80f, 1325.50f, 5.31f }, { -8301.3f, 1401.1f, 4.50f, 0.2f }, {  3.3f, -5.4f, 5.18f, 1.9f } },
+    { NPC_STAGING_SOLDIER,     { -8297.50f, 1325.50f, 5.31f }, { -8298.7f, 1403.1f, 4.49f, 3.9f }, { -6.0f,  5.4f, 5.30f, 4.7f } },
+    { NPC_STAGING_SOLDIER,     { -8300.80f, 1334.00f, 5.31f }, { -8300.8f, 1375.8f, 5.31f, 3.1f }, {  7.0f,  6.2f, 5.10f, 4.9f } },
+    { NPC_STAGING_RECRUIT_94,  { -8298.20f, 1333.00f, 5.31f }, { -8301.8f, 1379.9f, 5.31f, 3.7f }, {  0.0f,  4.5f, 5.19f, 4.8f } }
+};
+
+ObjectGuid::LowType const StormwindDockTrigger = 9001056;
+Position const Gangplank = { -8294.0f, 1410.0f, 4.97f, 1.57f };
+
+static void MoveOnDeck(Creature* actor, Position const& dest, bool walk, bool boarding = false)
+{
+    Movement::MoveSplineInit move(actor);
+    move.DisableTransportPathTransformations();
+    if (boarding)
+    {
+        // Start at the end of the pier, step over the lip, then fan out.
+        Movement::PointsArray path = { { }, { 2.0f, 12.9f, 5.50f }, { 2.0f, 11.0f, 5.54f },
+            { 2.0f, 9.4f, 5.04f }, { 2.0f, 7.0f, 5.10f }, { dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ() } };
+        move.MovebyPath(path);
+    }
+    else
+        move.MoveTo(dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ(), false);
+
+    move.SetFacing(dest.GetOrientation());
+    move.SetWalk(walk);
+    actor->GetMotionMaster()->LaunchMoveSpline(std::move(move));
+}
+
 
 struct DockLine
 {
@@ -425,6 +464,253 @@ DockLine const DockScript[] =
     { 221, SPEAK_TAYLOR,     TEXT_TAYLOR_MINDS_RIGHT },
     { 233, SPEAK_RECRUIT_95, TEXT_RECRUIT_95_SEE_IT_TOO }
 };
+
+// The ship and the next contingent waiting in Stormwind coexist on map 0.
+// Use the transport's clock for both. A grid loaded halfway through the
+// conversation must not start another five-minute timer or replay old lines.
+class StormwindExpedition
+{
+    using Members = std::array<ObjectGuid, std::size(Expedition)>;
+
+public:
+    void Update(Transport* ship, bool hasRider)
+    {
+        uint32 const period = ship->GetTransportPeriod();
+        if (!_departure)
+        {
+            TransportTemplate const* route = sTransportMgr->GetTransportTemplate(ship->GetEntry());
+            for (TransportPathLeg const& leg : route->PathLegs)
+                for (TransportPathSegment const& segment : leg.Segments)
+                    if (segment.Delay)
+                    {
+                        Optional<Position> pos = route->ComputePosition(segment.SegmentEndArrivalTimestamp, nullptr, nullptr);
+                        if (pos && pos->GetExactDist2d(&AllianceDockPos) < 1.0f)
+                        {
+                            _departure = segment.SegmentEndArrivalTimestamp + segment.Delay;
+                            _arrival = period - segment.Delay;
+                        }
+                    }
+
+            if (!_departure)
+                return;
+        }
+
+        uint32 now = (ship->GetTimer() % period + period - _departure) % period;
+        if (now < _previous)
+        {
+            Dismiss(ship, _pier);
+            _inFormation = false;
+        }
+
+        // A new batch can assemble on shore before the previous ship sinks.
+        if (now < _arrival)
+        {
+            if ((!hasRider && now > 10 * IN_MILLISECONDS) || now > 190 * IN_MILLISECONDS)
+                Dismiss(ship, _deck);
+            else if (hasRider && now < 140 * IN_MILLISECONDS)
+                for (size_t i = 0; i < _deck.size(); ++i)
+                    if (!Get(ship, _deck[i]))
+                        RestorePassenger(ship, i);
+        }
+
+        // A shore-side summoner supplies phase 170 before the first create
+        // packet. There is no reason to keep the pier grid loaded at sea.
+        if (Creature* dock = ship->GetMap()->GetCreatureBySpawnId(StormwindDockTrigger))
+        {
+            if (dock->SelectNearestPlayer(180.0f))
+                UpdatePier(ship, dock, now);
+            else
+                Dismiss(ship, _pier);
+        }
+
+        _previous = now;
+    }
+
+    void Speech(Transport* ship, uint8 group)
+    {
+        if (group == TEXT_TAYLOR_FALL_IN_MEN)
+            _inFormation = true;
+
+        if (Creature* taylor = Get(ship, _deck[SPEAK_TAYLOR]))
+            sCreatureTextMgr->SendChat(taylor, group);
+
+        if (group == TEXT_TAYLOR_FALL_IN_MEN || group == TEXT_TAYLOR_SPEECH_LAST - 1)
+            for (size_t i = 1; i < _deck.size(); ++i)
+                if (Creature* soldier = Get(ship, _deck[i]))
+                {
+                    if (group == TEXT_TAYLOR_FALL_IN_MEN)
+                        MoveOnDeck(soldier, Formation(i), false);
+                    else
+                        soldier->HandleEmoteCommand(EMOTE_ONESHOT_CHEER);
+                }
+    }
+
+    void Panic(Transport* ship)
+    {
+        for (size_t i = 1; i < _deck.size(); ++i)
+            if (Creature* soldier = Get(ship, _deck[i]))
+                MoveOnDeck(soldier, Expedition[i].Deck, false);
+    }
+
+private:
+    static Creature* Get(Transport* ship, ObjectGuid guid)
+    {
+        if (!guid.IsEmpty())
+            if (Creature* actor = ObjectAccessor::GetCreature(*ship, guid))
+                if (actor->IsInWorld())
+                    return actor;
+        return nullptr;
+    }
+
+    static void Dismiss(Transport* ship, Members& members)
+    {
+        for (ObjectGuid& guid : members)
+        {
+            if (Creature* actor = Get(ship, guid))
+                actor->DespawnOrUnsummon();
+            guid.Clear();
+        }
+    }
+
+    static Position Formation(size_t i)
+    {
+        // Three ranks of four facing Taylor.
+        float x = -2.0f + float((i - 1) / 4) * 2.2f;
+        float y = -3.6f + float((i - 1) % 4) * 2.4f;
+        return { x, y, 5.22f - 0.025f * x, float(M_PI) };
+    }
+
+    void RestorePassenger(Transport* ship, size_t i)
+    {
+        Position pos = i && _inFormation ? Formation(i) : Expedition[i].Deck;
+        if (TempSummon* troop = ship->SummonPassenger(Expedition[i].Entry, pos, TEMPSUMMON_MANUAL_DESPAWN))
+        {
+            troop->SetReactState(REACT_PASSIVE);
+            _deck[i] = troop->GetGUID();
+        }
+    }
+
+    static Position InLine(size_t i)
+    {
+        float y = 1407.0f - float(i) * 1.5f;
+        return { Gangplank.GetPositionX(), y, 4.46f + std::max(1397.0f - y, 0.0f) * 0.065f, 1.57f };
+    }
+
+    static void March(Creature* actor, Position const& to, bool walk)
+    {
+        Movement::MoveSplineInit move(actor);
+        Movement::PointsArray path = { { } };
+        // The last stretch slopes down from the upper pier.
+        if (actor->GetPositionY() < 1383.0f && to.GetPositionY() > 1386.0f)
+            path.emplace_back(to.GetPositionX(), 1385.0f, 5.20f);
+        if (actor->GetPositionY() < 1395.0f && to.GetPositionY() > 1398.0f)
+            path.emplace_back(to.GetPositionX(), 1397.0f, 4.46f);
+        path.emplace_back(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
+        move.MovebyPath(path);
+        move.SetWalk(walk);
+        move.SetFacing(to.GetOrientation());
+        actor->GetMotionMaster()->LaunchMoveSpline(std::move(move));
+    }
+
+    void Board(Transport* ship, Creature* actor, size_t i)
+    {
+        // Keep the same NPC and GUID through the walk across the gangplank.
+        float x, y, z, o;
+        actor->GetPosition(x, y, z, o);
+        ship->CalculatePassengerOffset(x, y, z, &o);
+        actor->m_movementInfo.transport.pos.Relocate(x, y, z, o);
+        actor->setActive(false);
+        ship->AddPassenger(actor);
+        actor->SetTransportHomePosition(Expedition[i].Deck);
+        _deck[i] = actor->GetGUID();
+        _pier[i].Clear();
+        MoveOnDeck(actor, Expedition[i].Deck, true, true);
+    }
+
+    void UpdatePier(Transport* ship, Creature* dock, uint32 now)
+    {
+        auto crossed = [&](uint32 when) { return _previous < when && now >= when; };
+        uint32 const fallIn = _arrival - 16 * IN_MILLISECONDS;
+        bool const docked = now >= _arrival && ship->GetExactDist2d(&AllianceDockPos) < 0.5f;
+        for (size_t i = 0; i < _pier.size(); ++i)
+        {
+            uint32 start = i == SPEAK_TAYLOR ? 192 * IN_MILLISECONDS : 1200 + uint32(i / 2) * 900;
+            if (now < start || (docked && Get(ship, _deck[i])))
+                continue;
+
+            Creature* troop = Get(ship, _pier[i]);
+            if (!troop)
+            {
+                // Late grid loads pick up the current staging positions.
+                if (docked && now > _arrival + 12 * IN_MILLISECONDS)
+                {
+                    RestorePassenger(ship, i);
+                    continue;
+                }
+
+                ExpeditionMember const& member = Expedition[i];
+                bool walking = now < start + 2000;
+                Position pos = now >= fallIn ? InLine(i) : walking ? member.Start : member.Waiting;
+                troop = dock->SummonCreature(member.Entry, pos);
+                if (!troop)
+                    continue;
+                _pier[i] = troop->GetGUID();
+                troop->SetReactState(REACT_PASSIVE);
+                troop->setActive(true);
+                if (walking)
+                    March(troop, member.Waiting, true);
+            }
+            else if (crossed(fallIn))
+                March(troop, InLine(i), false);
+
+            if (docked && troop->movespline->Finalized())
+            {
+                if (troop->GetExactDist2d(&Gangplank) < 0.5f)
+                    Board(ship, troop, i);
+                else
+                    March(troop, Gangplank, true);
+            }
+        }
+
+        for (DockLine const& line : DockScript)
+            if (crossed(line.Offset * IN_MILLISECONDS))
+                if (Creature* speaker = Get(ship, _pier[line.Speaker]))
+                    sCreatureTextMgr->SendChat(speaker, line.Group);
+
+        if (Creature* taylor = Get(ship, _pier[SPEAK_TAYLOR]))
+        {
+            if (crossed(225 * IN_MILLISECONDS))
+                for (size_t i = 1; i < _pier.size(); ++i)
+                    if (Creature* soldier = Get(ship, _pier[i]))
+                    {
+                        soldier->SetFacingToObject(taylor);
+                        soldier->HandleEmoteCommand(EMOTE_ONESHOT_SALUTE);
+                    }
+
+            if (crossed(231 * IN_MILLISECONDS))
+                if (Creature* recruit = Get(ship, _pier[SPEAK_RECRUIT_95]))
+                {
+                    recruit->SetFacingTo(Expedition[SPEAK_RECRUIT_95].Waiting.GetOrientation());
+                    recruit->HandleEmoteCommand(EMOTE_ONESHOT_POINT);
+                }
+
+            if (crossed(fallIn - 4 * IN_MILLISECONDS))
+                sCreatureTextMgr->SendChat(taylor, TEXT_TAYLOR_LISTEN_UP);
+            if (crossed(fallIn))
+                sCreatureTextMgr->SendChat(taylor, TEXT_TAYLOR_FALL_IN);
+            if (crossed(_arrival))
+                sCreatureTextMgr->SendChat(taylor, TEXT_TAYLOR_MOVE_OUT);
+        }
+    }
+
+    Members _pier;
+    Members _deck;
+    uint32 _arrival = 0;
+    uint32 _departure = 0;
+    uint32 _previous = std::numeric_limits<uint32>::max();
+    bool _inFormation = false;
+};
+
 
 uint32 GetIntroQuestId(Player const* player)
 {
@@ -698,6 +984,10 @@ protected:
         explicit Voyage(size_t crewSize) : CrewGuids(crewSize) { }
 
         std::vector<ObjectGuid> CrewGuids;
+        uint32 Elapsed = 0;
+        size_t NextLine = 0;
+        Position const* BuddPosition = nullptr;
+        bool BuddOverboard = false;
         uint32 SpeechTimer = 0;
         uint8 SpeechLine = 0;
         ShipState State = SHIP_STATE_SAILING;
@@ -716,6 +1006,7 @@ public:
             // Nazgrim speaks on the Eastern Kingdoms leg, after the crossing.
             if (mapId != _dockMapId)
             {
+                voyage.BuddOverboard = true;
                 voyage.SpeechLine = 0;
                 voyage.SpeechTimer = 18 * IN_MILLISECONDS;
             }
@@ -732,7 +1023,7 @@ public:
             return;
 
         voyage.CheckTimer += diff;
-        if (voyage.CheckTimer < 500)
+        if (voyage.CheckTimer < 200)
             return;
         uint32 elapsed = voyage.CheckTimer;
         voyage.CheckTimer = 0;
@@ -748,6 +1039,12 @@ public:
         if (hasRider && !GetCrewMember(transport, voyage, NPC_SHIP_CONTROLLER))
             EnsureCrew(transport, voyage);
 
+        if (_questId == QUEST_CALL_OF_DUTY_A)
+            _expedition.Update(transport, hasRider);
+
+        if (voyage.Elapsed)
+            UpdateVoyage(transport, voyage, elapsed);
+
         if (voyage.SpeechTimer)
             UpdateSpeech(transport, voyage, elapsed);
 
@@ -760,9 +1057,9 @@ public:
                 if (distDock < 150.0f)
                 {
                     voyage.State = SHIP_STATE_DOCK_APPROACH;
+                    voyage.BuddOverboard = false;
+                    voyage.BuddPosition = nullptr;
                     EnsureCrew(transport, voyage);
-                    if (Creature* taylor = FindDockTaylor(transport))
-                        taylor->AI()->SetData(DATA_SHIP_EVENT, DOCK_EVENT_SHIP_APPROACH);
                 }
                 else if (distWreck < 420.0f)
                 {
@@ -777,8 +1074,6 @@ public:
                     EnsureCrew(transport, voyage);
                     if (Creature* controller = GetCrewMember(transport, voyage, NPC_SHIP_CONTROLLER))
                         controller->AI()->SetData(DATA_SHIP_EVENT, SHIP_EVENT_DOCKED);
-                    if (Creature* taylor = FindDockTaylor(transport))
-                        taylor->AI()->SetData(DATA_SHIP_EVENT, DOCK_EVENT_SHIP_DOCKED);
                 }
                 else if (distDock > 200.0f)
                     voyage.State = SHIP_STATE_SAILING;
@@ -790,12 +1085,10 @@ public:
                     if (_questId == QUEST_CALL_OF_DUTY_A)
                     {
                         voyage.SpeechLine = 0;
-                        voyage.SpeechTimer = 66 * IN_MILLISECONDS;
+                        voyage.SpeechTimer = 51 * IN_MILLISECONDS;
                     }
-                    if (Creature* controller = GetCrewMember(transport, voyage, NPC_SHIP_CONTROLLER))
-                        controller->AI()->SetData(DATA_SHIP_EVENT, SHIP_EVENT_VOYAGE);
-                    if (Creature* taylor = FindDockTaylor(transport))
-                        taylor->AI()->SetData(DATA_SHIP_EVENT, DOCK_EVENT_SHIP_DEPARTED);
+                    voyage.NextLine = 0;
+                    voyage.Elapsed = 1;
                 }
                 break;
             case SHIP_STATE_DOCK_LEAVING:
@@ -859,11 +1152,15 @@ private:
     {
         for (size_t i = 0; i < voyage.CrewGuids.size(); ++i)
         {
+            if (voyage.BuddOverboard && _crew[i].Entry == NPC_BUDD)
+                continue;
+
             if (Creature* member = ObjectAccessor::GetCreature(*transport, voyage.CrewGuids[i]))
                 if (member->IsInWorld() && member->GetTransport() == transport)
                     continue;
 
-            if (TempSummon* summon = transport->SummonPassenger(_crew[i].Entry, _crew[i].Offset, TEMPSUMMON_MANUAL_DESPAWN))
+            Position const& offset = _crew[i].Entry == NPC_BUDD && voyage.BuddPosition ? *voyage.BuddPosition : _crew[i].Offset;
+            if (TempSummon* summon = transport->SummonPassenger(_crew[i].Entry, offset, TEMPSUMMON_MANUAL_DESPAWN))
             {
                 // Both factions can reach the same wreck at once.
                 summon->SetReactState(REACT_PASSIVE);
@@ -882,9 +1179,68 @@ private:
         return nullptr;
     }
 
+    // Crew spawns can be reloaded mid-crossing. Keep the dialogue clock on
+    // the ship and resolve each speaker at the time their line is due.
+    void UpdateVoyage(Transport* ship, Voyage& voyage, uint32 elapsed)
+    {
+        struct Line
+        {
+            uint32 Seconds;
+            uint32 Entry;
+            uint8 Text;
+        };
+        static Line const lines[] =
+        {
+            {  3, NPC_BUDD,         TEXT_BUDD_AHOY },
+            { 13, NPC_BUDD,         TEXT_BUDD_SAILING },
+            { 17, NPC_MACK_FEARSEN, TEXT_MACK_NEVERMIND },
+            { 22, NPC_BUDD,         TEXT_BUDD_OUT_ON_A_BOAT },
+            { 30, NPC_BUDD,         TEXT_BUDD_INTO_THE_WIND },
+            { 42, NPC_BUDD,         TEXT_BUDD_SHINY },
+            { 46, NPC_ADARRAH,      TEXT_ADARRAH_BUDD_NO },
+            { 48, NPC_MACK_FEARSEN, TEXT_MACK_BUDD_REACT }
+        };
+        static Position const buddRun[] =
+        {
+            {  9.5f,  2.2f, 5.18f, 3.1f },
+            { -9.5f,  2.8f, 5.48f, 0.0f },
+            {  7.0f, -2.6f, 5.20f, 3.1f },
+            { -6.0f, -8.8f, 5.20f, 4.7f }
+        };
+
+        voyage.Elapsed += elapsed;
+        while (voyage.NextLine < std::size(lines) && voyage.Elapsed >= lines[voyage.NextLine].Seconds * IN_MILLISECONDS)
+        {
+            Line const& line = lines[voyage.NextLine++];
+            if (line.Entry == NPC_BUDD && line.Text == TEXT_BUDD_SHINY)
+                voyage.BuddOverboard = true;
+
+            if (Creature* actor = GetCrewMember(ship, voyage, line.Entry))
+            {
+                sCreatureTextMgr->SendChat(actor, line.Text);
+                if (line.Entry == NPC_BUDD)
+                {
+                    if (line.Text < std::size(buddRun))
+                    {
+                        voyage.BuddPosition = &buddRun[line.Text];
+                        MoveOnDeck(actor, *voyage.BuddPosition, false);
+                    }
+                    else
+                        actor->AI()->DoAction(ACTION_BUDD_JUMP);
+                }
+                else if (line.Entry == NPC_ADARRAH)
+                    actor->HandleEmoteCommand(EMOTE_ONESHOT_CRY);
+            }
+        }
+
+        if (voyage.NextLine == std::size(lines))
+            voyage.Elapsed = 0;
+    }
+
+
     // Keep the speech on the voyage so unloading a deck actor mid-speech
     // neither restarts nor cancels the remaining lines.
-    void UpdateSpeech(Transport* transport, Voyage& voyage, uint32 elapsed) const
+    void UpdateSpeech(Transport* transport, Voyage& voyage, uint32 elapsed)
     {
         if (voyage.SpeechTimer > elapsed)
         {
@@ -895,9 +1251,8 @@ private:
         uint8 line = voyage.SpeechLine++;
         if (_questId == QUEST_CALL_OF_DUTY_A)
         {
-            if (Creature* taylor = GetCrewMember(transport, voyage, NPC_CAPTAIN_TAYLOR))
-                sCreatureTextMgr->SendChat(taylor, TEXT_TAYLOR_CIVILIANS + line);
-            static uint32 const gaps[] = { 10, 5, 7, 8, 7, 7, 7, 7 };
+            _expedition.Speech(transport, TEXT_TAYLOR_CIVILIANS + line);
+            static uint32 const gaps[] = { 15, 5, 7, 8, 7, 7, 7, 7 };
             voyage.SpeechTimer = line < std::size(gaps) ? gaps[line] * IN_MILLISECONDS : 0;
         }
         else
@@ -906,17 +1261,6 @@ private:
                 nazgrim->Yell(BROADCAST_NAZGRIM_SPEECH_FIRST + line);
             voyage.SpeechTimer = BROADCAST_NAZGRIM_SPEECH_FIRST + line < BROADCAST_NAZGRIM_SPEECH_LAST ? 7 * IN_MILLISECONDS : 0;
         }
-    }
-
-    // The dock captain is a world spawn (not aboard); only exists at Stormwind.
-    Creature* FindDockTaylor(Transport* transport) const
-    {
-        std::list<Creature*> taylors;
-        transport->GetCreatureListWithEntryInGrid(taylors, NPC_CAPTAIN_TAYLOR, 250.0f);
-        for (Creature* taylor : taylors)
-            if (!taylor->GetTransport())
-                return taylor;
-        return nullptr;
     }
 
     void OnWreckApproach(Transport* transport, Voyage const& voyage)
@@ -961,14 +1305,19 @@ private:
 
         // Deck chaos is cosmetic and runs once per stop (not per player).
         if (anyEligible)
+        {
+            if (_questId == QUEST_CALL_OF_DUTY_A)
+                _expedition.Panic(transport);
             if (Creature* controller = GetCrewMember(transport, voyage, NPC_SHIP_CONTROLLER))
                 controller->AI()->SetData(DATA_SHIP_EVENT, SHIP_EVENT_WRECK_CHAOS);
+        }
     }
 
     uint32 _dockMapId;
     Position _dockPos;
     uint32 _questId;
     CrewSlot const* _crew;
+    StormwindExpedition _expedition;
     Voyage _home;
     Voyage _overseas;
 };
@@ -994,7 +1343,7 @@ public:
 
 struct npc_vashjir_ship_controller : public PassiveAI
 {
-    npc_vashjir_ship_controller(Creature* creature) : PassiveAI(creature), _mackLine(0), _buddLine(0), _shakeCount(0) { }
+    npc_vashjir_ship_controller(Creature* creature) : PassiveAI(creature), _mackLine(0), _shakeCount(0) { }
 
     void SetData(uint32 id, uint32 value) override
     {
@@ -1006,10 +1355,6 @@ struct npc_vashjir_ship_controller : public PassiveAI
             case SHIP_EVENT_DOCKED:
                 _mackLine = 0;
                 _events.ScheduleEvent(EVENT_MACK_BOARDING, 6s);
-                break;
-            case SHIP_EVENT_VOYAGE:
-                _buddLine = 0;
-                _events.ScheduleEvent(EVENT_BUDD_SAILING, 8s);
                 break;
             case SHIP_EVENT_WRECK_APPROACH:
                 if (Creature* adarrah = FindCrew(NPC_ADARRAH))
@@ -1044,32 +1389,6 @@ struct npc_vashjir_ship_controller : public PassiveAI
                     if (++_mackLine < 4)
                         _events.ScheduleEvent(EVENT_MACK_BOARDING, _mackLine == 2 ? 7s : 6s);
                     break;
-                case EVENT_BUDD_SAILING:
-                {
-                    if (Creature* budd = FindCrew(NPC_BUDD))
-                    {
-                        sCreatureTextMgr->SendChat(budd, TEXT_BUDD_AHOY + _buddLine);
-                        if (_buddLine == 4) // "Oooh... shiny!" -> jumps overboard
-                        {
-                            budd->AI()->DoAction(ACTION_BUDD_JUMP);
-                            if (Creature* adarrah = FindCrew(NPC_ADARRAH))
-                                adarrah->m_Events.AddEventAtOffset([adarrah]()
-                                {
-                                    sCreatureTextMgr->SendChat(adarrah, TEXT_ADARRAH_BUDD_NO);
-                                }, 4s);
-                            if (Creature* mack = FindCrew(NPC_MACK_FEARSEN))
-                                mack->m_Events.AddEventAtOffset([mack]()
-                                {
-                                    sCreatureTextMgr->SendChat(mack, TEXT_MACK_BUDD_REACT);
-                                }, 6s);
-                        }
-                    }
-                    static uint32 const buddGaps[] = { 10, 9, 8, 12 };
-                    if (_buddLine < 4)
-                        _events.ScheduleEvent(EVENT_BUDD_SAILING, Seconds(buddGaps[_buddLine]));
-                    ++_buddLine;
-                    break;
-                }
 
                 // ---- wreck-site deck chaos (cosmetic, once per stop) ----
                 case EVENT_CHAOS_START:
@@ -1197,121 +1516,13 @@ private:
 
     EventMap _events;
     uint8 _mackLine;
-    uint8 _buddLine;
     uint8 _shakeCount;
     std::vector<ObjectGuid> _overboardGuids;
 };
 
 /*######
-## npc_vashjir_captain_taylor - 42103
-## World spawn at Stormwind Harbor: runs the dock conversation loop, anchored
-## to the ship's arrivals/departures. Ship-summoned copies stay passive here
-## (their voyage lines are driven by the ship controller).
-######*/
-
-struct npc_vashjir_captain_taylor : public PassiveAI
-{
-    npc_vashjir_captain_taylor(Creature* creature) : PassiveAI(creature), _lineIndex(0) { }
-
-    void SetData(uint32 id, uint32 value) override
-    {
-        if (id != DATA_SHIP_EVENT || me->GetTransport())
-            return;
-
-        switch (value)
-        {
-            case DOCK_EVENT_SHIP_APPROACH:
-                Talk(TEXT_TAYLOR_LISTEN_UP);
-                _events.ScheduleEvent(EVENT_DOCK_FALL_IN, 4s);
-                break;
-            case DOCK_EVENT_SHIP_DOCKED:
-                Talk(TEXT_TAYLOR_MOVE_OUT);
-                // Simplification: the troops do not physically march aboard;
-                // the ship carries its own summoned escort.
-                break;
-            case DOCK_EVENT_SHIP_DEPARTED:
-                _events.Reset();
-                _lineIndex = 0;
-                _events.ScheduleEvent(EVENT_DOCK_LINE, Seconds(DockScript[0].Offset));
-                break;
-            default:
-                break;
-        }
-    }
-
-    void UpdateAI(uint32 diff) override
-    {
-        _events.Update(diff);
-
-        while (uint32 eventId = _events.ExecuteEvent())
-        {
-            switch (eventId)
-            {
-                case EVENT_DOCK_FALL_IN:
-                    Talk(TEXT_TAYLOR_FALL_IN);
-                    break;
-                case EVENT_DOCK_LINE:
-                {
-                    DockLine const& line = DockScript[_lineIndex];
-                    if (Creature* speaker = GetSpeaker(line.Speaker))
-                        sCreatureTextMgr->SendChat(speaker, line.Group);
-                    if (++_lineIndex < std::extent<decltype(DockScript)>::value)
-                        _events.ScheduleEvent(EVENT_DOCK_LINE, Seconds(DockScript[_lineIndex].Offset - line.Offset));
-                    break;
-                }
-                default:
-                    break;
-            }
-        }
-    }
-
-private:
-    Creature* GetSpeaker(DockSpeaker speaker)
-    {
-        switch (speaker)
-        {
-            case SPEAK_TAYLOR:
-                return me;
-            case SPEAK_RECRUIT_22:
-                return me->FindNearestCreature(NPC_STORMWIND_RECRUIT_A, 100.0f);
-            case SPEAK_RECRUIT_59:
-                return me->FindNearestCreature(NPC_STORMWIND_RECRUIT_B, 100.0f);
-            case SPEAK_RECRUIT_95:
-                return me->FindNearestCreature(NPC_STAGING_RECRUIT, 100.0f);
-            case SPEAK_SOLDIER_0:
-            case SPEAK_SOLDIER_1:
-            case SPEAK_SOLDIER_2:
-            case SPEAK_SOLDIER_3:
-            {
-                std::list<Creature*> soldiers;
-                me->GetCreatureListWithEntryInGrid(soldiers, NPC_STORMWIND_SOLDIER, 100.0f);
-                soldiers.remove_if([](Creature* creature) { return creature->GetTransport() != nullptr; });
-                soldiers.sort([](Creature* left, Creature* right) { return left->GetSpawnId() < right->GetSpawnId(); });
-                uint8 index = uint8(speaker - SPEAK_SOLDIER_0);
-                for (Creature* soldier : soldiers)
-                    if (index-- == 0)
-                        return soldier;
-                return nullptr;
-            }
-            case SPEAK_HORIZON_96:
-            {
-                // The "I can see it" soldier stands next to the 42095 recruit.
-                Creature* recruit = me->FindNearestCreature(NPC_STAGING_RECRUIT, 100.0f);
-                WorldObject* anchor = recruit ? static_cast<WorldObject*>(recruit) : static_cast<WorldObject*>(me);
-                return anchor->FindNearestCreature(NPC_STAGING_SOLDIER, 100.0f);
-            }
-            default:
-                return nullptr;
-        }
-    }
-
-    EventMap _events;
-    uint8 _lineIndex;
-};
-
-/*######
 ## npc_vashjir_budd - 39480
-## Sailing lines are driven by the ship controller; this AI owns the
+## Sailing lines are driven by the transport. This AI owns the
 ## jump-overboard gag (78739 ride onto a splash pad, then "lost at sea").
 ######*/
 
@@ -1324,17 +1535,27 @@ struct npc_vashjir_budd : public PassiveAI
         if (action != ACTION_BUDD_JUMP)
             return;
 
-        float o = me->GetOrientation();
-        if (GameObject* ship = ObjectAccessor::GetGameObject(*me, me->GetTransGUID()))
-            o = ship->GetOrientation();
+        TransportBase* ship = me->GetTransport();
+        if (!ship)
+            return;
 
-        Position pos = { me->GetPositionX() + 15.0f * std::cos(o - float(M_PI) / 2.0f),
-                         me->GetPositionY() + 15.0f * std::sin(o - float(M_PI) / 2.0f), 0.0f, 0.0f };
-        if (Creature* pad = me->SummonCreature(NPC_BUDDS_VEHICLE_BUNNY, pos, TEMPSUMMON_TIMED_DESPAWN, 30s))
-            me->CastSpell(pad, SPELL_RIDE_VEHICLE_BUDD, true);
-
-        // He fell overboard - the crew respawn at the next dock stop brings him back.
+        // Jump over the rail while the ship is moving. Detach at the water
+        // so the splash and its rider are left behind.
+        float x = -6.0f, y = -17.0f, z = 0.0f;
+        ship->CalculatePassengerPosition(x, y, z);
+        me->GetMotionMaster()->MoveJump({ x, y, 0.0f }, 11.0f, 12.0f, POINT_BUDD_SPLASH);
         me->DespawnOrUnsummon(12s);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != EFFECT_MOTION_TYPE || id != POINT_BUDD_SPLASH)
+            return;
+
+        if (TransportBase* ship = me->GetTransport())
+            ship->RemovePassenger(me);
+        if (Creature* pad = me->SummonCreature(NPC_BUDDS_VEHICLE_BUNNY, me->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 12s))
+            me->CastSpell(pad, SPELL_RIDE_VEHICLE_BUDD, true);
     }
 };
 
@@ -1731,7 +1952,6 @@ void AddSC_vashjir_intro()
     new transport_vashjir_ship_a();
     new transport_vashjir_ship_h();
     RegisterCreatureAI(npc_vashjir_ship_controller);
-    RegisterCreatureAI(npc_vashjir_captain_taylor);
     RegisterCreatureAI(npc_vashjir_budd);
     RegisterCreatureAI(npc_vashjir_vehicle_pad);
     RegisterCreatureAI(npc_vashjir_grab_tentacle);
