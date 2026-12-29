@@ -25,9 +25,9 @@
  * the Horde dock stop is Bladefist Bay node 12 (map 1, 1440.22, -5035.89, 40 s).
  *
  * Timeline reconstructed from a retail sniff (see scratchpad batchA reports):
- *  - quest accept phases the player into 171 + 170 (harbor + staging merged),
- *  - the dock conversation loop (~318 s == transport period) is anchored to the
- *    ship's dock arrivals/departures,
+ *  - phase_area applies the dock phases while the quest is in the log,
+ *  - the transport maintains the passenger's phase across area changes,
+ *  - dock conversations follow actual ship arrivals and departures,
  *  - at the wreck stop every quest player runs a personal grab chain:
  *    69459 summon tentacle -> 69460 ride -> 69522 summon submerge bunny ->
  *    69523 ride / 69524 phase 179 -> seat shuffles 75647/75711 -> Erunak
@@ -208,8 +208,7 @@ enum IntroTexts
 enum IntroEvents
 {
     // ship controller (40559)
-    EVENT_PHASE_PULSE               = 1,
-    EVENT_MACK_BOARDING,
+    EVENT_MACK_BOARDING             = 1,
     EVENT_BUDD_SAILING,
     EVENT_TAYLOR_SPEECH,
     EVENT_CHAOS_START,
@@ -288,8 +287,6 @@ enum IntroPoints
 
 enum IntroPhases
 {
-    PHASE_HARBOR                    = 171,
-    PHASE_SHIP                      = 170,
     PHASE_WRECK                     = 179
 };
 
@@ -480,8 +477,7 @@ void FinishIntroArrival(Player* player)
     player->CastSpell(player, SPELL_INTRO_INVIS, true);
     player->CastSpell(player, SPELL_QUEST_INVIS_DETECT_ERUNAK, true);
 
-    PhasingHandler::RemovePhase(player, PHASE_HARBOR, false);
-    PhasingHandler::RemovePhase(player, PHASE_SHIP, true);
+    player->RemoveAurasDueToSpell(SPELL_PHASE_1_INTRO_AURA);
 
     if (player->GetTeam() == ALLIANCE)
         player->CastSpell(player, SPELL_TELEPORT_ALLIANCE_PLAYER, true);
@@ -612,22 +608,12 @@ public:
         if (questId != QUEST_CALL_OF_DUTY_A && questId != QUEST_CALL_OF_DUTY_H)
             return;
 
-        switch (player->GetQuestStatus(questId))
-        {
-            case QUEST_STATUS_INCOMPLETE:
-            case QUEST_STATUS_COMPLETE:
-                // Harbor (171) and staging/ship (170) merged - retail swaps
-                // 171 -> 170 when the player walks onto the pier (proximity
-                // trigger not captured in the sniff). Acceptable simplification.
-                PhasingHandler::AddPhase(player, PHASE_HARBOR, false);
-                PhasingHandler::AddPhase(player, PHASE_SHIP, true);
-                break;
-            default: // NONE (abandoned) or REWARDED
-                PhasingHandler::RemovePhase(player, PHASE_HARBOR, false);
-                PhasingHandler::RemovePhase(player, PHASE_SHIP, true);
-                player->RemoveAurasDueToSpell(SPELL_PHASE_1_INTRO_AURA);
-                break;
-        }
+        // The dock phases belong to phase_area. Re-evaluate their quest
+        // conditions immediately, including when abandoning at the pier.
+        if (!IsOnIntroQuest(player))
+            player->RemoveAurasDueToSpell(SPELL_PHASE_1_INTRO_AURA);
+
+        PhasingHandler::OnConditionChange(player);
     }
 
     void OnPlayerLogout(Player* player) override
@@ -660,10 +646,7 @@ public:
         }
 
         if (IsOnIntroQuest(player))
-        {
-            PhasingHandler::AddPhase(player, PHASE_HARBOR, false);
-            PhasingHandler::AddPhase(player, PHASE_SHIP, true);
-        }
+            PhasingHandler::OnConditionChange(player);
     }
 };
 
@@ -693,13 +676,17 @@ protected:
 public:
     void OnUpdate(Transport* transport, uint32 diff) override
     {
-        if (!transport->FindMap())
+        if (!transport->IsInWorld())
             return;
 
         _checkTimer += diff;
         if (_checkTimer < 500)
             return;
         _checkTimer = 0;
+
+        for (WorldObject* passenger : transport->GetPassengers())
+            if (Player* player = passenger->ToPlayer())
+                RefreshShipPhase(player);
 
         float distDock = DistanceTo(transport, _dockMapId, _dockPos);
         float distWreck = DistanceTo(transport, 0, WreckStopPos);
@@ -767,16 +754,26 @@ public:
 
     void OnAddPassenger(Transport* /*transport*/, Player* player) override
     {
-        // Safety net: guarantee ship-phase visibility for quest players who
-        // board (covers relogs and players sharing another player's ship view).
-        if (IsOnIntroQuest(player))
-        {
-            PhasingHandler::AddPhase(player, PHASE_HARBOR, false);
-            PhasingHandler::AddPhase(player, PHASE_SHIP, true);
-        }
+        RefreshShipPhase(player);
     }
 
 private:
+    void RefreshShipPhase(Player* player) const
+    {
+        // A phase aura survives OnAreaChange on the open sea. Apply it
+        // immediately on boarding, then refresh only actual quest riders.
+        if (GetIntroQuestId(player) != _questId || !IsOnIntroQuest(player) || player->HasAura(SPELL_SUBMERGE_BUNNY_PHASE))
+            return;
+
+        if (Aura* aura = player->GetAura(SPELL_PHASE_1_INTRO_AURA))
+        {
+            if (aura->GetDuration() <= 15 * IN_MILLISECONDS)
+                aura->RefreshDuration();
+        }
+        else
+            player->AddAura(SPELL_PHASE_1_INTRO_AURA, player);
+    }
+
     static float DistanceTo(Transport* transport, uint32 mapId, Position const& pos)
     {
         if (transport->GetMapId() != mapId)
@@ -888,17 +885,12 @@ public:
 
 /*######
 ## npc_vashjir_ship_controller - 40559 "Ship to Vashj'ir Phase Caster Bunny"
-## Keeps riders in phase 170 (75633 pulse) and runs all shipboard timelines.
+## Runs the shipboard timelines.
 ######*/
 
 struct npc_vashjir_ship_controller : public PassiveAI
 {
     npc_vashjir_ship_controller(Creature* creature) : PassiveAI(creature), _mackLine(0), _buddLine(0), _taylorLine(0), _shakeCount(0) { }
-
-    void Reset() override
-    {
-        _events.ScheduleEvent(EVENT_PHASE_PULSE, 2s);
-    }
 
     void SetData(uint32 id, uint32 value) override
     {
@@ -939,12 +931,6 @@ struct npc_vashjir_ship_controller : public PassiveAI
         {
             switch (eventId)
             {
-                case EVENT_PHASE_PULSE:
-                    // A261 PhaseId 170, 20 s - keeps everyone aboard in the ship phase
-                    // (conditions restrict the implicit entry target to players).
-                    me->CastSpell(nullptr, SPELL_PHASE_1_INTRO_AURA, true);
-                    _events.ScheduleEvent(EVENT_PHASE_PULSE, Milliseconds(4500));
-                    break;
                 case EVENT_MACK_BOARDING:
                     if (Creature* mack = FindCrew(NPC_MACK_FEARSEN))
                         sCreatureTextMgr->SendChat(mack, TEXT_MACK_BOARDING_0 + _mackLine);
@@ -1492,8 +1478,6 @@ struct npc_vashjir_submerge_bunny : public PassiveAI
                     // (no "Submerge Bunny Phase - Horde" spell exists in 4.3.4).
                     player->CastSpell(player, SPELL_SUBMERGE_BUNNY_PHASE, true);
                     player->RemoveAurasDueToSpell(SPELL_PHASE_1_INTRO_AURA);
-                    PhasingHandler::RemovePhase(player, PHASE_HARBOR, false);
-                    PhasingHandler::RemovePhase(player, PHASE_SHIP, true);
                     _events.ScheduleEvent(EVENT_BUNNY_DESCEND, 4s);
                     break;
                 case EVENT_BUNNY_DESCEND:
