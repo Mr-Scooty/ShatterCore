@@ -117,6 +117,7 @@ struct boss_forgemaster_throngus : public BossAI
 
     void JustDied(Unit* killer) override
     {
+        ClearPlayerEffects();
         _JustDied();
         Talk(SAY_DEATH, killer);
         summons.DespawnAll();
@@ -125,6 +126,7 @@ struct boss_forgemaster_throngus : public BossAI
 
     void EnterEvadeMode(EvadeReason /*why*/) override
     {
+        ClearPlayerEffects();
         _EnterEvadeMode();
         summons.DespawnAll();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
@@ -139,12 +141,25 @@ struct boss_forgemaster_throngus : public BossAI
             {
                 std::unordered_set<int8> availableWeaponSet = { WEAPON_PERSONAL_PHALANX, WEAPON_MACE, WEAPON_DUAL_BLADES };
 
+                // Normal uses all three weapons in random order before starting a new set.
+                if (!IsHeroic())
+                {
+                    if (_usedWeapons.size() == availableWeaponSet.size())
+                        _usedWeapons.clear();
+
+                    for (int8 weapon : _usedWeapons)
+                        availableWeaponSet.erase(weapon);
+                }
+
                 if (_lastWeapon != WEAPON_TO_BE_DECIDED)
                     availableWeaponSet.erase(_lastWeapon);
 
                 uint8 selectedWeapon = Trinity::Containers::SelectRandomContainerElement(availableWeaponSet);
 
                 _lastWeapon = selectedWeapon;
+                if (!IsHeroic())
+                    _usedWeapons.insert(selectedWeapon);
+
                 switch (selectedWeapon)
                 {
                     case WEAPON_PERSONAL_PHALANX:
@@ -244,7 +259,7 @@ struct boss_forgemaster_throngus : public BossAI
                     {
                         summons.DespawnEntry(NPC_FIXATE_STALKER);
                         DoCastAOE(SPELL_PERSONAL_PHALANX_SUMMON_FIXATE_TRIGGER, true);
-                        events.Repeat(8s + 500ms);
+                        events.Repeat(IsHeroic() ? 8s + 500ms : 10s);
                     }
                     break;
                 case EVENT_FIXATE_EFFECT:
@@ -264,7 +279,9 @@ struct boss_forgemaster_throngus : public BossAI
                 case EVENT_IMPALING_SLAM:
                     if (me->GetUInt32Value(UNIT_VIRTUAL_ITEM_SLOT_ID) == WEAPON_MODEL_MACE)
                     {
-                        if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, NonTankTargetSelector(me, true)))
+                        Unit* target = IsHeroic() ? SelectTarget(SELECT_TARGET_RANDOM, 0, NonTankTargetSelector(me, true))
+                            : SelectTarget(SELECT_TARGET_RANDOM, 0, 60.0f, true, false);
+                        if (target)
                             DoCast(target, SPELL_IMPALING_SLAM);
                         events.Repeat(15s + 500ms);
                     }
@@ -275,12 +292,39 @@ struct boss_forgemaster_throngus : public BossAI
         }
         DoMeleeAttackIfReady();
     }
+
 private:
+    void ClearPlayerEffects()
+    {
+        if (IsHeroic())
+            return;
+
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_IMPALING_SLAM);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DISORIENTING_ROAR);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_GLANCING_BLOWS);
+    }
+
     int8 _lastWeapon;
+    std::unordered_set<int8> _usedWeapons;
 };
+
+static void FilterThrongusTargets(Unit* boss, std::list<WorldObject*>& targets)
+{
+    targets.remove_if([boss](WorldObject* object)
+    {
+        Player* player = object->ToPlayer();
+        return !player || !player->IsAlive() || !boss->IsEngagedBy(player) || !boss->IsWithinDistInMap(player, 100.0f);
+    });
+}
 
 class spell_throngus_mighty_stomp : public SpellScript
 {
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        if (!GetCaster()->GetMap()->IsHeroic())
+            FilterThrongusTargets(GetCaster(), targets);
+    }
+
     void HandleHit(SpellEffIndex effIndex)
     {
         PreventHitEffect(effIndex);
@@ -290,6 +334,7 @@ class spell_throngus_mighty_stomp : public SpellScript
 
     void Register()
     {
+        OnObjectAreaTargetSelect.Register(&spell_throngus_mighty_stomp::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
         OnEffectHitTarget.Register(&spell_throngus_mighty_stomp::HandleHit, EFFECT_0, SPELL_EFFECT_FORCE_CAST);
     }
 };
@@ -333,6 +378,25 @@ class spell_throngus_flame_arrow_barrage : public SpellScript
     }
 };
 
+// 74944 - Flaming Arrow. The archers in the windows are not on the
+// boss threat list and the spell has a map-wide search radius.
+class spell_throngus_flaming_arrow : public SpellScript
+{
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        InstanceScript* instance = GetCaster()->GetInstanceScript();
+        if (Creature* boss = instance ? instance->GetCreature(DATA_FORGEMASTER_THRONGUS) : nullptr)
+            FilterThrongusTargets(boss, targets);
+        else
+            targets.clear();
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_throngus_flaming_arrow::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
+    }
+};
+
 class spell_throngus_personal_phalanx : public AuraScript
 {
     void AfterApply(AuraEffect const* aurEff, AuraEffectHandleModes /*mode*/)
@@ -368,6 +432,9 @@ class spell_throngus_personal_phalanx_aoe : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
+        if (!GetCaster()->GetMap()->IsHeroic())
+            FilterThrongusTargets(GetCaster(), targets);
+
         if (targets.empty())
             return;
 
@@ -448,7 +515,7 @@ class spell_throngus_impaling_slam : public AuraScript
 {
     void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
-        // @todo: this should be handled by a serverside spell
+        // The missing serverside trigger is replaced by the ride for the duration of this aura.
         if (Unit* caster = GetCaster())
             if (Unit* target = GetTarget())
                 target->CastSpell(caster, VEHICLE_SPELL_RIDE_HARDCODED, true);
@@ -457,7 +524,7 @@ class spell_throngus_impaling_slam : public AuraScript
     void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         Unit* target = GetTarget();
-        if (target->GetVehicleBase())
+        if (Unit* vehicle = target->GetVehicleBase(); vehicle && (target->GetMap()->IsHeroic() || vehicle->GetGUID() == GetCasterGUID()))
             target->ExitVehicle();
     }
 
@@ -477,6 +544,7 @@ void AddSC_boss_forgemaster_throngus()
     RegisterSpellScript(spell_throngus_mighty_stomp);
     RegisterSpellScript(spell_throngus_pick_weapon);
     RegisterSpellScript(spell_throngus_flame_arrow_barrage);
+    RegisterSpellScript(spell_throngus_flaming_arrow);
     RegisterSpellScript(spell_throngus_personal_phalanx);
     RegisterSpellScript(spell_throngus_personal_phalanx_aoe);
     RegisterSpellScript(spell_throngus_burning_dual_blades);
