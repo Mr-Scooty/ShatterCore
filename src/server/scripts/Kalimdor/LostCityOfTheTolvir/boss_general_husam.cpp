@@ -207,6 +207,14 @@ struct boss_general_husam : public BossAI
         if (!UpdateVictim())
             return;
 
+        // A dodge around a pillar can briefly break the chase path. If the
+        // tank steps straight back into reach, no new path is requested to
+        // clear the failure before the evade timer runs out.
+        if (!IsHeroic() && me->CanNotReachTarget())
+            if (Unit* victim = me->GetVictim())
+                if (me->IsWithinMeleeRange(victim) && victim->isInAccessiblePlaceFor(me) && me->IsWithinLOSInMap(victim))
+                    me->SetCannotReachTarget(false);
+
         events.Update(diff);
 
         if (me->HasUnitState(UNIT_STATE_CASTING))
