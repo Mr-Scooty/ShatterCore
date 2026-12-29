@@ -162,6 +162,7 @@ uint32 LootStore::LoadLootTable()
         }
 
         LootStoreItem* storeitem = new LootStoreItem(item, reference, chance, needsquest, iscurrency, lootmode, groupid, mincount, maxcount);
+        storeitem->is_container_currency = iscurrency && this == &LootTemplates_Item;
 
         if (!storeitem->IsValid(*this, entry)) // Validity checks
         {

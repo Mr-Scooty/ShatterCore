@@ -38,6 +38,7 @@ struct TC_GAME_API LootStoreItem
     uint16  lootmode;
     bool    needs_quest : 1;                                // quest drop (quest is required for item to drop)
     bool    is_currency : 1;                                // currency loot (entry is currency instead of an item)
+    bool    is_container_currency : 1 = false;              // item containers credit currency when first opened
     uint8   groupid     : 7;
     uint8   mincount;                                       // mincount for drop items
     uint8   maxcount;                                       // max drop count for the item mincount or Ref multiplicator

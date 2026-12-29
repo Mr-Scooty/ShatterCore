@@ -166,9 +166,20 @@ void Loot::AddItem(LootStoreItem const& item)
         uint32 totalCap = currency->MaxQty > 0 ? currency->MaxQty : 1;
         uint32 count = urand(item.mincount, item.maxcount);
 
-        // SPELL_AURA_MOD_CURRENCY_CATEGORY_GAIN_PCT bonus
+        // Convert whole points before applying bonuses so fractional gains survive.
+        if (item.is_container_currency && currency->GetFlags().HasFlag(CurrencyTypeFlags::Uses1To100ScalarForDisplay))
+            count *= CURRENCY_PRECISION;
+
         if (player)
             count *= player->GetTotalAuraMultiplierByMiscValue(SPELL_AURA_MOD_CURRENCY_CATEGORY_GAIN_PCT, currency->CategoryID);
+
+        // Containers roll once on first open. Only physical items are persisted for later looting.
+        if (item.is_container_currency)
+        {
+            if (player && LootItem(item).AllowedForPlayer(player))
+                player->ModifyCurrency(item.itemid, count);
+            return;
+        }
 
         uint32 stacks = count / totalCap + ((count % totalCap) ? 1 : 0);
 
