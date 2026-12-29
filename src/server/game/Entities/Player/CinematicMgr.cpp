@@ -88,6 +88,8 @@ void CinematicMgr::EndCinematic()
                 player->SetViewpoint(m_CinematicObject, false);
 
         m_CinematicObject->AddObjectToRemoveList();
+        // Another cinematic may end before the client starts its camera.
+        m_CinematicObject = nullptr;
     }
 }
 
