@@ -25,6 +25,8 @@
 #include "InstanceScript.h"
 #include "Map.h"
 #include "MotionMaster.h"
+#include "MoveSplineInit.h"
+#include "PathGenerator.h"
 #include "grim_batol.h"
 
 namespace GrimBatol::GeneralUmbriss
@@ -194,6 +196,49 @@ struct boss_general_umbriss : public BossAI
     {
         if (!IsHeroic() && spell->Id == SPELL_BLITZ_DAMAGE)
             PauseChaseForKnockback(me, target, scheduler);
+    }
+
+    // A Blitz across the landing can put the usual chase destination
+    // (one combat reach from the tank) on the edge of a blocked polygon.
+    // Follow a complete path to the tank, stopping at melee range. Keep
+    // the original chase underneath so it resumes if the tank moves.
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (IsHeroic() || type != POINT_MOTION_TYPE || id != EVENT_CHARGE)
+            return;
+
+        // Wait for the charge movement generator to finish before
+        // starting the return trip, ahead of the next chase update.
+        scheduler.Schedule(Milliseconds(1), [this](TaskContext)
+        {
+            ReturnToTank();
+        });
+    }
+
+    void ReturnToTank()
+    {
+        Unit* victim = me->GetVictim();
+        if (!victim || me->GetMotionMaster()->GetCurrentMovementGeneratorType() != CHASE_MOTION_TYPE ||
+            victim->IsFalling() || std::abs(me->GetPositionZ() - victim->GetPositionZ()) > 2.0f ||
+            !victim->isInAccessiblePlaceFor(me) || !me->IsWithinLOSInMap(victim))
+            return;
+
+        if (!me->IsWithinMeleeRange(victim))
+        {
+            PathGenerator path(me);
+            if (!path.CalculatePath(me->GetPosition(), victim->GetPosition()) ||
+                path.GetPathType() != PATHFIND_NORMAL || path.GetPath().size() < 2)
+                return;
+
+            path.ShortenPathUntilDist(path.GetEndPosition(), me->GetCombatReach() + victim->GetCombatReach());
+            Movement::MoveSplineInit move(me);
+            move.MovebyPath(path.GetPath());
+            move.SetWalk(false);
+            move.SetFacing(victim);
+            me->GetMotionMaster()->LaunchMoveSpline(std::move(move), 0, MOTION_SLOT_CONTROLLED);
+        }
+
+        me->SetCannotReachTarget(false);
     }
 
     void UpdateAI(uint32 diff) override
