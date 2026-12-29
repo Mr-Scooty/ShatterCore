@@ -117,6 +117,45 @@ class instance_lost_city_of_the_tolvir : public InstanceMapScript
                 }
             }
 
+            bool GetPlatformPath(WorldObject const* mover, Position const& from, Position const& to,
+                std::vector<Position>& path) const override
+            {
+                // The navmesh runs on the street 35 yards below the platform.
+                // Stay on the open deck, including the six landing projections.
+                Position const center{ -10948.60f, -1400.09f, 35.6f };
+                if (instance->IsHeroic() || std::abs(from.GetPositionZ() - center.GetPositionZ()) > 4.0f ||
+                    std::abs(to.GetPositionZ() - center.GetPositionZ()) > 4.0f ||
+                    from.GetExactDist2d(center) > 54.0f || to.GetExactDist2d(center) > 54.0f || !IsSiamatEnabled())
+                    return false;
+
+                // Trace the slope at the rim rather than taking a chord through
+                // the deck. No floor or no line of sight means no shortcut.
+                auto const& phase = mover->GetPhaseShift();
+                uint32 steps = std::max(1u, uint32(std::ceil(from.GetExactDist2d(to) / 2.0f)));
+                path.reserve(steps + 1);
+                for (uint32 i = 0; i <= steps; ++i)
+                {
+                    float x = from.GetPositionX() + (to.GetPositionX() - from.GetPositionX()) * i / steps;
+                    float y = from.GetPositionY() + (to.GetPositionY() - from.GetPositionY()) * i / steps;
+                    float floor = instance->GetGameObjectFloor(phase, x, y, center.GetPositionZ() + 4.0f, 8.0f);
+                    if (!std::isfinite(floor) || std::abs(floor - center.GetPositionZ()) > 3.0f)
+                        return false;
+
+                    if (!path.empty())
+                    {
+                        Position const& prev = path.back();
+                        if (std::abs(floor - prev.GetPositionZ()) > 2.5f ||
+                            !instance->isInLineOfSight(phase, prev.GetPositionX(), prev.GetPositionY(), prev.GetPositionZ() + 1.5f,
+                                x, y, floor + 1.5f, LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing))
+                            return false;
+                    }
+
+                    path.emplace_back(x, y, floor);
+                }
+
+                return true;
+            }
+
             void OnCreatureCreate(Creature* creature) override
             {
                 InstanceScript::OnCreatureCreate(creature);
