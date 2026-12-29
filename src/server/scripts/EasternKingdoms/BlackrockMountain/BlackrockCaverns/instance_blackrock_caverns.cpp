@@ -97,6 +97,20 @@ class instance_blackrock_caverns : public InstanceMapScript
                 if (type == DATA_RAZ_LAST_AREA_INDEX)
                     return _lastRazAreaIndex;
 
+                if (type == DATA_OBSIDIUS_WARDENS_DEFEATED)
+                {
+                    // These seven members of the final formation notify
+                    // Obsidius on death. An unloaded spawn is only dead
+                    // if the instance has its saved respawn time.
+                    for (uint32 spawnId : ObsidiusWardens)
+                    {
+                        Creature* warden = instance->GetCreatureBySpawnId(spawnId);
+                        if (warden ? warden->IsAlive() : !instance->GetCreatureRespawnTime(spawnId))
+                            return false;
+                    }
+                    return true;
+                }
+
                 return 0;
             }
 

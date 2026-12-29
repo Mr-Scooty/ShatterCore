@@ -28,6 +28,9 @@ constexpr char const* DataHeader = "BRC";
 
 uint32 const EncounterCount             = 5;
 
+// Only this formation guards Obsidius. Other wardens patrol the forge.
+constexpr uint32 ObsidiusWardens[] = { 361819, 361820, 361821, 361822, 361823, 361824, 361825 };
+
 enum BRCDataTypes
 {
     // Encounters
@@ -39,7 +42,8 @@ enum BRCDataTypes
 
     // Additional Data
     DATA_RAZ_THE_CRAZED             = 5,
-    DATA_RAZ_LAST_AREA_INDEX        = 6
+    DATA_RAZ_LAST_AREA_INDEX        = 6,
+    DATA_OBSIDIUS_WARDENS_DEFEATED  = 7
 };
 
 enum BRCCreatureIds
@@ -76,6 +80,7 @@ enum BRCCreatureIds
 
     // Generic Creatures
     NPC_TWILIGHT_FLAME_CALLER           = 39708,
+    NPC_TWILIGHT_ELEMENT_WARDEN         = 40017,
     NPC_RAZ_THE_CRAZED                  = 39670,
     NPC_TWILIGHT_PORTAL                 = 51340
 };

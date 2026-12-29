@@ -556,6 +556,7 @@ enum RazTheCrazed
     EVENT_LEAP_OVER_BORER_PACKS,
     EVENT_RESUME_ESCORT,
     EVENT_LEAP_AT_OBSIDIUS,
+    EVENT_ENGAGE_WARDENS,
     EVENT_KILL_RAZ
 };
 
@@ -641,7 +642,12 @@ struct npc_raz_the_crazed : public EscortAI
     void SpellHit(WorldObject* /*caster*/, SpellInfo const* spell) override
     {
         if (spell->Id == SPELL_STOP_HEART)
+        {
+            if (!IsHeroic())
+                me->RemoveAurasDueToSpell(SPELL_AGGRO_NEARBY_TARGETS);
+
             _events.ScheduleEvent(EVENT_KILL_RAZ, 4s);
+        }
     }
 
     void BuildRomoggPath()
@@ -726,9 +732,27 @@ struct npc_raz_the_crazed : public EscortAI
                 case EVENT_LEAP_AT_OBSIDIUS:
                     Talk(SAY_SMASH);
                     DoCastSelf(SPELL_LEAP_AT_OBSIDIUS);
+                    if (!IsHeroic())
+                        _events.ScheduleEvent(EVENT_ENGAGE_WARDENS, 3s);
+                    break;
+                case EVENT_ENGAGE_WARDENS:
+                    // The far side of the formation can load after the
+                    // initial pull. Bring those stragglers into the fight.
+                    if (!_instance->GetData(DATA_OBSIDIUS_WARDENS_DEFEATED))
+                    {
+                        for (uint32 spawnId : ObsidiusWardens)
+                            if (Creature* warden = me->GetMap()->GetCreatureBySpawnId(spawnId))
+                                if (warden->IsAlive() && !warden->IsEngaged())
+                                    warden->AI()->AttackStart(me);
+
+                        _events.Repeat(2s);
+                    }
                     break;
                 case EVENT_KILL_RAZ:
-                    DoCastSelf(SPELL_INSTAKILL_SELF);
+                    if (IsHeroic())
+                        DoCastSelf(SPELL_INSTAKILL_SELF);
+                    else
+                        me->KillSelf();
                     break;
                 default:
                     break;
@@ -758,10 +782,20 @@ class spell_brc_furious_swipe_dummy : public SpellScript
         {
             caster->SetFacingTo(caster->GetAngle(GetHitUnit()));
             caster->SetOrientationTowards(GetHitUnit()); // Update orientation immediately
-            caster->CastSpell(nullptr, SPELL_FURIOUS_SWIPE);
-
-            if (caster->GetMap()->IsHeroic()) // Heroic difficulty casts the spell twice in a row
+            if (caster->GetMap()->IsHeroic())
+            {
                 caster->CastSpell(nullptr, SPELL_FURIOUS_SWIPE);
+                caster->CastSpell(nullptr, SPELL_FURIOUS_SWIPE);
+            }
+            else
+            {
+                // The last wardens can stop 13 yards from Raz. Aim the
+                // cone at the selected enemy and cover their melee reach.
+                CastSpellExtraArgs args(TRIGGERED_NONE);
+                if (GetHitUnit()->GetEntry() == NPC_TWILIGHT_ELEMENT_WARDEN)
+                    args.AddSpellMod(SPELLVALUE_RADIUS_MOD, 12500); // 12 -> 15 yards
+                caster->CastSpell(nullptr, SPELL_FURIOUS_SWIPE, args);
+            }
         }
     }
 
@@ -830,9 +864,22 @@ class at_raz_obsidius_event : public AreaTriggerScript
         bool OnTrigger(Player* player, AreaTriggerEntry const* /*areaTrigger*/)
         {
             if (InstanceScript* instance = player->GetInstanceScript())
-                if (instance->GetData(DATA_RAZ_LAST_AREA_INDEX) == RAZ_AREA_INDEX_CORLA
-                    && instance->GetBossState(DATA_KARSH_STEELBENDER) == DONE)
-                    instance->SetData(DATA_RAZ_LAST_AREA_INDEX, RAZ_AREA_INDEX_OBSIDIUS);
+            {
+                if (instance->GetBossState(DATA_KARSH_STEELBENDER) != DONE || instance->GetBossState(DATA_ASCENDANT_LORD_OBSIDIUS) == DONE)
+                    return true;
+
+                // A party can miss the earlier ledge trigger, or return
+                // after an unload partway through the warden fight.
+                if (player->GetMap()->IsHeroic())
+                {
+                    if (instance->GetData(DATA_RAZ_LAST_AREA_INDEX) != RAZ_AREA_INDEX_CORLA)
+                        return true;
+                }
+                else if (instance->GetBossState(DATA_ROMOGG_BONECRUSHER) != DONE || instance->GetData(DATA_OBSIDIUS_WARDENS_DEFEATED))
+                    return true;
+
+                instance->SetData(DATA_RAZ_LAST_AREA_INDEX, RAZ_AREA_INDEX_OBSIDIUS);
+            }
 
             return true;
         }
