@@ -947,6 +947,8 @@ struct npc_raz_the_crazed : public EscortAI
         }
         else if (_instance->GetData(DATA_RAZ_LAST_AREA_INDEX) == RAZ_AREA_INDEX_CORLA)
         {
+            if (!IsHeroic())
+                me->setActive(true);
             _events.ScheduleEvent(EVENT_LEAP_FROM_LEDGE, 2s);
             BuildCorlaPath();
         }
@@ -967,6 +969,8 @@ struct npc_raz_the_crazed : public EscortAI
     {
         if (action == ACTION_BREAK_OUT_OF_PRISON)
         {
+            if (!IsHeroic())
+                me->setActive(true);
             me->RemoveAurasDueToSpell(SPELL_HIGH_SECURITY_SHADOW_PRISON);
             me->SetDisableGravity(false);
             me->SetHover(false);
@@ -989,13 +993,30 @@ struct npc_raz_the_crazed : public EscortAI
 
     void BuildRomoggPath()
     {
-        for (uint8 i = 0; i < 12; i++)
-            AddWaypoint(i, RazPathRomogg[i].GetPositionX(), RazPathRomogg[i].GetPositionY(), RazPathRomogg[i].GetPositionZ());
+        // Sweep the northern patrol route and the two prison groups
+        // before joining the original path across the first bridge.
+        if (!IsHeroic())
+        {
+            AddWaypoint(0, 211.0f, 937.0f, 191.1f);
+            AddWaypoint(12, 250.6f, 991.2f, 191.0f);
+            AddWaypoint(13, 219.5f, 978.3f, 191.0f);
+            AddWaypoint(14, 186.0f, 958.0f, 190.9f);
+            AddWaypoint(15, 199.0f, 913.0f, 191.0f);
+        }
+
+        for (uint32 i = IsHeroic() ? 0 : 1; i < std::size(RazPathRomogg); ++i)
+        {
+            // Reach the far zealot before turning to jump off the side.
+            if (i == 10 && !IsHeroic())
+                AddWaypoint(i, 406.0f, 949.0f, 194.0f);
+            else
+                AddWaypoint(i, RazPathRomogg[i].GetPositionX(), RazPathRomogg[i].GetPositionY(), RazPathRomogg[i].GetPositionZ());
+        }
     }
 
     void BuildCorlaPath()
     {
-        for (uint8 i = 0; i < 2; i++)
+        for (uint32 i = 0; i < std::size(RazPathCorla); ++i)
             AddWaypoint(i, RazPathCorla[i].GetPositionX(), RazPathCorla[i].GetPositionY(), RazPathCorla[i].GetPositionZ());
     }
 
@@ -1005,7 +1026,8 @@ struct npc_raz_the_crazed : public EscortAI
         {
             SetEscortPaused(true);
             _events.ScheduleEvent(EVENT_FACE_TO_THE_SIDE, 1s);
-            me->DespawnOrUnsummon(12s);
+            if (IsHeroic())
+                me->DespawnOrUnsummon(12s);
         }
         else if (id == 1 && _instance->GetData(DATA_RAZ_LAST_AREA_INDEX) == RAZ_AREA_INDEX_CORLA)
             _events.ScheduleEvent(EVENT_LEAP_OVER_BORER_PACKS, 1s);
@@ -1037,6 +1059,12 @@ struct npc_raz_the_crazed : public EscortAI
                         _events.Repeat(1s);
                     break;
                 case EVENT_FACE_TO_THE_SIDE:
+                    // His proximity aura can miss the last zealot between
+                    // pulses. Finish the fight before committing to the jump.
+                    if (!IsHeroic() && !me->IsEngaged())
+                        if (Creature* zealot = me->FindNearestCreature(NPC_EVOLVED_TWILIGHT_ZEALOT, 20.0f))
+                            AttackStart(zealot);
+
                     if (!me->IsEngaged())
                     {
                         me->SetFacingTo(5.061455f);
@@ -1049,6 +1077,8 @@ struct npc_raz_the_crazed : public EscortAI
                     if (!me->IsEngaged())
                     {
                         DoCastSelf(SPELL_LEAP_FROM_BRIDGE);
+                        if (!IsHeroic())
+                            me->DespawnOrUnsummon(10s);
                         _events.ScheduleEvent(EVENT_RESUME_ESCORT, 500ms);
                     }
                     else
@@ -1117,6 +1147,12 @@ class spell_brc_furious_swipe_dummy : public SpellScript
     {
         if (Unit* caster = GetCaster())
         {
+            // Furious Swipe stuns Raz for a second. Pause the current
+            // waypoint before the stun stops its spline, so the escort
+            // resumes that leg even when the victim dies on the first hit.
+            if (!caster->GetMap()->IsHeroic() && caster->GetMotionMaster()->GetCurrentMovementGeneratorType() == WAYPOINT_MOTION_TYPE)
+                caster->PauseMovement(1000, MOTION_SLOT_IDLE);
+
             caster->SetFacingTo(caster->GetAngle(GetHitUnit()));
             caster->SetOrientationTowards(GetHitUnit()); // Update orientation immediately
             if (caster->GetMap()->IsHeroic())
@@ -1126,10 +1162,11 @@ class spell_brc_furious_swipe_dummy : public SpellScript
             }
             else
             {
-                // The last wardens can stop 13 yards from Raz. Aim the
-                // cone at the selected enemy and cover their melee reach.
+                // The swipe selector includes combat reach. Casters and
+                // drakonids can be selected beyond the 12-yard cone, so
+                // Raz would repeatedly stun himself without hitting them.
                 CastSpellExtraArgs args(TRIGGERED_NONE);
-                if (GetHitUnit()->GetEntry() == NPC_TWILIGHT_ELEMENT_WARDEN)
+                if (caster->GetExactDist2d(GetHitUnit()) > 12.0f || GetHitUnit()->GetEntry() == NPC_TWILIGHT_ELEMENT_WARDEN)
                     args.AddSpellMod(SPELLVALUE_RADIUS_MOD, 12500); // 12 -> 15 yards
                 caster->CastSpell(nullptr, SPELL_FURIOUS_SWIPE, args);
             }

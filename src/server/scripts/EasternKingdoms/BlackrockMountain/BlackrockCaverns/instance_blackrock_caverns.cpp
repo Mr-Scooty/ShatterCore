@@ -21,6 +21,7 @@
 #include "Creature.h"
 #include "CreatureAI.h"
 #include "Map.h"
+#include "Player.h"
 
 namespace BlackrockCaverns
 {
@@ -136,6 +137,30 @@ class instance_blackrock_caverns : public InstanceMapScript
                     SaveToDB();
             }
 
+            void Update(uint32 diff) override
+            {
+                if (instance->IsHeroic() || _lastRazAreaIndex != RAZ_AREA_INDEX_ROMOGG ||
+                    GetBossState(DATA_CORLA_HERALD_OF_TWILIGHT) != DONE)
+                    return;
+
+                // Trigger 6014 is a narrow box high on the descending ramp.
+                // Catch parties that reach the bridge without crossing it.
+                if (_bridgeCheckTimer > diff)
+                {
+                    _bridgeCheckTimer -= diff;
+                    return;
+                }
+
+                _bridgeCheckTimer = 1000;
+                for (auto const& ref : instance->GetPlayers())
+                    if (Player* player = ref.GetSource())
+                        if (player->IsAlive() && !player->IsGameMaster() && player->IsInDist(410.0f, 816.0f, 104.0f, 22.0f))
+                        {
+                            SetData(DATA_RAZ_LAST_AREA_INDEX, RAZ_AREA_INDEX_CORLA);
+                            break;
+                        }
+            }
+
             void WriteSaveDataMore(std::ostringstream& data) override
             {
                 data << _lastRazAreaIndex;
@@ -158,6 +183,7 @@ class instance_blackrock_caverns : public InstanceMapScript
 
         private:
             uint32 _lastRazAreaIndex;
+            uint32 _bridgeCheckTimer = 0;
         };
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override
