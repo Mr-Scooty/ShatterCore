@@ -776,6 +776,37 @@ class spell_slipstream : public SpellScript
     }
 };
 
+// 87765 - Lightning Lash
+// The channel searches again on each pulse. Its dummy effect contains
+// the spell for one bolt, not a damage amount for every target in range.
+class spell_vp_lightning_lash : public SpellScript
+{
+    bool Validate(SpellInfo const* spellInfo) override
+    {
+        return ValidateSpellInfo({ uint32(spellInfo->Effects[EFFECT_0].BasePoints) });
+    }
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        targets.remove_if([this](WorldObject* target)
+        {
+            return !GetCaster()->IsInCombatWith(target->ToUnit());
+        });
+        Trinity::Containers::RandomResize(targets, 1);
+    }
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        GetCaster()->CastSpell(GetHitUnit(), uint32(GetEffectValue()), true);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_vp_lightning_lash::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
+        OnEffectHitTarget.Register(&spell_vp_lightning_lash::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
 // 87726 - Grounding Field
 class spell_grounding_field : public SpellScript
 {
@@ -920,6 +951,7 @@ void AddSC_vortex_pinnacle()
     RegisterSpellScript(spell_vp_howling_gale);
     RegisterSpellScript(spell_vp_howling_gale_knockback);
     RegisterSpellScript(spell_slipstream);
+    RegisterSpellScript(spell_vp_lightning_lash);
     RegisterSpellScript(spell_grounding_field);
     RegisterSpellScript(spell_skyfall);
     RegisterSpellScript(spell_vp_healing_well);
