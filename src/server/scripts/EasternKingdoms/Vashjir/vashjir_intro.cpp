@@ -211,12 +211,18 @@ enum IntroTexts
     TEXT_ERUNAK_HOLD_ON             = 1
 };
 
+enum IntroBroadcastTexts
+{
+    BROADCAST_NAZGRIM_SPEECH_FIRST  = 43095, // 43095..43102
+    BROADCAST_NAZGRIM_SPEECH_LAST   = 43102,
+    BROADCAST_MACK_HORDE_BOARDING   = 43106  // 43106..43109
+};
+
 enum IntroEvents
 {
     // ship controller (40559)
     EVENT_MACK_BOARDING             = 1,
     EVENT_BUDD_SAILING,
-    EVENT_TAYLOR_SPEECH,
     EVENT_CHAOS_START,
     EVENT_CHAOS_GRABS_PIRATES,
     EVENT_CHAOS_SHAKE,
@@ -483,7 +489,9 @@ void FinishIntroArrival(Player* player)
     player->CastSpell(player, SPELL_POST_SEA_MONSTER_BINDING, true);
     player->CastSpell(player, SPELL_WAKE_UP_DEAD, true);
     // Erunak detection is applied by spell_area after entering the cave.
-    player->CastSpell(player, player->GetTeam() == ALLIANCE ? SPELL_INTRO_INVIS : SPELL_IMMORTAL_COIL_INVIS_SELF, true);
+    // The Horde spell is restricted to the destination area. Apply the
+    // aura directly during the transfer from the underwater scene.
+    player->AddAura(player->GetTeam() == ALLIANCE ? SPELL_INTRO_INVIS : SPELL_IMMORTAL_COIL_INVIS_SELF, player);
 
     player->RemoveAurasDueToSpell(SPELL_PHASE_1_INTRO_AURA);
 
@@ -690,7 +698,8 @@ protected:
         explicit Voyage(size_t crewSize) : CrewGuids(crewSize) { }
 
         std::vector<ObjectGuid> CrewGuids;
-        ObjectGuid ControllerGuid;
+        uint32 SpeechTimer = 0;
+        uint8 SpeechLine = 0;
         ShipState State = SHIP_STATE_SAILING;
         uint32 CheckTimer = 0;
     };
@@ -702,7 +711,15 @@ public:
         // reappears. Wait for a new position before processing the next leg.
         Voyage& voyage = mapId == _dockMapId ? _home : _overseas;
         if (voyage.State == SHIP_STATE_INACTIVE)
+        {
             voyage.State = SHIP_STATE_SAILING;
+            // Nazgrim speaks on the Eastern Kingdoms leg, after the crossing.
+            if (mapId != _dockMapId)
+            {
+                voyage.SpeechLine = 0;
+                voyage.SpeechTimer = 18 * IN_MILLISECONDS;
+            }
+        }
     }
 
     void OnUpdate(Transport* transport, uint32 diff) override
@@ -717,6 +734,7 @@ public:
         voyage.CheckTimer += diff;
         if (voyage.CheckTimer < 500)
             return;
+        uint32 elapsed = voyage.CheckTimer;
         voyage.CheckTimer = 0;
 
         bool hasRider = false;
@@ -727,8 +745,11 @@ public:
 
         // Static passengers can be unloaded on grid changes and are always
         // unloaded on a map transfer. Restore the crew for riders on board.
-        if (hasRider && !GetController(transport, voyage))
+        if (hasRider && !GetCrewMember(transport, voyage, NPC_SHIP_CONTROLLER))
             EnsureCrew(transport, voyage);
+
+        if (voyage.SpeechTimer)
+            UpdateSpeech(transport, voyage, elapsed);
 
         float distDock = DistanceTo(transport, _dockMapId, _dockPos);
         float distWreck = DistanceTo(transport, 0, WreckStopPos);
@@ -754,7 +775,7 @@ public:
                 {
                     voyage.State = SHIP_STATE_DOCKED;
                     EnsureCrew(transport, voyage);
-                    if (Creature* controller = GetController(transport, voyage))
+                    if (Creature* controller = GetCrewMember(transport, voyage, NPC_SHIP_CONTROLLER))
                         controller->AI()->SetData(DATA_SHIP_EVENT, SHIP_EVENT_DOCKED);
                     if (Creature* taylor = FindDockTaylor(transport))
                         taylor->AI()->SetData(DATA_SHIP_EVENT, DOCK_EVENT_SHIP_DOCKED);
@@ -766,7 +787,12 @@ public:
                 if (distDock > 30.0f)
                 {
                     voyage.State = SHIP_STATE_DOCK_LEAVING;
-                    if (Creature* controller = GetController(transport, voyage))
+                    if (_questId == QUEST_CALL_OF_DUTY_A)
+                    {
+                        voyage.SpeechLine = 0;
+                        voyage.SpeechTimer = 66 * IN_MILLISECONDS;
+                    }
+                    if (Creature* controller = GetCrewMember(transport, voyage, NPC_SHIP_CONTROLLER))
                         controller->AI()->SetData(DATA_SHIP_EVENT, SHIP_EVENT_VOYAGE);
                     if (Creature* taylor = FindDockTaylor(transport))
                         taylor->AI()->SetData(DATA_SHIP_EVENT, DOCK_EVENT_SHIP_DEPARTED);
@@ -839,17 +865,47 @@ private:
 
             if (TempSummon* summon = transport->SummonPassenger(_crew[i].Entry, _crew[i].Offset, TEMPSUMMON_MANUAL_DESPAWN))
             {
+                // Both factions can reach the same wreck at once.
+                summon->SetReactState(REACT_PASSIVE);
                 voyage.CrewGuids[i] = summon->GetGUID();
-                if (_crew[i].Entry == NPC_SHIP_CONTROLLER)
-                    voyage.ControllerGuid = summon->GetGUID();
             }
         }
     }
 
-    Creature* GetController(Transport* transport, Voyage const& voyage) const
+    Creature* GetCrewMember(Transport* transport, Voyage const& voyage, uint32 entry) const
     {
-        Creature* controller = ObjectAccessor::GetCreature(*transport, voyage.ControllerGuid);
-        return controller && controller->IsInWorld() && controller->GetTransport() == transport ? controller : nullptr;
+        for (size_t i = 0; i < voyage.CrewGuids.size(); ++i)
+            if (_crew[i].Entry == entry)
+                if (Creature* member = ObjectAccessor::GetCreature(*transport, voyage.CrewGuids[i]))
+                    if (member->IsInWorld() && member->GetTransport() == transport)
+                        return member;
+        return nullptr;
+    }
+
+    // Keep the speech on the voyage so unloading a deck actor mid-speech
+    // neither restarts nor cancels the remaining lines.
+    void UpdateSpeech(Transport* transport, Voyage& voyage, uint32 elapsed) const
+    {
+        if (voyage.SpeechTimer > elapsed)
+        {
+            voyage.SpeechTimer -= elapsed;
+            return;
+        }
+
+        uint8 line = voyage.SpeechLine++;
+        if (_questId == QUEST_CALL_OF_DUTY_A)
+        {
+            if (Creature* taylor = GetCrewMember(transport, voyage, NPC_CAPTAIN_TAYLOR))
+                sCreatureTextMgr->SendChat(taylor, TEXT_TAYLOR_CIVILIANS + line);
+            static uint32 const gaps[] = { 10, 5, 7, 8, 7, 7, 7, 7 };
+            voyage.SpeechTimer = line < std::size(gaps) ? gaps[line] * IN_MILLISECONDS : 0;
+        }
+        else
+        {
+            if (Creature* nazgrim = GetCrewMember(transport, voyage, NPC_LEGIONNAIRE_NAZGRIM))
+                nazgrim->Yell(BROADCAST_NAZGRIM_SPEECH_FIRST + line);
+            voyage.SpeechTimer = BROADCAST_NAZGRIM_SPEECH_FIRST + line < BROADCAST_NAZGRIM_SPEECH_LAST ? 7 * IN_MILLISECONDS : 0;
+        }
     }
 
     // The dock captain is a world spawn (not aboard); only exists at Stormwind.
@@ -865,7 +921,7 @@ private:
 
     void OnWreckApproach(Transport* transport, Voyage const& voyage)
     {
-        if (Creature* controller = GetController(transport, voyage))
+        if (Creature* controller = GetCrewMember(transport, voyage, NPC_SHIP_CONTROLLER))
             controller->AI()->SetData(DATA_SHIP_EVENT, SHIP_EVENT_WRECK_APPROACH);
 
         for (WorldObject* passenger : transport->GetPassengers())
@@ -905,7 +961,7 @@ private:
 
         // Deck chaos is cosmetic and runs once per stop (not per player).
         if (anyEligible)
-            if (Creature* controller = GetController(transport, voyage))
+            if (Creature* controller = GetCrewMember(transport, voyage, NPC_SHIP_CONTROLLER))
                 controller->AI()->SetData(DATA_SHIP_EVENT, SHIP_EVENT_WRECK_CHAOS);
     }
 
@@ -938,7 +994,7 @@ public:
 
 struct npc_vashjir_ship_controller : public PassiveAI
 {
-    npc_vashjir_ship_controller(Creature* creature) : PassiveAI(creature), _mackLine(0), _buddLine(0), _taylorLine(0), _shakeCount(0) { }
+    npc_vashjir_ship_controller(Creature* creature) : PassiveAI(creature), _mackLine(0), _buddLine(0), _shakeCount(0) { }
 
     void SetData(uint32 id, uint32 value) override
     {
@@ -953,9 +1009,7 @@ struct npc_vashjir_ship_controller : public PassiveAI
                 break;
             case SHIP_EVENT_VOYAGE:
                 _buddLine = 0;
-                _taylorLine = 0;
                 _events.ScheduleEvent(EVENT_BUDD_SAILING, 8s);
-                _events.ScheduleEvent(EVENT_TAYLOR_SPEECH, 66s); // no-op on the Horde ship (no Taylor aboard)
                 break;
             case SHIP_EVENT_WRECK_APPROACH:
                 if (Creature* adarrah = FindCrew(NPC_ADARRAH))
@@ -981,7 +1035,12 @@ struct npc_vashjir_ship_controller : public PassiveAI
             {
                 case EVENT_MACK_BOARDING:
                     if (Creature* mack = FindCrew(NPC_MACK_FEARSEN))
-                        sCreatureTextMgr->SendChat(mack, TEXT_MACK_BOARDING_0 + _mackLine);
+                    {
+                        if (FindCrew(NPC_LEGIONNAIRE_NAZGRIM))
+                            mack->Say(BROADCAST_MACK_HORDE_BOARDING + _mackLine);
+                        else
+                            sCreatureTextMgr->SendChat(mack, TEXT_MACK_BOARDING_0 + _mackLine);
+                    }
                     if (++_mackLine < 4)
                         _events.ScheduleEvent(EVENT_MACK_BOARDING, _mackLine == 2 ? 7s : 6s);
                     break;
@@ -1009,18 +1068,6 @@ struct npc_vashjir_ship_controller : public PassiveAI
                     if (_buddLine < 4)
                         _events.ScheduleEvent(EVENT_BUDD_SAILING, Seconds(buddGaps[_buddLine]));
                     ++_buddLine;
-                    break;
-                }
-                case EVENT_TAYLOR_SPEECH:
-                {
-                    if (Creature* taylor = FindCrew(NPC_CAPTAIN_TAYLOR))
-                        sCreatureTextMgr->SendChat(taylor, TEXT_TAYLOR_CIVILIANS + _taylorLine);
-                    else
-                        break; // Horde ship
-                    static uint32 const taylorGaps[] = { 10, 5, 7, 8, 7, 7, 7, 7 };
-                    if (_taylorLine < 8)
-                        _events.ScheduleEvent(EVENT_TAYLOR_SPEECH, Seconds(taylorGaps[_taylorLine]));
-                    ++_taylorLine;
                     break;
                 }
 
@@ -1151,7 +1198,6 @@ private:
     EventMap _events;
     uint8 _mackLine;
     uint8 _buddLine;
-    uint8 _taylorLine;
     uint8 _shakeCount;
     std::vector<ObjectGuid> _overboardGuids;
 };
