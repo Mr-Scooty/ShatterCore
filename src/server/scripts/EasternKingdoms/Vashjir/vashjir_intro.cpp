@@ -57,7 +57,7 @@
 #include "TransportMgr.h"
 #include "Vehicle.h"
 #include "vashjir.h"
-#include <array>
+#include <span>
 #include <cmath>
 #include <limits>
 #include <type_traits>
@@ -81,7 +81,7 @@ enum IntroCreatureIds
     NPC_BELINDAH                    = 36821,
     NPC_BUDDS_VEHICLE_BUNNY         = 42202, // water-splash landing pad
 
-    // Stormwind harbor (world-spawned, phases 171/170)
+    // Stormwind Harbor expedition
     NPC_STORMWIND_SOLDIER           = 42021,
     NPC_STORMWIND_RECRUIT_A         = 42022,
     NPC_STORMWIND_RECRUIT_B         = 42059,
@@ -187,6 +187,7 @@ enum IntroTexts
     TEXT_MACK_BUDD_REACT            = 4,
     TEXT_MACK_WHAT_THE              = 5,
     TEXT_MACK_NEVERMIND             = 6,
+    TEXT_MACK_HORDE_BOARDING        = 7, // 7..10
     // 39480 Budd
     TEXT_BUDD_AHOY                  = 0,
     TEXT_BUDD_SAILING               = 1,
@@ -213,16 +214,15 @@ enum IntroTexts
     TEXT_RECRUIT_95_MAKE_WHAT_OUT   = 0,
     TEXT_RECRUIT_95_BEEN_THERE      = 1,
     TEXT_RECRUIT_95_SEE_IT_TOO      = 2,
+    // 43844 Legionnaire Nazgrim
+    TEXT_NAZGRIM_SPEECH_FIRST       = 3,
+    TEXT_NAZGRIM_SPEECH_LAST        = 10,
+    // 44523 Hellscream's Vanguard
+    TEXT_VANGUARD_REEKS             = 25,
+    TEXT_VANGUARD_HUMANS            = 26,
     // 40601 Erunak Stonespeaker (rescuer)
     TEXT_ERUNAK_TO_THE_DEPTHS       = 0,
     TEXT_ERUNAK_HOLD_ON             = 1
-};
-
-enum IntroBroadcastTexts
-{
-    BROADCAST_NAZGRIM_SPEECH_FIRST  = 43095, // 43095..43102
-    BROADCAST_NAZGRIM_SPEECH_LAST   = 43102,
-    BROADCAST_MACK_HORDE_BOARDING   = 43106  // 43106..43109
 };
 
 enum IntroEvents
@@ -325,7 +325,7 @@ struct CrewSlot
 };
 
 // Transport-relative offsets from the sniffed crew manifest; the deck extras
-// use local deck offsets. The Alliance expedition boards separately.
+// use local deck offsets. The expeditions board separately.
 CrewSlot const AllianceCrew[] =
 {
     { NPC_SHIP_CONTROLLER,   {   7.73f, -0.81f,  5.26f, 0.00f } },
@@ -347,13 +347,7 @@ CrewSlot const HordeCrew[] =
     { NPC_ADARRAH,           { -14.88f,  4.36f,  5.62f, 2.13f } },
     { NPC_MACK_FEARSEN,      {  15.46f, -3.40f,  5.15f, 3.11f } },
     { NPC_BUDD,              { -13.18f, -0.03f,  5.66f, 0.00f } },
-    { NPC_CAPTAIN_SAMIR,     {  36.46f,  0.05f, 12.04f, 3.11f } },
-    { NPC_LEGIONNAIRE_NAZGRIM,  { -2.00f,  0.50f,  5.66f, 3.14f } },
-    { NPC_HELLSCREAMS_VANGUARD, { -8.00f,  3.50f,  5.66f, 4.00f } },
-    { NPC_HELLSCREAMS_VANGUARD, {  5.00f, -4.00f,  5.15f, 1.80f } },
-    { NPC_HELLSCREAMS_VANGUARD, {  8.00f,  4.00f,  5.15f, 4.50f } },
-    { NPC_HELLSCREAMS_VANGUARD, {  2.50f,  2.00f,  5.66f, 3.50f } },
-    { NPC_HELLSCREAMS_VANGUARD, { -1.00f,  3.00f,  5.66f, 2.90f } }
+    { NPC_CAPTAIN_SAMIR,     {  36.46f,  0.05f, 12.04f, 3.11f } }
 };
 
 // Each row is one person, in the order they file onto the ship. The pier
@@ -379,7 +373,7 @@ struct ExpeditionMember
     Position Deck;
 };
 
-ExpeditionMember const Expedition[] =
+ExpeditionMember const StormwindExpedition[] =
 {
     { NPC_CAPTAIN_TAYLOR,      { -8286.76f, 1343.75f, 5.31f }, { -8285.7f, 1402.8f, 4.46f, 0.7f }, { -6.0f,  0.0f, 5.39f, 0.0f } },
     { NPC_STORMWIND_RECRUIT_A, { -8296.49f, 1328.95f, 5.31f }, { -8299.6f, 1390.2f, 4.90f, 1.8f }, { -9.5f, -5.2f, 5.48f, 0.8f } },
@@ -396,8 +390,23 @@ ExpeditionMember const Expedition[] =
     { NPC_STAGING_RECRUIT_94,  { -8298.20f, 1333.00f, 5.31f }, { -8301.8f, 1379.9f, 5.31f, 3.7f }, {  0.0f,  4.5f, 5.19f, 4.8f } }
 };
 
+// The same ship model presents its port gangplank to Bladefist Bay.
+// Nazgrim leads five members of Hellscream's Vanguard down the pier.
+ExpeditionMember const BladefistExpedition[] =
+{
+    { NPC_LEGIONNAIRE_NAZGRIM,  { 1430.0f, -4935.0f, 12.0f }, { 1438.8f, -5012.7f, 12.3f, 4.7f }, { -6.0f,  0.0f, 5.39f, 0.0f } },
+    { NPC_HELLSCREAMS_VANGUARD, { 1429.0f, -4936.5f, 12.0f }, { 1432.0f, -5016.1f, 12.3f, 6.1f }, { -8.0f,  3.5f, 5.40f, 4.0f } },
+    { NPC_HELLSCREAMS_VANGUARD, { 1431.0f, -4936.5f, 12.0f }, { 1435.0f, -5016.6f, 12.3f, 3.0f }, {  5.0f, -4.0f, 5.15f, 1.8f } },
+    { NPC_HELLSCREAMS_VANGUARD, { 1429.0f, -4934.0f, 12.0f }, { 1444.0f, -5015.2f, 12.3f, 5.4f }, {  8.0f,  4.0f, 5.12f, 4.5f } },
+    { NPC_HELLSCREAMS_VANGUARD, { 1431.0f, -4934.0f, 12.0f }, { 1446.8f, -5015.3f, 12.3f, 3.6f }, {  2.5f,  2.0f, 5.20f, 3.5f } },
+    { NPC_HELLSCREAMS_VANGUARD, { 1430.0f, -4932.0f, 12.0f }, { 1445.1f, -5017.2f, 12.3f, 1.8f }, { -1.0f,  3.0f, 5.22f, 2.9f } }
+};
+
+ObjectGuid::LowType const BladefistDockTrigger = 9001122;
+Position const BladefistGangplank = { 1440.0f, -5021.7f, 12.3f, 4.71f };
+
 ObjectGuid::LowType const StormwindDockTrigger = 9001056;
-Position const Gangplank = { -8294.0f, 1410.0f, 4.97f, 1.57f };
+Position const StormwindGangplank = { -8294.0f, 1410.0f, 4.97f, 1.57f };
 
 static void MoveOnDeck(Creature* actor, Position const& dest, bool walk, bool boarding = false)
 {
@@ -422,11 +431,24 @@ static void MoveOnDeck(Creature* actor, Position const& dest, bool walk, bool bo
 struct DockLine
 {
     uint16 Offset; // seconds after dock departure
-    DockSpeaker Speaker;
+    uint8 Speaker;
     uint8 Group;
 };
 
-DockLine const DockScript[] =
+// Speaker 0 is Nazgrim. The five soldiers follow in BladefistExpedition order.
+DockLine const VanguardScript[] =
+{
+    {  44, 5,  0 }, {  48, 5,  1 }, {  54, 3,  2 }, {  59, 3,  3 },
+    {  64, 5,  4 }, {  69, 3,  5 }, {  75, 3,  6 },
+    {  88, 1,  7 }, {  94, 1,  8 }, { 101, 2,  9 }, { 105, 2, 10 },
+    { 112, 2, 11 }, { 116, 2, 12 }, { 122, 1, 13 }, { 128, 1, 14 },
+    { 136, 2, 15 },
+    { 154, 3, 16 }, { 159, 3, 17 }, { 165, 4, 18 }, { 170, 4, 19 },
+    { 177, 3, 20 }, { 183, 3, 21 }, { 190, 3, 22 }, { 208, 4, 23 },
+    { 215, 5, 24 }, { 263, 0,  0 }, { 269, 0,  1 }, { 275, 0,  2 }
+};
+
+DockLine const StormwindScript[] =
 {
     // "Why must we ride to battle on a mercenary ship?"
     {  34, SPEAK_RECRUIT_22, 0 },
@@ -465,15 +487,19 @@ DockLine const DockScript[] =
     { 233, SPEAK_RECRUIT_95, TEXT_RECRUIT_95_SEE_IT_TOO }
 };
 
-// The ship and the next contingent waiting in Stormwind coexist on map 0.
+// The ship and the next contingent waiting ashore can coexist.
 // Use the transport's clock for both. A grid loaded halfway through the
 // conversation must not start another five-minute timer or replay old lines.
-class StormwindExpedition
+class BoardingParty
 {
-    using Members = std::array<ObjectGuid, std::size(Expedition)>;
+    using Members = std::vector<ObjectGuid>;
 
 public:
-    void Update(Transport* ship, bool hasRider)
+    explicit BoardingParty(bool alliance) : _alliance(alliance),
+        _members(alliance ? std::span<ExpeditionMember const>(StormwindExpedition) : std::span<ExpeditionMember const>(BladefistExpedition)),
+        _gangplank(alliance ? StormwindGangplank : BladefistGangplank), _pier(_members.size()), _deck(_members.size()) { }
+
+    void Update(Transport* ship, bool hasRider, Position const& dockPos)
     {
         uint32 const period = ship->GetTransportPeriod();
         if (!_departure)
@@ -484,7 +510,7 @@ public:
                     if (segment.Delay)
                     {
                         Optional<Position> pos = route->ComputePosition(segment.SegmentEndArrivalTimestamp, nullptr, nullptr);
-                        if (pos && pos->GetExactDist2d(&AllianceDockPos) < 1.0f)
+                        if (pos && pos->GetExactDist2d(&dockPos) < 1.0f)
                         {
                             _departure = segment.SegmentEndArrivalTimestamp + segment.Delay;
                             _arrival = period - segment.Delay;
@@ -508,17 +534,15 @@ public:
             if ((!hasRider && now > 10 * IN_MILLISECONDS) || now > 190 * IN_MILLISECONDS)
                 Dismiss(ship, _deck);
             else if (hasRider && now < 140 * IN_MILLISECONDS)
-                for (size_t i = 0; i < _deck.size(); ++i)
-                    if (!Get(ship, _deck[i]))
-                        RestorePassenger(ship, i);
+                RestoreDeck(ship);
         }
 
         // A shore-side summoner supplies phase 170 before the first create
         // packet. There is no reason to keep the pier grid loaded at sea.
-        if (Creature* dock = ship->GetMap()->GetCreatureBySpawnId(StormwindDockTrigger))
+        if (Creature* dock = ship->GetMap()->GetCreatureBySpawnId(_alliance ? StormwindDockTrigger : BladefistDockTrigger))
         {
             if (dock->SelectNearestPlayer(180.0f))
-                UpdatePier(ship, dock, now);
+                UpdatePier(ship, dock, now, dockPos);
             else
                 Dismiss(ship, _pier);
         }
@@ -526,19 +550,35 @@ public:
         _previous = now;
     }
 
-    void Speech(Transport* ship, uint8 group)
+    void ResetDeck(Transport* ship)
     {
-        if (group == TEXT_TAYLOR_FALL_IN_MEN)
+        Dismiss(ship, _deck);
+        _inFormation = false;
+    }
+
+    void RestoreDeck(Transport* ship)
+    {
+        for (size_t i = 0; i < _deck.size(); ++i)
+            if (!Get(ship, _deck[i]))
+                RestorePassenger(ship, i);
+    }
+
+    void Speech(Transport* ship, uint8 line)
+    {
+        if (Creature* leader = Get(ship, _deck.front()))
+            sCreatureTextMgr->SendChat(leader, (_alliance ? TEXT_TAYLOR_CIVILIANS : TEXT_NAZGRIM_SPEECH_FIRST) + line);
+
+        bool const fallIn = _alliance ? TEXT_TAYLOR_CIVILIANS + line == TEXT_TAYLOR_FALL_IN_MEN : line == 0;
+        bool const cheer = _alliance ? TEXT_TAYLOR_CIVILIANS + line == TEXT_TAYLOR_SPEECH_LAST - 1 :
+            TEXT_NAZGRIM_SPEECH_FIRST + line == TEXT_NAZGRIM_SPEECH_LAST;
+        if (fallIn)
             _inFormation = true;
 
-        if (Creature* taylor = Get(ship, _deck[SPEAK_TAYLOR]))
-            sCreatureTextMgr->SendChat(taylor, group);
-
-        if (group == TEXT_TAYLOR_FALL_IN_MEN || group == TEXT_TAYLOR_SPEECH_LAST - 1)
+        if (fallIn || cheer)
             for (size_t i = 1; i < _deck.size(); ++i)
                 if (Creature* soldier = Get(ship, _deck[i]))
                 {
-                    if (group == TEXT_TAYLOR_FALL_IN_MEN)
+                    if (fallIn)
                         MoveOnDeck(soldier, Formation(i), false);
                     else
                         soldier->HandleEmoteCommand(EMOTE_ONESHOT_CHEER);
@@ -549,7 +589,7 @@ public:
     {
         for (size_t i = 1; i < _deck.size(); ++i)
             if (Creature* soldier = Get(ship, _deck[i]))
-                MoveOnDeck(soldier, Expedition[i].Deck, false);
+                MoveOnDeck(soldier, _members[i].Deck, false);
     }
 
 private:
@@ -572,8 +612,16 @@ private:
         }
     }
 
-    static Position Formation(size_t i)
+    Position Formation(size_t i) const
     {
+        if (!_alliance)
+        {
+            // Three in front and two behind facing Nazgrim.
+            if (i <= 3)
+                return { -2.0f, (float(i) - 2.0f) * 2.4f, 5.27f, float(M_PI) };
+            return { 0.6f, (float(i) - 4.5f) * 2.4f, 5.20f, float(M_PI) };
+        }
+
         // Three ranks of four facing Taylor.
         float x = -2.0f + float((i - 1) / 4) * 2.2f;
         float y = -3.6f + float((i - 1) % 4) * 2.4f;
@@ -582,28 +630,36 @@ private:
 
     void RestorePassenger(Transport* ship, size_t i)
     {
-        Position pos = i && _inFormation ? Formation(i) : Expedition[i].Deck;
-        if (TempSummon* troop = ship->SummonPassenger(Expedition[i].Entry, pos, TEMPSUMMON_MANUAL_DESPAWN))
+        Position pos = i && _inFormation ? Formation(i) : _members[i].Deck;
+        if (TempSummon* troop = ship->SummonPassenger(_members[i].Entry, pos, TEMPSUMMON_MANUAL_DESPAWN))
         {
             troop->SetReactState(REACT_PASSIVE);
             _deck[i] = troop->GetGUID();
         }
     }
 
-    static Position InLine(size_t i)
+    Position InLine(size_t i) const
     {
+        if (!_alliance)
+            return { 1440.0f, -5019.5f + float(i) * 1.5f, 12.3f, 4.71f };
+
         float y = 1407.0f - float(i) * 1.5f;
-        return { Gangplank.GetPositionX(), y, 4.46f + std::max(1397.0f - y, 0.0f) * 0.065f, 1.57f };
+        return { _gangplank.GetPositionX(), y, 4.46f + std::max(1397.0f - y, 0.0f) * 0.065f, 1.57f };
     }
 
-    static void March(Creature* actor, Position const& to, bool walk)
+    void March(Creature* actor, Position const& to, bool walk) const
     {
         Movement::MoveSplineInit move(actor);
         Movement::PointsArray path = { { } };
-        // The last stretch slopes down from the upper pier.
-        if (actor->GetPositionY() < 1383.0f && to.GetPositionY() > 1386.0f)
+        // Follow the bend in Bladefist Bay, or the slope down the Stormwind pier.
+        if (!_alliance && actor->GetPositionY() > -4970.0f)
+        {
+            path.emplace_back(1435.0f, -4978.0f, 12.3f);
+            path.emplace_back(1440.0f, -5010.0f, 12.3f);
+        }
+        if (_alliance && actor->GetPositionY() < 1383.0f && to.GetPositionY() > 1386.0f)
             path.emplace_back(to.GetPositionX(), 1385.0f, 5.20f);
-        if (actor->GetPositionY() < 1395.0f && to.GetPositionY() > 1398.0f)
+        if (_alliance && actor->GetPositionY() < 1395.0f && to.GetPositionY() > 1398.0f)
             path.emplace_back(to.GetPositionX(), 1397.0f, 4.46f);
         path.emplace_back(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
         move.MovebyPath(path);
@@ -621,20 +677,20 @@ private:
         actor->m_movementInfo.transport.pos.Relocate(x, y, z, o);
         actor->setActive(false);
         ship->AddPassenger(actor);
-        actor->SetTransportHomePosition(Expedition[i].Deck);
+        actor->SetTransportHomePosition(_members[i].Deck);
         _deck[i] = actor->GetGUID();
         _pier[i].Clear();
-        MoveOnDeck(actor, Expedition[i].Deck, true, true);
+        MoveOnDeck(actor, _members[i].Deck, true, true);
     }
 
-    void UpdatePier(Transport* ship, Creature* dock, uint32 now)
+    void UpdatePier(Transport* ship, Creature* dock, uint32 now, Position const& dockPos)
     {
         auto crossed = [&](uint32 when) { return _previous < when && now >= when; };
-        uint32 const fallIn = _arrival - 16 * IN_MILLISECONDS;
-        bool const docked = now >= _arrival && ship->GetExactDist2d(&AllianceDockPos) < 0.5f;
+        uint32 const fallIn = _arrival - (_alliance ? 16 : 8) * IN_MILLISECONDS;
+        bool const docked = now >= _arrival && ship->IsInWorld() && ship->GetExactDist2d(&dockPos) < 0.5f;
         for (size_t i = 0; i < _pier.size(); ++i)
         {
-            uint32 start = i == SPEAK_TAYLOR ? 192 * IN_MILLISECONDS : 1200 + uint32(i / 2) * 900;
+            uint32 start = i == 0 ? (_alliance ? 192 : 198) * IN_MILLISECONDS : 1200 + uint32(i / 2) * 900;
             if (now < start || (docked && Get(ship, _deck[i])))
                 continue;
 
@@ -648,7 +704,7 @@ private:
                     continue;
                 }
 
-                ExpeditionMember const& member = Expedition[i];
+                ExpeditionMember const& member = _members[i];
                 bool walking = now < start + 2000;
                 Position pos = now >= fallIn ? InLine(i) : walking ? member.Start : member.Waiting;
                 troop = dock->SummonCreature(member.Entry, pos);
@@ -665,32 +721,45 @@ private:
 
             if (docked && troop->movespline->Finalized())
             {
-                if (troop->GetExactDist2d(&Gangplank) < 0.5f)
+                if (troop->GetExactDist2d(&_gangplank) < 0.5f)
                     Board(ship, troop, i);
                 else
-                    March(troop, Gangplank, true);
+                    March(troop, _gangplank, true);
             }
         }
 
-        for (DockLine const& line : DockScript)
+        if (crossed((_alliance ? 225 : 266) * IN_MILLISECONDS))
+            if (Creature* leader = Get(ship, _pier.front()))
+                for (size_t i = 1; i < _pier.size(); ++i)
+                    if (Creature* soldier = Get(ship, _pier[i]))
+                    {
+                        soldier->SetFacingToObject(leader);
+                        soldier->HandleEmoteCommand(EMOTE_ONESHOT_SALUTE);
+                    }
+
+        std::span<DockLine const> lines = _alliance ? std::span<DockLine const>(StormwindScript) : std::span<DockLine const>(VanguardScript);
+        for (DockLine const& line : lines)
             if (crossed(line.Offset * IN_MILLISECONDS))
                 if (Creature* speaker = Get(ship, _pier[line.Speaker]))
                     sCreatureTextMgr->SendChat(speaker, line.Group);
 
+        if (!_alliance)
+        {
+            if (crossed(_arrival + 24 * IN_MILLISECONDS))
+                if (Creature* soldier = Get(ship, _deck[1]))
+                    sCreatureTextMgr->SendChat(soldier, TEXT_VANGUARD_REEKS);
+            if (crossed(_arrival + 28 * IN_MILLISECONDS))
+                if (Creature* soldier = Get(ship, _deck[2]))
+                    sCreatureTextMgr->SendChat(soldier, TEXT_VANGUARD_HUMANS);
+            return;
+        }
+
         if (Creature* taylor = Get(ship, _pier[SPEAK_TAYLOR]))
         {
-            if (crossed(225 * IN_MILLISECONDS))
-                for (size_t i = 1; i < _pier.size(); ++i)
-                    if (Creature* soldier = Get(ship, _pier[i]))
-                    {
-                        soldier->SetFacingToObject(taylor);
-                        soldier->HandleEmoteCommand(EMOTE_ONESHOT_SALUTE);
-                    }
-
             if (crossed(231 * IN_MILLISECONDS))
                 if (Creature* recruit = Get(ship, _pier[SPEAK_RECRUIT_95]))
                 {
-                    recruit->SetFacingTo(Expedition[SPEAK_RECRUIT_95].Waiting.GetOrientation());
+                    recruit->SetFacingTo(_members[SPEAK_RECRUIT_95].Waiting.GetOrientation());
                     recruit->HandleEmoteCommand(EMOTE_ONESHOT_POINT);
                 }
 
@@ -703,6 +772,9 @@ private:
         }
     }
 
+    bool const _alliance;
+    std::span<ExpeditionMember const> const _members;
+    Position const& _gangplank;
     Members _pier;
     Members _deck;
     uint32 _arrival = 0;
@@ -963,7 +1035,7 @@ protected:
     transport_vashjir_ship(char const* scriptName, uint32 dockMapId, Position const& dockPos,
         uint32 questId, CrewSlot const* crew, size_t crewSize)
         : TransportScript(scriptName), _dockMapId(dockMapId), _dockPos(dockPos), _questId(questId),
-        _crew(crew), _home(crewSize), _overseas(crewSize) { }
+        _crew(crew), _home(crewSize, questId == QUEST_CALL_OF_DUTY_A), _overseas(crewSize, false) { }
 
     enum ShipState
     {
@@ -981,7 +1053,9 @@ protected:
     // itself is shared, even when the maps run on different threads.
     struct Voyage
     {
-        explicit Voyage(size_t crewSize) : CrewGuids(crewSize) { }
+        Voyage(size_t crewSize, bool alliance) : Party(alliance), CrewGuids(crewSize) { }
+
+        BoardingParty Party;
 
         std::vector<ObjectGuid> CrewGuids;
         uint32 Elapsed = 0;
@@ -1016,17 +1090,28 @@ public:
     void OnUpdate(Transport* transport, uint32 diff) override
     {
         Voyage& voyage = transport->GetMapId() == _dockMapId ? _home : _overseas;
-        if (!transport->IsInWorld())
+        if (!transport->IsInWorld() && voyage.State != SHIP_STATE_INACTIVE)
+        {
+            // Only the dock-side transport sees the next departure. Reset
+            // the other copy when it returns to Kalimdor.
+            voyage.Party.ResetDeck(transport);
             voyage.State = SHIP_STATE_INACTIVE;
-
-        if (voyage.State == SHIP_STATE_INACTIVE)
-            return;
+        }
 
         voyage.CheckTimer += diff;
         if (voyage.CheckTimer < 200)
             return;
         uint32 elapsed = voyage.CheckTimer;
         voyage.CheckTimer = 0;
+
+        // The Vanguard is already waiting at Bladefist Bay while the ship
+        // is still in the Eastern Kingdoms.
+        if (voyage.State == SHIP_STATE_INACTIVE)
+        {
+            if (transport->GetMapId() == _dockMapId)
+                voyage.Party.Update(transport, false, _dockPos);
+            return;
+        }
 
         bool hasRider = false;
         for (WorldObject* passenger : transport->GetPassengers())
@@ -1039,8 +1124,10 @@ public:
         if (hasRider && !GetCrewMember(transport, voyage, NPC_SHIP_CONTROLLER))
             EnsureCrew(transport, voyage);
 
-        if (_questId == QUEST_CALL_OF_DUTY_A)
-            _expedition.Update(transport, hasRider);
+        if (transport->GetMapId() == _dockMapId)
+            voyage.Party.Update(transport, hasRider, _dockPos);
+        else if (hasRider && voyage.State == SHIP_STATE_SAILING)
+            voyage.Party.RestoreDeck(transport);
 
         if (voyage.Elapsed)
             UpdateVoyage(transport, voyage, elapsed);
@@ -1249,17 +1336,15 @@ private:
         }
 
         uint8 line = voyage.SpeechLine++;
+        voyage.Party.Speech(transport, line);
         if (_questId == QUEST_CALL_OF_DUTY_A)
         {
-            _expedition.Speech(transport, TEXT_TAYLOR_CIVILIANS + line);
             static uint32 const gaps[] = { 15, 5, 7, 8, 7, 7, 7, 7 };
             voyage.SpeechTimer = line < std::size(gaps) ? gaps[line] * IN_MILLISECONDS : 0;
         }
         else
         {
-            if (Creature* nazgrim = GetCrewMember(transport, voyage, NPC_LEGIONNAIRE_NAZGRIM))
-                nazgrim->Yell(BROADCAST_NAZGRIM_SPEECH_FIRST + line);
-            voyage.SpeechTimer = BROADCAST_NAZGRIM_SPEECH_FIRST + line < BROADCAST_NAZGRIM_SPEECH_LAST ? 7 * IN_MILLISECONDS : 0;
+            voyage.SpeechTimer = TEXT_NAZGRIM_SPEECH_FIRST + line < TEXT_NAZGRIM_SPEECH_LAST ? 7 * IN_MILLISECONDS : 0;
         }
     }
 
@@ -1288,7 +1373,7 @@ private:
         }
     }
 
-    void OnWreckArrive(Transport* transport, Voyage const& voyage)
+    void OnWreckArrive(Transport* transport, Voyage& voyage)
     {
         bool anyEligible = false;
         for (WorldObject* passenger : transport->GetPassengers())
@@ -1306,8 +1391,7 @@ private:
         // Deck chaos is cosmetic and runs once per stop (not per player).
         if (anyEligible)
         {
-            if (_questId == QUEST_CALL_OF_DUTY_A)
-                _expedition.Panic(transport);
+            voyage.Party.Panic(transport);
             if (Creature* controller = GetCrewMember(transport, voyage, NPC_SHIP_CONTROLLER))
                 controller->AI()->SetData(DATA_SHIP_EVENT, SHIP_EVENT_WRECK_CHAOS);
         }
@@ -1317,7 +1401,6 @@ private:
     Position _dockPos;
     uint32 _questId;
     CrewSlot const* _crew;
-    StormwindExpedition _expedition;
     Voyage _home;
     Voyage _overseas;
 };
@@ -1381,10 +1464,9 @@ struct npc_vashjir_ship_controller : public PassiveAI
                 case EVENT_MACK_BOARDING:
                     if (Creature* mack = FindCrew(NPC_MACK_FEARSEN))
                     {
-                        if (FindCrew(NPC_LEGIONNAIRE_NAZGRIM))
-                            mack->Say(BROADCAST_MACK_HORDE_BOARDING + _mackLine);
-                        else
-                            sCreatureTextMgr->SendChat(mack, TEXT_MACK_BOARDING_0 + _mackLine);
+                        // The Horde boards in Kalimdor. Nazgrim may still be on the pier.
+                        bool const horde = me->GetMapId() == 1;
+                        sCreatureTextMgr->SendChat(mack, (horde ? TEXT_MACK_HORDE_BOARDING : TEXT_MACK_BOARDING_0) + _mackLine);
                     }
                     if (++_mackLine < 4)
                         _events.ScheduleEvent(EVENT_MACK_BOARDING, _mackLine == 2 ? 7s : 6s);
