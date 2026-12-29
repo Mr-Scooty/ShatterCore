@@ -102,26 +102,24 @@ class instance_blackrock_caverns : public InstanceMapScript
 
             void SetData(uint32 type, uint32 data) override
             {
-                if (type == DATA_RAZ_LAST_AREA_INDEX)
-                {
-                    _lastRazAreaIndex = data;
+                if (type != DATA_RAZ_LAST_AREA_INDEX || data > RAZ_AREA_INDEX_OBSIDIUS || data < _lastRazAreaIndex)
+                    return;
 
-                    switch (data)
-                    {
-                        case RAZ_AREA_INDEX_ROMOGG:
-                            instance->SummonCreature(NPC_RAZ_THE_CRAZED, RazTheCrazedSummonPositions[RAZ_AREA_INDEX_ROMOGG]);
-                            break;
-                        case RAZ_AREA_INDEX_CORLA:
-                            instance->SummonCreature(NPC_RAZ_THE_CRAZED, RazTheCrazedSummonPositions[RAZ_AREA_INDEX_CORLA]);
-                            break;
-                        case RAZ_AREA_INDEX_OBSIDIUS:
-                            instance->SummonCreature(NPC_RAZ_THE_CRAZED, RazTheCrazedSummonPositions[RAZ_AREA_INDEX_OBSIDIUS]);
-                            break;
-                        default:
-                            break;
-                    }
-                    SaveToDB();
+                // Rom'ogg resets on every wipe. Reuse the prisoner, and
+                // retire a previous escort if the party has moved ahead.
+                if (Creature* raz = GetCreature(DATA_RAZ_THE_CRAZED))
+                {
+                    if (data == _lastRazAreaIndex && raz->IsAlive())
+                        return;
+
+                    raz->DespawnOrUnsummon();
                 }
+
+                bool const changed = data != _lastRazAreaIndex;
+                _lastRazAreaIndex = data;
+                instance->SummonCreature(NPC_RAZ_THE_CRAZED, RazTheCrazedSummonPositions[data]);
+                if (changed)
+                    SaveToDB();
             }
 
             void WriteSaveDataMore(std::ostringstream& data) override
@@ -131,11 +129,21 @@ class instance_blackrock_caverns : public InstanceMapScript
 
             void ReadSaveDataMore(std::istringstream& data) override
             {
-                data >> _lastRazAreaIndex;
+                // Older saves stored the index as a byte, including a
+                // trailing NUL for the first room.
+                char index;
+                if (data >> index)
+                {
+                    if (index >= '0' && index <= '2')
+                        index -= '0';
+
+                    if (uint8(index) <= RAZ_AREA_INDEX_OBSIDIUS)
+                        _lastRazAreaIndex = uint8(index);
+                }
             }
 
         private:
-            uint8 _lastRazAreaIndex;
+            uint32 _lastRazAreaIndex;
         };
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override

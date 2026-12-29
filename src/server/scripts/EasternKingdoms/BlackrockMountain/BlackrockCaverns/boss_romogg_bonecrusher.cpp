@@ -92,6 +92,8 @@ struct boss_romogg_bonecrusher : public BossAI
     void Initialize()
     {
         _killedElementals = 0;
+        _nextChainsPct = 66;
+        _skullcrackerPending = false;
     }
 
     void JustDied(Unit* /*killer*/) override
@@ -104,7 +106,8 @@ struct boss_romogg_bonecrusher : public BossAI
     void Reset() override
     {
         _Reset();
-        instance->SetData(DATA_RAZ_LAST_AREA_INDEX, RAZ_AREA_INDEX_ROMOGG);
+        if (instance->GetBossState(DATA_ROMOGG_BONECRUSHER) != DONE)
+            instance->SetData(DATA_RAZ_LAST_AREA_INDEX, RAZ_AREA_INDEX_ROMOGG);
         Initialize();
     }
 
@@ -125,9 +128,21 @@ struct boss_romogg_bonecrusher : public BossAI
         Talk(SAY_EMOTE_CALL_FOR_HELP);
         DoCast(me, SPELL_CALL_FOR_HELP);
 
-        events.ScheduleEvent(EVENT_CHAINS_OF_WOE, 30s);
+        if (IsHeroic())
+            events.ScheduleEvent(EVENT_CHAINS_OF_WOE, 30s);
         events.ScheduleEvent(EVENT_WOUNDING_STRIKE, 16s);
-        events.ScheduleEvent(EVENT_QUAKE, 24s);
+        events.ScheduleEvent(EVENT_QUAKE, IsHeroic() ? 24s : 19s);
+    }
+
+    void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason reason) override
+    {
+        if (IsHeroic())
+            return;
+
+        if (spell->Id == SPELL_CHAINS_OF_WOE && reason == SPELL_FINISHED_SUCCESSFUL_CAST)
+            _skullcrackerPending = true;
+        else if (spell->Id == SPELL_CHAINS_OF_WOE || spell->Id == SPELL_THE_SKULLCRACKER)
+            me->SetReactState(REACT_AGGRESSIVE);
     }
 
     void EnterEvadeMode(EvadeReason /*why*/) override
@@ -168,6 +183,29 @@ struct boss_romogg_bonecrusher : public BossAI
         if (me->HasUnitState(UNIT_STATE_CASTING))
             return;
 
+        // On normal the two pulls are health driven. Finish the current
+        // combination before processing another threshold or an overdue Quake.
+        if (_skullcrackerPending)
+        {
+            _skullcrackerPending = false;
+            Talk(SAY_ANNOUNCE_SKULLCRACKER);
+            if (DoCastSelf(SPELL_THE_SKULLCRACKER) != SPELL_CAST_OK)
+                me->SetReactState(REACT_AGGRESSIVE);
+            return;
+        }
+
+        if (!IsHeroic() && _nextChainsPct && me->GetHealth() <= me->CountPctFromMaxHealth(_nextChainsPct))
+        {
+            if (DoCastSelf(SPELL_CHAINS_OF_WOE) == SPELL_CAST_OK)
+            {
+                _nextChainsPct -= 33;
+                Talk(SAY_CHAINS_OF_WOE);
+                me->AttackStop();
+                me->SetReactState(REACT_PASSIVE);
+            }
+            return;
+        }
+
         while (uint32 eventId = events.ExecuteEvent())
         {
             switch (eventId)
@@ -187,7 +225,7 @@ struct boss_romogg_bonecrusher : public BossAI
                     break;
                 case EVENT_QUAKE:
                     DoCast(me, SPELL_QUAKE);
-                    events.ScheduleEvent(EVENT_QUAKE, 24s);
+                    events.Repeat(IsHeroic() ? 24s : 19s);
                     break;
                 case EVENT_WOUNDING_STRIKE:
                     DoCastVictim(SPELL_WOUNDING_STRIKE);
@@ -196,12 +234,17 @@ struct boss_romogg_bonecrusher : public BossAI
                 default:
                     break;
             }
+
+            if (!IsHeroic() && me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
 
         DoMeleeAttackIfReady();
     }
 private:
     uint8 _killedElementals;
+    uint8 _nextChainsPct;
+    bool _skullcrackerPending;
 };
 
 struct npc_romogg_chains_of_woe : public NullCreatureAI
@@ -274,6 +317,11 @@ class spell_romogg_chains_of_woe_teleport_dest : public SpellScript
         pos.m_positionY += sin(angle) * dist;
         pos.m_positionZ = caster->GetMap()->GetHeight(caster->GetPhaseShift(), pos.m_positionX, pos.m_positionY, caster->GetPositionZ() + 5.0f, true);
         dest.Relocate(pos);
+
+        // The radius target only carries coordinates. Mark this as an
+        // in-map teleport so the pull preserves combat and threat.
+        if (!caster->GetMap()->IsHeroic())
+            dest._position.m_mapId = caster->GetMapId();
     }
 
     void Register() override
