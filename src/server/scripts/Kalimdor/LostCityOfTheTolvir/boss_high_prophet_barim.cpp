@@ -18,6 +18,7 @@
 #include "ScriptMgr.h"
 #include "lost_city_of_the_tolvir.h"
 #include "InstanceScript.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "MovementTypedefs.h"
 #include "PassiveAI.h"
@@ -87,6 +88,7 @@ enum Events
     EVENT_REPENTANCE_PULL,
     EVENT_REPENTANCE_STUN,
     EVENT_REPENTANCE_KNOCKBACK,
+    EVENT_CHECK_HARBINGER,
     EVENT_BLAZE_OF_THE_HEAVENS,
 
     // Phoenix Summoner
@@ -143,7 +145,13 @@ enum PhaseMisc
 
 struct boss_high_prophet_barim : public BossAI
 {
-    boss_high_prophet_barim(Creature* creature) : BossAI(creature, DATA_HIGH_PROPHET_BARIM), _repentanceStarted(false) {}
+    boss_high_prophet_barim(Creature* creature) : BossAI(creature, DATA_HIGH_PROPHET_BARIM) { }
+
+    void Reset() override
+    {
+        _repentance = Repentance::Pending;
+        _Reset();
+    }
 
     void JustEngagedWith(Unit* who) override
     {
@@ -160,6 +168,8 @@ struct boss_high_prophet_barim : public BossAI
     void JustDied(Unit* /*killer*/) override
     {
         _JustDied();
+        if (!IsHeroic())
+            ClearRepentance();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         Talk(SAY_DEATH);
 
@@ -195,6 +205,8 @@ struct boss_high_prophet_barim : public BossAI
         summons.DespawnAll();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SOUL_SEVER);
+        if (!IsHeroic())
+            ClearRepentance();
         _DespawnAtEvade();
     }
 
@@ -205,12 +217,30 @@ struct boss_high_prophet_barim : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (me->HealthBelowPctDamaged(50, damage) && !_repentanceStarted)
+        if (_repentance == Repentance::Complete)
+            return;
+
+        // Protect the transition itself, including hits before the next AI
+        // update and damage that would otherwise skip the entire shadow phase.
+        if (!IsHeroic())
         {
-            events.Reset();
-            events.ScheduleEvent(EVENT_REPENTANCE, 1ms);
-            _repentanceStarted = true;
+            if (_repentance == Repentance::Active)
+            {
+                damage = 0;
+                return;
+            }
+
+            uint32 threshold = me->CountPctFromMaxHealth(50);
+            if (int64(me->GetHealth()) - damage > threshold)
+                return;
+            damage = me->GetHealth() > threshold ? me->GetHealth() - threshold : 0;
         }
+        else if (_repentance != Repentance::Pending || !me->HealthBelowPctDamaged(50, damage))
+            return;
+
+        events.Reset();
+        events.ScheduleEvent(EVENT_REPENTANCE, 1ms);
+        _repentance = Repentance::Active;
     }
 
     void DoAction(int32 action) override
@@ -219,6 +249,12 @@ struct boss_high_prophet_barim : public BossAI
         {
             case ACTION_PULL_PLAYERS_BACK:
             {
+                _repentance = Repentance::Complete;
+                if (!IsHeroic())
+                {
+                    events.CancelEvent(EVENT_CHECK_HARBINGER);
+                    instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_REPENTANCE_PHASE_AURA);
+                }
                 me->RemoveAurasDueToSpell(SPELL_REPENTANCE);
                 me->SetReactState(REACT_AGGRESSIVE);
                 summons.DespawnEntry(NPC_SOUL_FRAGMENT);
@@ -297,11 +333,23 @@ struct boss_high_prophet_barim : public BossAI
                     DoCastAOE(SPELL_REPENTANCE_KNOCKBACK);
                     DoCastAOE(SPELL_REPENTANCE_PHASE_AURA);
                     DoCastSelf(SPELL_WAIL_OF_DARKNESS);
+                    if (!IsHeroic())
+                        events.ScheduleEvent(EVENT_CHECK_HARBINGER, 6s);
 
                     // The phoenix is in a passive state so he won't evade on his own in that state so we give him a little push here.
                     if (Creature* blaze = instance->GetCreature(DATA_BLAZE_OF_THE_HEAVENS))
                         if (blaze->IsAIEnabled() && blaze->HasReactState(REACT_PASSIVE))
                             blaze->AI()->EnterEvadeMode();
+                    break;
+                case EVENT_CHECK_HARBINGER:
+                    // Only a Harbinger kill can end Repentance. Reset a failed
+                    // summon or an unexpected despawn instead of granting credit.
+                    if (!instance->GetCreature(DATA_HARBINGER_OF_DARKNESS))
+                    {
+                        EnterEvadeMode(EVADE_REASON_OTHER);
+                        return;
+                    }
+                    events.Repeat(2s);
                     break;
                 case EVENT_BLAZE_OF_THE_HEAVENS:
                     DoCastSelf(SPELL_BLAZE_OF_THE_HEAVENS);
@@ -315,7 +363,14 @@ struct boss_high_prophet_barim : public BossAI
         DoMeleeAttackIfReady();
     }
 private:
-    bool _repentanceStarted;
+    void ClearRepentance()
+    {
+        for (uint32 spellId : { SPELL_REPENTANCE_PULL, SPELL_REPENTANCE_STUN, SPELL_REPENTANCE_PHASE_AURA, SPELL_REPENTANCE_PULL_BACK })
+            instance->DoRemoveAurasDueToSpellOnPlayers(spellId);
+    }
+
+    enum class Repentance { Pending, Active, Complete };
+    Repentance _repentance = Repentance::Pending;
 };
 
 // This npc is the copy of the player when he is being pulled into the shadow realm.
@@ -325,9 +380,11 @@ struct npc_barim_repentance : public NullCreatureAI
 
     void IsSummonedBy(Unit* /*summoner*/) override
     {
-        if (InstanceScript* instance = me->GetInstanceScript())
-            if (Creature* barim = instance->GetCreature(DATA_HIGH_PROPHET_BARIM))
-                barim->AI()->JustSummoned(me);
+        // The instance already forwards each player copy to Barim.
+        if (me->GetMap()->IsHeroic())
+            if (InstanceScript* instance = me->GetInstanceScript())
+                if (Creature* barim = instance->GetCreature(DATA_HIGH_PROPHET_BARIM))
+                    barim->AI()->JustSummoned(me);
 
         PhasingHandler::AddPhaseGroup(me, PHASE_GROUP_ENCOUNTER_1, true);
 
@@ -656,7 +713,7 @@ private:
 class spell_barim_plague_of_ages : public SpellScript
 {
 public:
-    spell_barim_plague_of_ages(std::initializer_list<uint32> excludeSpellIds) : _excludeSpellIds(excludeSpellIds) {}
+    explicit spell_barim_plague_of_ages(bool secondLeap) : _secondLeap(secondLeap) { }
 
     void FilterTargets(std::list<WorldObject*>& targets)
     {
@@ -666,14 +723,11 @@ public:
         targets.remove_if([&](WorldObject const* target)
         {
             Unit const* unit = target->ToUnit();
-            if (!unit)
+            if (!unit || (!GetCaster()->GetMap()->IsHeroic() && !unit->IsPlayer()))
                 return true;
 
-            for (uint32 spellId : _excludeSpellIds)
-                if (unit->HasAura(sSpellMgr->GetSpellIdForDifficulty(spellId, GetCaster())))
-                    return true;
-
-            return false;
+            return unit->HasAura(sSpellMgr->GetSpellIdForDifficulty(SPELL_PLAGUE_OF_AGES, GetCaster()))
+                || (_secondLeap && unit->HasAura(sSpellMgr->GetSpellIdForDifficulty(SPELL_PLAGUE_OF_AGES_FIRST_LEAP, GetCaster())));
         });
 
         if (targets.size() > 1)
@@ -684,8 +738,8 @@ public:
     {
         OnObjectAreaTargetSelect.Register(&spell_barim_plague_of_ages::FilterTargets, EFFECT_ALL, TARGET_UNIT_SRC_AREA_ALLY);
     }
-protected:
-    std::initializer_list<uint32> _excludeSpellIds;
+private:
+    bool _secondLeap;
 };
 
 class spell_barim_repentance_script : public SpellScript
@@ -757,8 +811,8 @@ void AddSC_boss_high_prophet_barim()
     RegisterLostCityOfTheTolvirAI(npc_barim_harbinger_of_darkness);
     RegisterLostCityOfTheTolvirAI(npc_barim_blaze_of_the_heavens);
     RegisterLostCityOfTheTolvirAI(npc_barim_soul_fragment);
-    RegisterSpellScriptWithArgs(spell_barim_plague_of_ages, "spell_barim_plague_of_ages_first", std::initializer_list<uint32>({ SPELL_PLAGUE_OF_AGES }));
-    RegisterSpellScriptWithArgs(spell_barim_plague_of_ages, "spell_barim_plague_of_ages_second", std::initializer_list<uint32>({ SPELL_PLAGUE_OF_AGES, SPELL_PLAGUE_OF_AGES_FIRST_LEAP }));
+    RegisterSpellScriptWithArgs(spell_barim_plague_of_ages, "spell_barim_plague_of_ages_first", false);
+    RegisterSpellScriptWithArgs(spell_barim_plague_of_ages, "spell_barim_plague_of_ages_second", true);
     RegisterSpellScript(spell_barim_repentance_script);
     RegisterSpellScript(spell_barim_repentance_pull);
     RegisterSpellScript(spell_barim_repentance_stun);
