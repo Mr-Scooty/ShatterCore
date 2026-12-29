@@ -121,6 +121,14 @@ struct boss_ozruk : public BossAI
         if (!UpdateVictim())
             return;
 
+        // A retreat up the slope during Shatter can break the chase path.
+        // When the tank runs straight back into melee there is no new
+        // spline to clear the failure before Ozruk regenerates and evades.
+        if (!IsHeroic() && me->CanNotReachTarget())
+            if (Unit* victim = me->GetVictim())
+                if (me->IsWithinMeleeRange(victim) && victim->isInAccessiblePlaceFor(me) && me->IsWithinLOSInMap(victim))
+                    me->SetCannotReachTarget(false);
+
         events.Update(diff);
 
         if (me->HasUnitState(UNIT_STATE_CASTING))
