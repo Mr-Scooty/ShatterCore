@@ -23,6 +23,7 @@
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
+#include "SmartAI.h"
 #include "SpellAuraEffects.h"
 #include "SpellScript.h"
 
@@ -518,6 +519,170 @@ struct npc_gb_twilight_drake : public ScriptedAI
 private:
     Milliseconds _breath = 0ms;
 };
+
+enum ElementalistSpells
+{
+    SPELL_SUMMON_BURNING_EMBER    = 74551,
+    SPELL_SUMMON_THUNDER_SPIRIT   = 75096,
+    SPELL_CHAIN_LIGHTNING         = 76578,
+    SPELL_OVERCHARGE              = 76579,
+    SPELL_MOLTEN_BLAST            = 76765,
+    SPELL_FLAME_CONDUIT           = 76766,
+    SPELL_FLAME_CONDUIT_DAMAGE    = 76768,
+    SPELL_WATER_EXPLOSION         = 90524
+};
+
+// An absorbed or slain elemental can still occupy the pet slot at reset.
+static void RemoveDeadElemental(Creature* summoner)
+{
+    if (Creature* pet = ObjectAccessor::GetCreature(*summoner, summoner->GetPetGUID()))
+        if (!pet->IsAlive())
+            pet->DespawnOrUnsummon();
+}
+
+struct npc_gb_earthshaper_stormbreaker : public SmartAI
+{
+    using SmartAI::SmartAI;
+
+    void JustReachedHome() override
+    {
+        RemoveDeadElemental(me);
+        SmartAI::JustReachedHome();
+    }
+};
+
+struct npc_gb_twilight_elementalist : public ScriptedAI
+{
+    explicit npc_gb_twilight_elementalist(Creature* creature) : ScriptedAI(creature), _fire(creature->GetEntry() == NPC_TWILIGHT_FIRECATCHER) { }
+
+    void Reset() override
+    {
+        RemoveDeadElemental(me);
+        _summon = 3s;
+    }
+
+    void AttackStart(Unit* victim) override
+    {
+        AttackStartCaster(victim, 20.0f);
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        _summon = 0ms;
+        _bolt = 1s;
+        _special = 5s;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!IsEngaged() && _summon > 0ms && !me->IsInEvadeMode())
+        {
+            _summon -= Milliseconds(diff);
+            if (_summon <= 0ms && me->GetPetGUID().IsEmpty())
+                DoCastSelf(_fire ? SPELL_SUMMON_BURNING_EMBER : SPELL_SUMMON_THUNDER_SPIRIT);
+            return;
+        }
+
+        if (!UpdateVictim())
+            return;
+
+        _bolt -= Milliseconds(diff);
+        _special -= Milliseconds(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        if (_special <= 0ms)
+        {
+            if (_fire)
+            {
+                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 25.0f, true, true, -SPELL_FLAME_CONDUIT))
+                    DoCast(target, SPELL_FLAME_CONDUIT);
+                _special = 15s;
+            }
+            else
+            {
+                DoCastVictim(SPELL_OVERCHARGE);
+                _special = 7s;
+            }
+            return;
+        }
+
+        if (_bolt <= 0ms)
+        {
+            DoCastVictim(_fire ? SPELL_MOLTEN_BLAST : SPELL_CHAIN_LIGHTNING);
+            _bolt = _fire ? 3s : 5s;
+            return;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    static constexpr uint32 NPC_TWILIGHT_FIRECATCHER = 39870;
+    bool const _fire;
+    Milliseconds _summon = 0ms;
+    Milliseconds _bolt = 0ms;
+    Milliseconds _special = 0ms;
+};
+
+class spell_gb_flame_conduit : public AuraScript
+{
+    bool Validate(SpellInfo const* /*spell*/) override
+    {
+        return ValidateSpellInfo({ SPELL_FLAME_CONDUIT_DAMAGE });
+    }
+
+    void Pulse(AuraEffect const* aurEff)
+    {
+        // The ally search is relative to the rooted player, not the channeler.
+        PreventDefaultAction();
+        GetTarget()->CastSpell(nullptr, SPELL_FLAME_CONDUIT_DAMAGE, CastSpellExtraArgs(aurEff).SetOriginalCaster(GetCasterGUID()));
+    }
+
+    void Register() override
+    {
+        OnEffectPeriodic.Register(&spell_gb_flame_conduit::Pulse, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
+    }
+};
+
+class spell_gb_electric_blast : public SpellScript
+{
+    bool Validate(SpellInfo const* /*spell*/) override
+    {
+        return ValidateSpellInfo({ SPELL_OVERCHARGE });
+    }
+
+    void HandleDamage(SpellEffIndex /*effIndex*/)
+    {
+        if (Aura const* charge = GetCaster()->GetAura(SPELL_OVERCHARGE))
+            SetHitDamage(GetHitDamage() * charge->GetStackAmount());
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget.Register(&spell_gb_electric_blast::HandleDamage, EFFECT_0, SPELL_EFFECT_SCHOOL_DAMAGE);
+    }
+};
+
+class spell_gb_water_shell : public AuraScript
+{
+    bool Validate(SpellInfo const* /*spell*/) override
+    {
+        return ValidateSpellInfo({ SPELL_WATER_EXPLOSION });
+    }
+
+    void AfterRemove(AuraEffect const* aurEff, AuraEffectHandleModes /*mode*/)
+    {
+        // Expiry, dispel and evade are not damage breaking the shell.
+        if (!GetTarget()->GetMap()->IsHeroic() && aurEff->GetAmount() == 0 && GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::ByEnemySpell))
+            GetTarget()->CastSpell(nullptr, SPELL_WATER_EXPLOSION, true);
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove.Register(&spell_gb_water_shell::AfterRemove, EFFECT_0, SPELL_AURA_SCHOOL_ABSORB, AURA_EFFECT_HANDLE_REAL);
+    }
+};
 }
 
 void AddSC_grim_batol_trash()
@@ -532,6 +697,11 @@ void AddSC_grim_batol_trash()
     RegisterCreatureAIWithFactory(npc_gb_dragonspawn_warlord, GetNormalAI);
     RegisterCreatureAIWithFactory(npc_gb_twilight_wyrmcaller, GetNormalAI);
     RegisterCreatureAIWithFactory(npc_gb_twilight_drake, GetNormalAI);
+    RegisterCreatureAIWithFactory(npc_gb_earthshaper_stormbreaker, GetNormalAI);
+    RegisterCreatureAIWithFactory(npc_gb_twilight_elementalist, GetNormalAI);
     RegisterSpellScript(spell_gb_warped_twilight);
     RegisterSpellScript(spell_gb_meat_grinder);
+    RegisterSpellScript(spell_gb_flame_conduit);
+    RegisterSpellScript(spell_gb_electric_blast);
+    RegisterSpellScript(spell_gb_water_shell);
 }
