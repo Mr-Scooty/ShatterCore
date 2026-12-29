@@ -4399,6 +4399,13 @@ void SpellMgr::LoadSpellInfoCorrections()
     //
     // GRIM BATOL SPELLS
     //
+    // Conjure Twisted Visage is a zero-radius party aura on an ungrouped NPC.
+    // Only the channeling warlord should fire the periodic summon missiles.
+    ApplySpellFix({ 76626 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->Effects[EFFECT_0].Effect = SPELL_EFFECT_APPLY_AURA;
+    });
+
     // General Umbriss
     // Ground Siege
     ApplySpellFix({ 74634, 90249 }, [](SpellInfo* spellInfo)
