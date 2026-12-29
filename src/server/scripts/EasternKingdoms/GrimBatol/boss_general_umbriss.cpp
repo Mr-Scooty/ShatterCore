@@ -416,9 +416,19 @@ class spell_umbriss_bleeding_wound : public AuraScript
 {
     void HandleRemoval(AuraEffect const* aurEff)
     {
-        if (Unit* owner = GetOwner()->ToUnit())
-            if (owner->GetMap()->IsHeroic() ? owner->GetHealthPct() >= 90.0f : owner->HealthAbovePct(90))
-                aurEff->GetBase()->Remove();
+        Unit* owner = GetUnitOwner();
+        if (!owner)
+            return;
+
+        bool const heroic = owner->GetMap()->IsHeroic();
+        if (heroic ? owner->GetHealthPct() >= 90.0f : owner->HealthAbovePct(90))
+        {
+            // Removing the aura stops future ticks. The current tick still
+            // deals damage unless its default action is also cancelled.
+            if (!heroic)
+                PreventDefaultAction();
+            aurEff->GetBase()->Remove();
+        }
     }
 
     void Register() override
