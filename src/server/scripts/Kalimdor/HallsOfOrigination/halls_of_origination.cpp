@@ -844,6 +844,36 @@ struct go_hoo_the_makers_lift_controller : public GameObjectAI
     }
 };
 
+// 89571 - Temple Swiftstalker, Charged Shot
+class spell_hoo_charged_shot : public SpellScript
+{
+    bool Load() override
+    {
+        return GetCaster()->GetMapId() == 644 && !GetCaster()->GetMap()->IsHeroic();
+    }
+
+    void CountTargets(std::list<WorldObject*>& targets)
+    {
+        _targetCount = int32(targets.size());
+    }
+
+    void SplitDamage()
+    {
+        // This is weapon damage, so the school damage sharing flag
+        // does not divide it between the targets at the destination.
+        if (_targetCount > 1)
+            SetHitDamage(GetHitDamage() / _targetCount);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_hoo_charged_shot::CountTargets, EFFECT_0, TARGET_UNIT_DEST_AREA_ENEMY);
+        OnHit.Register(&spell_hoo_charged_shot::SplitDamage);
+    }
+
+    int32 _targetCount = 0;
+};
+
 class spell_hoo_flame_ring_visual : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
@@ -1024,6 +1054,7 @@ void AddSC_halls_of_origination()
     RegisterHallsOfOriginationCreatureAI(npc_hoo_whirling_winds);
     RegisterHallsOfOriginationCreatureAI(npc_hoo_aqua_bubble);
     RegisterGameObjectAI(go_hoo_the_makers_lift_controller);
+    RegisterSpellScript(spell_hoo_charged_shot);
     RegisterSpellScript(spell_hoo_flame_ring_visual);
     RegisterSpellScript(spell_hoo_disperse);
     RegisterSpellScript(spell_hoo_submerge);
