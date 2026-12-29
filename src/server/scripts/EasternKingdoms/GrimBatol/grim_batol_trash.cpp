@@ -24,6 +24,7 @@
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
 #include "SmartAI.h"
+#include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellScript.h"
 
@@ -970,6 +971,86 @@ class spell_gb_jagged_rock_shield : public AuraScript
         OnEffectProc.Register(&spell_gb_jagged_rock_shield::Reflect, EFFECT_0, SPELL_AURA_DUMMY);
     }
 };
+
+enum CorruptorSpells
+{
+    SPELL_TWILIGHT_CORRUPTION = 75569,
+    SPELL_SIPHON_ESSENCE     = 75755,
+    SPELL_UMBRAL_MENDING     = 79467
+};
+
+// These patrols use a cosmetic channel and self-heal. The adds summoned
+// during Erudax use the damaging egg corruption and heal their master.
+struct npc_gb_faceless_corruptor : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void Reset() override
+    {
+        _corruption = 3s;
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        me->InterruptNonMeleeSpells(false, SPELL_TWILIGHT_CORRUPTION);
+        _siphon = 5s;
+        _mending = 1s;
+    }
+
+    void WaypointReached(uint32 /*nodeId*/, uint32 /*pathId*/) override
+    {
+        if (IsEngaged() || _corruption > 0ms || me->GetInstanceScript()->GetBossState(DATA_ERUDAX) != NOT_STARTED)
+            return;
+
+        if (Creature* egg = me->FindNearestCreature(NPC_ALEXSTRASZAS_EGG, 10.0f))
+            if (DoCast(egg, SPELL_TWILIGHT_CORRUPTION) == SPELL_CAST_OK)
+            {
+                me->PauseMovement(0, MOTION_SLOT_IDLE);
+                _corruption = 30s;
+            }
+    }
+
+    void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason reason) override
+    {
+        // Resume at the next waypoint only after the channel releases its focus.
+        if (spell->Id == SPELL_TWILIGHT_CORRUPTION && reason != SPELL_FINISHED_SUCCESSFUL_CAST)
+            me->ResumeMovement(1, MOTION_SLOT_IDLE);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _corruption -= Milliseconds(diff);
+        if (!UpdateVictim())
+            return;
+
+        _siphon -= Milliseconds(diff);
+        _mending -= Milliseconds(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        if (_mending <= 0ms && me->HealthBelowPct(60))
+        {
+            DoCastSelf(SPELL_UMBRAL_MENDING);
+            _mending = 18s;
+            return;
+        }
+
+        if (_siphon <= 0ms)
+        {
+            if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 20.0f, true))
+                DoCast(target, SPELL_SIPHON_ESSENCE);
+            _siphon = 15s;
+            return;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    Milliseconds _corruption = 0ms;
+    Milliseconds _siphon = 0ms;
+    Milliseconds _mending = 0ms;
+};
 }
 
 void AddSC_grim_batol_trash()
@@ -987,6 +1068,7 @@ void AddSC_grim_batol_trash()
     RegisterCreatureAIWithFactory(npc_gb_earthshaper_stormbreaker, GetNormalAI);
     RegisterCreatureAIWithFactory(npc_gb_twilight_elementalist, GetNormalAI);
     RegisterCreatureAIWithFactory(npc_gb_ascended, GetNormalAI);
+    RegisterCreatureAIWithFactory(npc_gb_faceless_corruptor, GetNormalAI);
     RegisterSpellScript(spell_gb_warped_twilight);
     RegisterSpellScript(spell_gb_meat_grinder);
     RegisterSpellScript(spell_gb_flame_conduit);
