@@ -261,6 +261,15 @@ class instance_throne_of_the_tides : public InstanceMapScript
 
                 switch (creature->GetEntry())
                 {
+                    case NPC_NAZJAR_SPIRITMENDER_1:
+                    case NPC_NAZJAR_SPIRITMENDER_2:
+                    case NPC_NAZJAR_TEMPEST_WITCH:
+                    case NPC_GILGOBLIN_AQUAMAGE:
+                        // The window and corridor summons bypass the database
+                        // spawn path that fills mana after calculating max power.
+                        if (!instance->IsHeroic() && creature->IsSummon())
+                            creature->SetFullPower(POWER_MANA);
+                        break;
                     case NPC_CAPTAIN_TAYLOR:
                         if (!instance->IsHeroic() && instance->GetTeamIdInInstance() == TEAM_HORDE)
                             creature->UpdateEntry(NPC_LEGIONNAIRE_NAZGRIM);
@@ -301,8 +310,11 @@ class instance_throne_of_the_tides : public InstanceMapScript
                     case NPC_GEYSER_DUMMY:
                         _geyserGUIDs.push_back(creature->GetGUID());
                         break;
-                    case NPC_DEEP_MURLOC_INVADER:
                     case NPC_VICIOUS_MINDLASHER:
+                        if (!instance->IsHeroic())
+                            creature->SetFullPower(POWER_MANA);
+                        [[fallthrough]];
+                    case NPC_DEEP_MURLOC_INVADER:
                     case NPC_UNYIELDING_BEHEMOTH:
                     case NPC_UNYIELDING_BEHEMOTH_LEAP_VEHICLE:
                     case NPC_BLIGHT_BEAST:
