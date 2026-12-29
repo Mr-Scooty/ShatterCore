@@ -133,6 +133,17 @@ namespace Movement
             if (Creature* creature = unit->ToCreature())
                 if (creature->HasSearchedAssistance())
                     args.velocity *= 0.66f;
+
+            // A full movement slow can leave a unit with no run speed.
+            // A stationary turn still needs a nonzero divisor for timing,
+            // but never give a translating spline an artificial speed.
+            if (args.velocity < 0.01f)
+            {
+                if (args.facing.type == MONSTER_MOVE_NORMAL || args.path.size() != 2 || args.path.front() != args.path.back())
+                    return 0;
+
+                args.velocity = 1.0f;
+            }
         }
 
         if (!args.Validate(unit))
