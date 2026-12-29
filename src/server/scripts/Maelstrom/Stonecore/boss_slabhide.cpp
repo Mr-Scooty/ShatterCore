@@ -121,8 +121,8 @@ struct boss_slabhide : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (_isFlying && damage >= me->GetHealth())
-            damage = me->GetHealth() - 1; // Let creature health fall to 1 hp but prevent it from dying during air phase.
+        if (IsHeroic() && _isFlying && damage >= me->GetHealth())
+            damage = me->GetHealth() - 1;
     }
 
     void JustEngagedWith(Unit* who) override
@@ -134,7 +134,7 @@ struct boss_slabhide : public BossAI
         events.ScheduleEvent(EVENT_HANDLE_ROCK_WALLS, 4s);
         events.ScheduleEvent(EVENT_LAVA_FISSURE, 6s, 8s);
         events.ScheduleEvent(EVENT_SAND_BLAST, 8s, 10s);
-        events.ScheduleEvent(EVENT_AIR_PHASE, 10s);
+        events.ScheduleEvent(EVENT_AIR_PHASE, IsHeroic() ? 10s : 12s + 500ms);
     }
 
     void EnterEvadeMode(EvadeReason /*why*/) override
@@ -391,7 +391,8 @@ class spell_slabhide_stalactite_dest_relocation : public SpellScript
             float z = dest._position.GetPositionZ();
             float ground = caster->GetMap()->GetStaticHeight(caster->GetPhaseShift(), x, y, z - 40.0f);
 
-            dest.RelocateOffset({ 0.0f, 0.0f, ground - z, 0.0f });
+            if (ground > INVALID_HEIGHT)
+                dest.RelocateOffset({ 0.0f, 0.0f, ground - z, 0.0f });
         }
     }
 

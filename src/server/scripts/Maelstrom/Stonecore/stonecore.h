@@ -59,6 +59,7 @@ enum SCCreatureIds
 
     // Corborus
     NPC_WORLDTRIGGER                = 22515,
+    NPC_TWILIGHT_DOCUMENTS_TRIGGER  = 40350,
     NPC_MILLHOUSE_MANASTORM         = 43391,
     NPC_TRASHING_CHARGE             = 43743,
     NPC_CRYSTAL_SHARD               = 49267,
@@ -76,6 +77,11 @@ enum SCCreatureIds
     // High Priestess Azil
     NPC_DEVOUT_FOLLOWER             = 42428,
     NPC_SEISMIC_SHARD               = 42355,
+
+    // Stonecore Sentry reinforcements
+    NPC_STONECORE_RIFT_CONJURER     = 42691,
+    NPC_STONECORE_BRUISER           = 42692,
+    NPC_STONECORE_WARBRINGER        = 42696,
 
     // Generic Creatures
     NPC_STONECORE_TELEPORTER_1      = 51396,

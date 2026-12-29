@@ -74,7 +74,6 @@ enum Events
     EVENT_SUBMERGE,
     EVENT_TELEPORT,
     EVENT_TRASHING_CHARGE,
-    EVENT_SUMMON_BEETLE,
     EVENT_EMERGE,
     EVENT_ATTACK,
 
@@ -95,8 +94,6 @@ enum Phases
     // Crystal Shards
     PHASE_ACTIVE    = 1
 };
-
-Position const CorborusHomePos = { 1154.55f, 878.843f, 284.963f, 3.176499f };
 
 class boss_corborus : public CreatureScript
 {
@@ -125,12 +122,14 @@ class boss_corborus : public CreatureScript
                     me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC);
             }
 
-            void JustEngagedWith(Unit* /*who*/) override
+            void JustEngagedWith(Unit* who) override
             {
+                BossAI::JustEngagedWith(who);
+                events.SetPhase(PHASE_COMBAT);
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
                 events.ScheduleEvent(EVENT_DAMPENING_WAVE, Seconds(10));
                 events.ScheduleEvent(EVENT_CRYSTAL_BARRAGE, Seconds(15));
-                events.ScheduleEvent(EVENT_SUBMERGE, Seconds(36));
+                events.ScheduleEvent(EVENT_SUBMERGE, IsHeroic() ? 36s : 30s);
             }
 
             void EnterEvadeMode(EvadeReason /*why*/) override
@@ -179,7 +178,7 @@ class boss_corborus : public CreatureScript
 
             void UpdateAI(uint32 diff) override
             {
-                if (!UpdateVictim() && !events.IsInPhase(PHASE_INTRO))
+                if (!UpdateVictim() && events.IsInPhase(PHASE_COMBAT))
                     return;
 
                 events.Update(diff);
@@ -216,6 +215,7 @@ class boss_corborus : public CreatureScript
                             break;
                         case EVENT_CORBORUS_FACE_PLAYERS:
                             me->SetFacingTo(3.176499f);
+                            me->SetHomePosition(CorborusRespawnPos);
                             me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
 
                             // Despawn Millhouse and all trash
@@ -223,7 +223,7 @@ class boss_corborus : public CreatureScript
                             break;
                         case EVENT_DAMPENING_WAVE:
                             DoCastAOE(SPELL_DAMPENING_WAVE);
-                            events.Repeat(Seconds(15));
+                            events.Repeat(IsHeroic() ? 15s : 10s);
                             break;
                         case EVENT_CRYSTAL_BARRAGE:
                             DoCastAOE(SPELL_CRYSTAL_BARRAGE_TARGETING, true);
@@ -232,7 +232,8 @@ class boss_corborus : public CreatureScript
                         case EVENT_SUBMERGE:
                             events.RescheduleEvent(EVENT_DAMPENING_WAVE, Seconds(35));
                             events.RescheduleEvent(EVENT_CRYSTAL_BARRAGE, Seconds(30));
-                            events.Repeat(Minutes(1) + Seconds(40));
+                            if (IsHeroic())
+                                events.Repeat(100s);
 
                             me->SetReactState(REACT_PASSIVE);
                             me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
@@ -263,6 +264,8 @@ class boss_corborus : public CreatureScript
                             me->RemoveAllAuras();
                             me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
                             DoCast(me, SPELL_EMERGE);
+                            if (!IsHeroic())
+                                events.ScheduleEvent(EVENT_SUBMERGE, 82s + 500ms);
                             events.ScheduleEvent(EVENT_ATTACK, Seconds(2) + Milliseconds(500));
                             break;
                         case EVENT_ATTACK:
@@ -421,6 +424,25 @@ class npc_crystal_shard : public CreatureScript
         }
 };
 
+// 82190 - Submerge triggers a force cast once per second. Only one player
+// should summon a borer per tick, even when the group is stacked.
+class spell_corborus_summon_rock_borer : public SpellScript
+{
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        if (GetCaster()->GetMap()->IsHeroic())
+            return;
+
+        targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
+        Trinity::Containers::RandomResize(targets, 1);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_corborus_summon_rock_borer::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
+    }
+};
+
 class spell_corborus_crystal_barrage_targeting : public SpellScript
 {
     bool Validate(SpellInfo const* /*spellInfo*/) override
@@ -430,8 +452,8 @@ class spell_corborus_crystal_barrage_targeting : public SpellScript
 
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (targets.empty())
-            return;
+        if (!GetCaster()->GetMap()->IsHeroic())
+            targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
 
         Trinity::Containers::RandomResize(targets, 1);
     }
@@ -481,6 +503,7 @@ void AddSC_boss_corborus()
     new boss_corborus();
     new npc_rock_borer();
     new npc_crystal_shard();
+    RegisterSpellScript(spell_corborus_summon_rock_borer);
     RegisterSpellScript(spell_corborus_crystal_barrage_targeting);
     RegisterSpellScript(spell_corborus_crystal_barrage);
 }

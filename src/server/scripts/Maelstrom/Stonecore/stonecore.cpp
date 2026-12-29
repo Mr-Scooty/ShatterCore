@@ -18,6 +18,7 @@
 #include "ScriptMgr.h"
 #include "InstanceScript.h"
 #include "MotionMaster.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
@@ -130,7 +131,7 @@ class npc_sc_millhouse_manastorm : public CreatureScript
 
                 if (me->HealthBelowPctDamaged(50, damage))
                 {
-                    if (_fleeCounter > 3 || me->HasAura(SPELL_BLUR))
+                    if (_fleeCounter >= 3 || me->HasAura(SPELL_BLUR))
                         return;
 
                     events.Reset();
@@ -170,6 +171,7 @@ class npc_sc_millhouse_manastorm : public CreatureScript
                         DoCast(me, SPELL_ANCHOR_HERE);
                         break;
                     case POINT_MILLHOUSE_GROUP_4:
+                        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
                         me->SetOrientation(3.455752f);
                         DoCast(me, SPELL_ANCHOR_HERE);
                         Talk(SAY_MILLHOUSE_EVENT_2);
@@ -253,6 +255,93 @@ class npc_sc_millhouse_manastorm : public CreatureScript
         }
 };
 
+// 42695 - Stonecore Sentry
+struct npc_sc_stonecore_sentry : public ScriptedAI
+{
+    explicit npc_sc_stonecore_sentry(Creature* creature) : ScriptedAI(creature) { }
+
+    enum Points
+    {
+        POINT_REINFORCEMENTS = 1
+    };
+
+    void Reset() override
+    {
+        _reinforcements.Clear();
+        _alerted = false;
+    }
+
+    void UpdateAI(uint32 /*diff*/) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        if (!IsHeroic() && !_alerted)
+        {
+            if (!_reinforcements.IsEmpty() && me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+                return;
+
+            if (me->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_LOST_CONTROL))
+                return;
+
+            // Wait until the sentry reaches the pack. Killing it on the way
+            // should prevent the next pull.
+            Creature* helper = nullptr;
+            float distance = 45.0f;
+            std::vector<Creature*> candidates;
+            for (uint32 entry : { NPC_STONECORE_WARBRINGER, NPC_STONECORE_RIFT_CONJURER, NPC_STONECORE_BRUISER })
+                me->GetCreatureListWithEntryInGrid(candidates, entry, distance);
+
+            for (Creature* candidate : candidates)
+            {
+                if (!candidate->CanAssistTo(me, me->GetVictim()) || !me->IsWithinLOSInMap(candidate))
+                    continue;
+
+                if (float range = me->GetDistance(candidate); range < distance)
+                {
+                    distance = range;
+                    helper = candidate;
+                }
+            }
+
+            if (helper)
+            {
+                _reinforcements = helper->GetGUID();
+                me->SetWalk(false);
+                me->GetMotionMaster()->MovePoint(POINT_REINFORCEMENTS, helper->GetPosition());
+                return;
+            }
+
+            _alerted = true;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != POINT_MOTION_TYPE || id != POINT_REINFORCEMENTS || _reinforcements.IsEmpty())
+            return;
+
+        _alerted = true;
+        if (Unit* victim = me->GetVictim())
+        {
+            // It is the sentry that warns the pack, even if the player
+            // has moved around the corner while it was running.
+            if (Creature* helper = ObjectAccessor::GetCreature(*me, _reinforcements))
+                if (helper->CanAssistTo(me, victim) && me->IsWithinDistInMap(helper, 10.0f))
+                    helper->EngageWithTarget(victim);
+
+            DoStartMovement(victim);
+        }
+        _reinforcements.Clear();
+    }
+
+private:
+    ObjectGuid _reinforcements;
+    bool _alerted = false;
+};
+
 // 81459 - Force of Earth
 class spell_force_of_earth : public SpellScriptLoader
 {
@@ -322,7 +411,7 @@ class spell_sc_twilight_documents : public SpellScriptLoader
             void SpawnGameObject(SpellEffIndex /*effIndex*/)
             {
                 if (WorldLocation* loc = GetHitDest())
-                    GetCaster()->SummonGameObject(GAMEOBJECT_TWILIGHT_DOCUMENTS, *loc, QuaternionData(), 7200);
+                    GetCaster()->SummonGameObject(GAMEOBJECT_TWILIGHT_DOCUMENTS, *loc, QuaternionData(), 7200, GO_SUMMON_TIMED_DESPAWN);
             }
 
             void Register() override
@@ -428,6 +517,7 @@ void AddSC_stonecore()
 {
     using namespace Stonecore;
     new npc_sc_millhouse_manastorm();
+    RegisterStonecoreCreatureAI(npc_sc_stonecore_sentry);
     new spell_force_of_earth();
     new spell_sc_anchor_here();
     new spell_sc_twilight_documents();
