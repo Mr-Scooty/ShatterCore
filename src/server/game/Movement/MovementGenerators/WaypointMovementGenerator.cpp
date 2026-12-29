@@ -245,7 +245,11 @@ void WaypointMovementGenerator<Creature>::StartMove(Creature* creature, bool rel
 
     init.Launch();
 
-    if (!creature->movespline->Finalized())
+    // Returning from combat may put an escort directly on the next
+    // waypoint. Launch discards segments shorter than 0.1 yards, so
+    // acknowledge the stopped spline instead of waiting for a new ID.
+    if (!creature->movespline->Finalized() ||
+        (!useTransportPath && creature->IsInDist(waypoint.X, waypoint.Y, waypoint.Z, 0.1f)))
         _lastSplineId = creature->movespline->GetId();
 
     // Inform formation
