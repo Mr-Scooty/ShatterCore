@@ -20,11 +20,13 @@
 #include "GameObjectAI.h"
 #include "GridNotifiers.h"
 #include "InstanceScript.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "MoveSplineInit.h"
 #include "ObjectAccessor.h"
 #include "ScriptedCreature.h"
 #include "ScriptMgr.h"
+#include "SpellAuras.h"
 #include "SpellScript.h"
 #include "Transport.h"
 #include "Vehicle.h"
@@ -334,6 +336,113 @@ class spell_tott_trigger_murloc : public SpellScript
     }
 };
 
+enum TrashSpells
+{
+    SPELL_BUBBLE_SHIELD_DAMAGE = 76793,
+    SPELL_VOID_RIP             = 76604,
+    SPELL_GROUND_POUND         = 76590
+};
+
+struct npc_tott_faceless_watcher : public ScriptedAI
+{
+    explicit npc_tott_faceless_watcher(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _events.Reset();
+        // The template has Void Rip as a spawn aura. It belongs to the
+        // combat sequence, immediately before Ground Pound.
+        me->RemoveAurasDueToSpell(SPELL_VOID_RIP);
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        _events.ScheduleEvent(EVENT_VOID_RIP, 6s, 9s);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING) || me->HasAura(SPELL_VOID_RIP))
+            return;
+
+        switch (_events.ExecuteEvent())
+        {
+            case EVENT_VOID_RIP:
+                DoCastSelf(SPELL_VOID_RIP);
+                _events.ScheduleEvent(EVENT_GROUND_POUND, 3s);
+                return;
+            case EVENT_GROUND_POUND:
+                DoCastSelf(SPELL_GROUND_POUND);
+                _events.ScheduleEvent(EVENT_VOID_RIP, 17s, 20s);
+                return;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    enum Events
+    {
+        EVENT_VOID_RIP = 1,
+        EVENT_GROUND_POUND
+    };
+
+    EventMap _events;
+};
+
+class spell_tott_void_rip : public SpellScript
+{
+    void SetDest(SpellDestination& dest)
+    {
+        // The rip suspends players above the watcher until they drop
+        // into the following Ground Pound.
+        if (!GetCaster()->GetMap()->IsHeroic())
+            dest.RelocateOffset({ 0.0f, 0.0f, 5.0f, 0.0f });
+    }
+
+    void Register() override
+    {
+        OnDestinationTargetSelect.Register(&spell_tott_void_rip::SetDest, EFFECT_1, TARGET_DEST_CASTER);
+    }
+};
+
+class spell_tott_bubble_shield : public AuraScript
+{
+    bool Load() override
+    {
+        return !GetUnitOwner()->GetMap()->IsHeroic();
+    }
+
+    bool Validate(SpellInfo const* /*spell*/) override
+    {
+        return ValidateSpellInfo({ SPELL_BUBBLE_SHIELD_DAMAGE });
+    }
+
+    bool CheckProc(ProcEventInfo& eventInfo)
+    {
+        DamageInfo* damage = eventInfo.GetDamageInfo();
+        return damage && damage->GetDamage() && damage->GetAttacker() && damage->GetAttacker() != GetTarget()
+            && (!damage->GetSpellInfo() || damage->GetSpellInfo()->Id != SPELL_BUBBLE_SHIELD_DAMAGE);
+    }
+
+    void HandleProc(AuraEffect const* effect, ProcEventInfo& eventInfo)
+    {
+        PreventDefaultAction();
+        DamageInfo* damage = eventInfo.GetDamageInfo();
+        GetTarget()->CastSpell(damage->GetAttacker(), SPELL_BUBBLE_SHIELD_DAMAGE, CastSpellExtraArgs(effect).AddSpellBP0(damage->GetDamage()));
+    }
+
+    void Register() override
+    {
+        DoCheckProc.Register(&spell_tott_bubble_shield::CheckProc);
+        OnEffectProc.Register(&spell_tott_bubble_shield::HandleProc, EFFECT_0, SPELL_AURA_PROC_TRIGGER_SPELL);
+    }
+};
+
 class at_tott_first_invader_event : public AreaTriggerScript
 {
     public:
@@ -526,6 +635,9 @@ void AddSC_throne_of_the_tides()
     RegisterThroneOfTheTidesCreatureAI(npc_tott_ozumat_vehicle_big);
     RegisterThroneOfTheTidesCreatureAI(npc_tott_lady_nazjar);
     RegisterSpellScript(spell_tott_trigger_murloc);
+    RegisterNormalThroneOfTheTidesCreatureAI(npc_tott_faceless_watcher);
+    RegisterSpellScript(spell_tott_void_rip);
+    RegisterSpellScript(spell_tott_bubble_shield);
     RegisterGameObjectAI(go_tott_defense_system);
     RegisterGameObjectAI(go_tott_temp_falling_rocks);
     RegisterSpellScript(spell_tott_camera);
