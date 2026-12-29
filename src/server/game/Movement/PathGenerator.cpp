@@ -20,6 +20,7 @@
 #include "Map.h"
 #include "Creature.h"
 #include "G3DPosition.hpp"
+#include "InstanceScript.h"
 #include "MMapFactory.h"
 #include "MMapManager.h"
 #include "Log.h"
@@ -95,6 +96,23 @@ bool PathGenerator::CalculatePath(G3D::Vector3 const& startPoint, G3D::Vector3 c
         BuildShortcut();
         _type = PathType(PATHFIND_NORMAL | PATHFIND_NOT_USING_PATH);
         return true;
+    }
+
+    if (InstanceScript* instance = _source->GetInstanceScript())
+    {
+        std::vector<Position> platformPath;
+        if (instance->GetPlatformPath(_source, Vector3ToPosition(startPoint), Vector3ToPosition(endPoint), platformPath) &&
+            platformPath.size() >= 2 && platformPath.size() <= MAX_POINT_PATH_LENGTH)
+        {
+            Clear();
+            _pathPoints.reserve(platformPath.size());
+            for (Position const& point : platformPath)
+                _pathPoints.push_back(PositionToVector3(point));
+
+            SetActualEndPosition(_pathPoints.back());
+            _type = PathType(PATHFIND_NORMAL | PATHFIND_NOT_USING_PATH);
+            return true;
+        }
     }
 
     UpdateFilter();

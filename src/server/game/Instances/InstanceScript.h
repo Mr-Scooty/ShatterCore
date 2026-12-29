@@ -37,6 +37,7 @@ struct InstanceSpawnGroupInfo;
 class InstanceMap;
 class ModuleReference;
 class Player;
+struct Position;
 class Unit;
 class WorldPacket;
 enum AchievementCriteriaTypes : uint8;
@@ -306,6 +307,12 @@ class TC_GAME_API InstanceScript : public ZoneScript
         virtual void WriteSaveDataMore(std::ostringstream& /*data*/) { }
 
         bool _SkipCheckRequiredBosses(Player const* player = nullptr) const;
+
+    public:
+        // A walkable gameobject may not be part of the static navigation mesh.
+        // Supply a path only when the instance can verify the whole crossing.
+        virtual bool GetPlatformPath(WorldObject const* /*mover*/, Position const& /*from*/, Position const& /*to*/,
+            std::vector<Position>& /*path*/) const { return false; }
 
     private:
         static void LoadObjectData(ObjectData const* creatureData, ObjectInfoMap& objectInfo);
