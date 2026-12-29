@@ -18,6 +18,7 @@
 #include "grim_batol.h"
 #include "InstanceScript.h"
 #include "MotionMaster.h"
+#include "TemporarySummon.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -44,6 +45,10 @@ enum Spells
 
     // Shadow Gale Stalker
     SPELL_SHADOW_GALE_TRIGGER_RUN_SPEED_TRIGGER = 75675,
+    SPELL_SHADOW_GALE_SPEED                     = 75694,
+    SPELL_SHADOW_GALE_DAMAGE                    = 75692,
+    SPELL_BINDING_SHADOWS_DAMAGE                = 75861,
+    SPELL_FEEBLE_BODY                           = 75792,
 
     // Faceless Corruptor
     SPELL_TWILIGHT_CORRUPTION                   = 75520,
@@ -157,6 +162,7 @@ struct boss_erudax : public BossAI
 
     void EnterEvadeMode(EvadeReason /*why*/) override
     {
+        ClearPlayerEffects();
         _EnterEvadeMode();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         DespawnFacelessCorruptors();
@@ -166,6 +172,7 @@ struct boss_erudax : public BossAI
 
     void JustDied(Unit* /*killer*/) override
     {
+        ClearPlayerEffects();
         _JustDied();
         Talk(SAY_DEATH);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
@@ -181,6 +188,17 @@ struct boss_erudax : public BossAI
         switch (summon->GetEntry())
         {
             case NPC_SHADOW_GALE_STALKER:
+                // The 15s summon timer starts a tick before the 5s cast and
+                // 10s channel. Keep the eye through the final damage pulse.
+                if (!IsHeroic())
+                {
+                    if (TempSummon* eye = summon->ToTempSummon())
+                    {
+                        eye->SetTempSummonType(TEMPSUMMON_MANUAL_DESPAWN);
+                        eye->DespawnOrUnsummon(16s);
+                    }
+                }
+
                 _shadowGaleStalkerGUID = summon->GetGUID();
                 events.ScheduleEvent(EVENT_CAST_SHADOW_GALE, 1ms); // Cast the Shadow gale on the next update tick so update_object had a chance to spawn in the trigger clientside
                 break;
@@ -225,7 +243,9 @@ struct boss_erudax : public BossAI
                     DoCastSelf(SPELL_SHADOW_GALE_TRIGGER);
                     events.ScheduleEvent(EVENT_SUMMON_FACELESS_CORRUPTOR, 18s);
                     events.RescheduleEvent(EVENT_BINDING_SHADOWS, 20s, 22s);
-                    events.RescheduleEvent(EVENT_ENFEEBLING_BLOW, 21s);
+                    // Binding Shadows and Enfeebling Blow share category 1152.
+                    // Leave six seconds after the former finishes casting.
+                    events.RescheduleEvent(EVENT_ENFEEBLING_BLOW, IsHeroic() ? 21s : 30s);
                     events.Repeat(55s);
                     break;
                 case EVENT_CAST_SHADOW_GALE:
@@ -268,6 +288,18 @@ struct boss_erudax : public BossAI
         DoMeleeAttackIfReady();
     }
 private:
+    void ClearPlayerEffects()
+    {
+        if (IsHeroic())
+            return;
+
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SHADOW_GALE_DAMAGE);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SHADOW_GALE_SPEED);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BINDING_SHADOWS_DAMAGE);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_FEEBLE_BODY);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SIPHON_ESSENCE);
+    }
+
     void DespawnFacelessCorruptors()
     {
         EntryCheckPredicate pred1(NPC_FACELESS_CORRUPTOR_1);
@@ -290,10 +322,10 @@ struct npc_erudax_faceless_corruptor : public ScriptedAI
     void IsSummonedBy(Unit* /*summoner*/) override
     {
         me->MakeInterruptable(false);
-        if (me->GetEntry() == NPC_FACELESS_CORRUPTOR_1)
-            me->GetMotionMaster()->MovePoint(POINT_PATH_1, facelessCorruptorPositions1[0], true);
-        else
-            me->GetMotionMaster()->MovePoint(POINT_PATH_1, facelessCorruptorPositions2[0], true);
+        // Normal summons one Corruptor, so entry alone cannot choose its side.
+        bool firstPath = IsHeroic() ? me->GetEntry() == NPC_FACELESS_CORRUPTOR_1 : urand(0, 1) == 0;
+        _path = firstPath ? facelessCorruptorPositions1 : facelessCorruptorPositions2;
+        me->GetMotionMaster()->MovePoint(POINT_PATH_1, _path[0]);
         _events.ScheduleEvent(EVENT_SEND_ENCOUNTER_FRAME, 7s + 500ms);
     }
 
@@ -311,16 +343,10 @@ struct npc_erudax_faceless_corruptor : public ScriptedAI
         switch (point)
         {
             case POINT_PATH_1:
-                if (me->GetEntry() == NPC_FACELESS_CORRUPTOR_1)
-                    me->GetMotionMaster()->MovePoint(POINT_PATH_2, facelessCorruptorPositions1[1]);
-                else
-                    me->GetMotionMaster()->MovePoint(POINT_PATH_2, facelessCorruptorPositions2[1]);
+                me->GetMotionMaster()->MovePoint(POINT_PATH_2, _path[1]);
                 break;
             case POINT_PATH_2:
-                if (me->GetEntry() == NPC_FACELESS_CORRUPTOR_1)
-                    me->GetMotionMaster()->MovePoint(POINT_PATH_3, facelessCorruptorPositions1[2]);
-                else
-                    me->GetMotionMaster()->MovePoint(POINT_PATH_3, facelessCorruptorPositions2[2]);
+                me->GetMotionMaster()->MovePoint(POINT_PATH_3, _path[2]);
                 break;
             case POINT_PATH_3:
                 _events.ScheduleEvent(EVENT_TWILIGHT_CORRUPTION, 1s);
@@ -335,6 +361,7 @@ struct npc_erudax_faceless_corruptor : public ScriptedAI
         switch (action)
         {
             case ACTION_FINISH_CORRUPTION:
+                _events.CancelEvent(EVENT_ATTACK_PLAYER);
                 _events.ScheduleEvent(EVENT_UMBRAL_MENDING, 400ms);
                 break;
             case ACTION_DESPAWN:
@@ -370,6 +397,10 @@ struct npc_erudax_faceless_corruptor : public ScriptedAI
                 case EVENT_TWILIGHT_CORRUPTION:
                     // Fail achievement by setting the required world state to 1 (0 is required for successful achievement)
                     _instance->DoUpdateWorldState(WORLD_STATE_ID_DONT_NEED_TO_BREAK_EGGS, 1);
+                    // If no egg remains in range, never leave the add passive forever.
+                    if (!IsHeroic())
+                        _events.ScheduleEvent(EVENT_ATTACK_PLAYER, 11s);
+
                     DoCastAOE(SPELL_TWILIGHT_CORRUPTION);
                     break;
                 case EVENT_UMBRAL_MENDING:
@@ -377,7 +408,7 @@ struct npc_erudax_faceless_corruptor : public ScriptedAI
                     me->ApplySpellImmune(0, IMMUNITY_EFFECT, SPELL_EFFECT_INTERRUPT_CAST, false);
                     DoCastAOE(SPELL_UMBRAL_MENDING);
                     _events.ScheduleEvent(EVENT_ATTACK_PLAYER, 3s);
-                    _events.ScheduleEvent(EVENT_SIPHON_ESSENCE, 55s);
+                    _events.ScheduleEvent(EVENT_SIPHON_ESSENCE, IsHeroic() ? 55s : 5s + 500ms);
                     break;
                 case EVENT_ATTACK_PLAYER:
                     me->ApplySpellImmune(0, IMMUNITY_MECHANIC, MECHANIC_INTERRUPT, true);
@@ -387,8 +418,14 @@ struct npc_erudax_faceless_corruptor : public ScriptedAI
                         me->EngageWithTarget(player);
                     break;
                 case EVENT_SIPHON_ESSENCE:
-                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 50.0f, true))
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, IsHeroic() ? 50.0f : 20.0f, true))
                         DoCast(target, SPELL_SIPHON_ESSENCE);
+                    else if (!IsHeroic())
+                    {
+                        _events.Repeat(1s);
+                        break;
+                    }
+
                     _events.Repeat(11s);
                     break;
                 default:
@@ -400,6 +437,7 @@ struct npc_erudax_faceless_corruptor : public ScriptedAI
 private:
     EventMap _events;
     InstanceScript* _instance;
+    Position const* _path = facelessCorruptorPositions1;
 };
 
 class spell_erudax_shadow_gale_trigger : public SpellScript
@@ -463,6 +501,22 @@ class spell_erudax_shadow_gale_aura : public SpellScript
     void Register() override
     {
         OnObjectAreaTargetSelect.Register(&spell_erudax_shadow_gale_aura::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
+    }
+};
+
+// 91058 has three summon effects. Each corrupted egg releases two
+// Twilight Hatchlings in the normal encounter.
+class spell_erudax_summon_twilight_hatchling : public SpellScript
+{
+    void HandleSummon(SpellEffIndex effIndex)
+    {
+        if (!GetCaster()->GetMap()->IsHeroic())
+            PreventHitDefaultEffect(effIndex);
+    }
+
+    void Register() override
+    {
+        OnEffectHit.Register(&spell_erudax_summon_twilight_hatchling::HandleSummon, EFFECT_2, SPELL_EFFECT_SUMMON);
     }
 };
 
@@ -536,6 +590,7 @@ void AddSC_boss_erudax()
     RegisterGrimBatolCreatureAI(boss_erudax);
     RegisterGrimBatolCreatureAI(npc_erudax_faceless_corruptor);
     RegisterSpellScript(spell_erudax_shadow_gale_trigger);
+    RegisterSpellScript(spell_erudax_summon_twilight_hatchling);
     RegisterSpellScript(spell_erudax_shadow_gale);
     RegisterSpellScript(spell_erudax_shadow_gale_aura);
     RegisterSpellAndAuraScriptPair(spell_erudax_twilight_corruption, spell_erudax_twilight_corruption_AuraScript);
