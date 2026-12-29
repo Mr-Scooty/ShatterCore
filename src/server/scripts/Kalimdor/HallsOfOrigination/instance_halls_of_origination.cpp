@@ -197,6 +197,13 @@ class instance_halls_of_origination : public InstanceMapScript
 
                 switch (creature->GetEntry())
                 {
+                    case NPC_BLAZING_INFERNO:
+                        // The ground vehicle is summoned by the targeted player.
+                        if (!instance->IsHeroic())
+                            if (Creature* rajh = GetCreature(DATA_RAJH))
+                                if (rajh->IsAIEnabled())
+                                    rajh->AI()->JustSummoned(creature);
+                        break;
                     case NPC_HOO_CAMEL:
                         if (!instance->IsHeroic() && GetBossState(DATA_EARTHRAGER_PTAH) == IN_PROGRESS)
                             creature->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
