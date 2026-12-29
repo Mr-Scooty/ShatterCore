@@ -38,6 +38,7 @@
 #include "ScriptMgr.h"
 #include "CreatureTextMgr.h"
 #include "GameObject.h"
+#include "GameObjectAI.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
@@ -414,6 +415,43 @@ uint32 GetIntroQuestId(Player const* player)
 {
     return player->GetTeam() == ALLIANCE ? QUEST_CALL_OF_DUTY_A : QUEST_CALL_OF_DUTY_H;
 }
+
+// 90244 and 90245 are server-side destination selectors. Start at the
+// wreck, then move the arrival point as the player reaches each refuge.
+struct go_earthshrine_vashjir : public GameObjectAI
+{
+    using GameObjectAI::GameObjectAI;
+
+    bool GossipHello(Player* player) override
+    {
+        bool const alliance = player->GetTeam() == ALLIANCE;
+        if (me->GetEntry() != (alliance ? 207691u : 207690u) || !player->GetQuestRewardStatus(GetIntroQuestId(player)))
+            return true;
+
+        if (player->GetQuestRewardStatus(alliance ? 26219 : 26221)) // Full Circle
+        {
+            if (alliance)
+                player->TeleportTo(0, -6889.0f, 5966.0f, -765.2f, 4.71f); // Darkbreak Cove
+            else
+                player->TeleportTo(0, -6553.0f, 6131.0f, -670.3f, 1.57f); // Tenebrous Cavern
+        }
+        else if (player->GetQuestRewardStatus(alliance ? 25583 : 25956)) // Upon the Scene of Battle
+        {
+            if (alliance)
+                player->TeleportTo(0, -6612.5f, 4279.3f, -562.7f, 1.57f); // Tranquil Wash
+            else
+                player->TeleportTo(0, -6785.14f, 4202.74f, -480.7f, 0.218f); // Legion's Rest
+        }
+        else if (player->GetQuestRewardStatus(25222)) // Silver Tide Hollow
+            player->TeleportTo(0, -6114.43f, 4287.74f, -348.9f, 2.01f);
+        else if (alliance)
+            player->CastSpell(player, SPELL_TELEPORT_ALLIANCE_PLAYER, true);
+        else
+            player->TeleportTo(WorldLocation(0, HordeCaveArrival));
+
+        return true;
+    }
+};
 
 bool IsOnIntroQuest(Player const* player)
 {
@@ -1477,6 +1515,7 @@ void AddSC_vashjir_intro()
     using namespace Vashjir::Intro;
 
     new player_vashjir_intro();
+    RegisterGameObjectAI(go_earthshrine_vashjir);
     new transport_vashjir_ship_a();
     new transport_vashjir_ship_h();
     RegisterCreatureAI(npc_vashjir_ship_controller);
