@@ -24,6 +24,7 @@
 #include "PassiveAI.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
+#include "Spell.h"
 #include "SpellScript.h"
 #include "halls_of_origination.h"
 
@@ -415,8 +416,13 @@ struct npc_setesh_void_add : public ScriptedAI
                 _events.Repeat(22s, 26s);
                 break;
             case EVENT_ANTI_MAGIC_PRISON:
-                DoCastVictim(SPELL_ANTI_MAGIC_PRISON);
-                _events.Repeat(14s, 18s);
+                if (IsHeroic())
+                {
+                    DoCastVictim(SPELL_ANTI_MAGIC_PRISON);
+                    _events.Repeat(14s, 18s);
+                }
+                else
+                    _events.Repeat(DoCastVictim(SPELL_ANTI_MAGIC_PRISON) == SPELL_CAST_OK ? 30s : 2s);
                 break;
         }
 

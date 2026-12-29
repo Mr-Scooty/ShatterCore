@@ -261,11 +261,7 @@ struct npc_alpha_beam : public ScriptedAI
                 pool->SetDuration(sSpellMgr->AssertSpellInfo(SPELL_ALPHA_BEAMS_BACK_CAST)->GetDuration());
 
         if (Creature* anraphet = _instance->GetCreature(DATA_ANRAPHET))
-        {
-            if (!IsHeroic())
-                anraphet->AI()->JustSummoned(me);
             anraphet->CastSpell(me, SPELL_ALPHA_BEAMS_BACK_CAST);
-        }
     }
 
     void EnterEvadeMode(EvadeReason /*why*/) override { } // Never evade

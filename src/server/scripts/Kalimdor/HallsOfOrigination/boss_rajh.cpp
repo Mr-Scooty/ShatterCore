@@ -22,8 +22,11 @@
 #include "Spell.h"
 #include "SpellScript.h"
 #include "SpellInfo.h"
+#include "SpellHistory.h"
+#include "SpellMgr.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
+#include "GridNotifiers.h"
 #include "Map.h"
 
 namespace HallsOfOrigination::Rajh
@@ -135,10 +138,21 @@ struct boss_rajh : public BossAI
         _DespawnAtEvade();
     }
 
-    void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason /*reason*/) override
+    void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason reason) override
     {
+        // Successful cast starts the three-second channel. It still has to be
+        // interruptible until the orb is actually summoned.
+        if (!IsHeroic() && spell->Id == SPELL_SUMMON_SUN_ORB && reason == SPELL_FINISHED_SUCCESSFUL_CAST)
+            return;
+
         if (spell->Id == SPELL_SUMMON_SUN_ORB || spell->Id == SPELL_INFERNO_LEAP_VEHICLE)
             me->MakeInterruptable(false);
+
+        // Boarding also cancels the cast. Never remove the vehicle from inside
+        // its join event. Only an interrupted wind-up leaves an unused marker.
+        if (!IsHeroic() && spell->Id == SPELL_INFERNO_LEAP_VEHICLE && reason == SPELL_FINISHED_CANCELED && !me->GetVehicle())
+            if (Creature* marker = me->FindNearestCreature(NPC_INFERNO_LEAP, 100.0f))
+                marker->DespawnOrUnsummon(100ms);
     }
 
     void MovementInform(uint32 type, uint32 pointId) override
@@ -185,21 +199,39 @@ struct boss_rajh : public BossAI
             switch (eventId)
             {
                 case EVENT_SOLAR_WINDS:
-                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 0.0f, true))
+                    // Solar Winds shares a cooldown with Summon Sun Orb. Its first
+                    // spell pays the energy cost, so never summon on a failed cast.
+                    if (!IsHeroic() && !me->GetSpellHistory()->IsReady(sSpellMgr->GetSpellInfo(SPELL_SOLAR_WINDS_DUMMY)))
+                    {
+                        events.Repeat(500ms);
+                        break;
+                    }
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, IsHeroic() ? 0.0f : 40.0f, true))
                     {
                         me->StopMoving();
-                        DoCast(target, SPELL_SOLAR_WINDS_DUMMY);
-                        events.Repeat(15s, 23s);
-                        events.ScheduleEvent(EVENT_SUMMON_SOLAR_WINDS, 1s);
+                        if (DoCast(target, SPELL_SOLAR_WINDS_DUMMY) == SPELL_CAST_OK || IsHeroic())
+                        {
+                            events.Repeat(15s, 23s);
+                            events.ScheduleEvent(EVENT_SUMMON_SOLAR_WINDS, 1s);
+                            break;
+                        }
                     }
+                    if (!IsHeroic())
+                        events.Repeat(1s);
                     break;
                 case EVENT_SUMMON_SOLAR_WINDS:
                     DoCastSelf(SPELL_SOLAR_WINDS_SUMMON);
                     break;
                 case EVENT_SUMMON_SUN_ORB:
+                    if (!IsHeroic() && !me->GetSpellHistory()->IsReady(sSpellMgr->GetSpellInfo(SPELL_SUMMON_SUN_ORB)))
+                    {
+                        events.Repeat(500ms);
+                        break;
+                    }
                     me->StopMoving();
                     me->MakeInterruptable(true);
-                    DoCastSelf(SPELL_SUMMON_SUN_ORB);
+                    if (DoCastSelf(SPELL_SUMMON_SUN_ORB) != SPELL_CAST_OK && !IsHeroic())
+                        me->MakeInterruptable(false);
                     if (_randomTimerCase == 0)
                         events.Repeat(35s, 36s);
                     else
@@ -245,7 +277,8 @@ struct boss_rajh : public BossAI
                     break;
                 case EVENT_INFERNO_LEAP_CAST:
                     me->MakeInterruptable(true);
-                    DoCastAOE(SPELL_INFERNO_LEAP_VEHICLE);
+                    if (DoCastAOE(SPELL_INFERNO_LEAP_VEHICLE) != SPELL_CAST_OK && !IsHeroic())
+                        me->MakeInterruptable(false);
                     break;
                 default:
                     break;
@@ -317,6 +350,12 @@ struct npc_rajh_orb_of_the_sun : public ScriptedAI
     void IsSummonedBy(Unit* /*summoner*/) override
     {
         _events.ScheduleEvent(EVENT_GROW, 1s);
+        if (!IsHeroic())
+        {
+            // Mark the landing site while the selected player is still below the orb.
+            DoCastSelf(SPELL_SUMMON_METEOR);
+            _events.ScheduleEvent(EVENT_RIDE_VEHICLE, 4s);
+        }
     }
 
     void SpellHitTarget(WorldObject* /*target*/, SpellInfo const* spell) override
@@ -335,7 +374,8 @@ struct npc_rajh_orb_of_the_sun : public ScriptedAI
             {
                 case EVENT_GROW:
                     me->SetObjectScale(1.0f);
-                    _events.ScheduleEvent(EVENT_SUMMON_BLAZING_INFERNO, 1s);
+                    if (IsHeroic())
+                        _events.ScheduleEvent(EVENT_SUMMON_BLAZING_INFERNO, 1s);
                     break;
                 case EVENT_SUMMON_BLAZING_INFERNO:
                     DoCastSelf(SPELL_SUMMON_METEOR);
@@ -358,11 +398,35 @@ private:
     EventMap _events;
 };
 
+// 73874 - Sun Strike. The initial hit (73872) still hits the whole party.
+class spell_rajh_sun_strike_burn : public SpellScript
+{
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        if (!GetCaster()->GetMap()->IsHeroic())
+            targets.remove_if([victim = GetCaster()->GetVictim()](WorldObject* target) { return target != victim; });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_rajh_sun_strike_burn::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
+    }
+};
+
 class spell_rajh_summon_meteor : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        Trinity::Containers::RandomResize(targets, 1);
+        Unit* caster = GetCaster();
+        if (caster->GetMap()->IsHeroic())
+            Trinity::Containers::RandomResize(targets, 1);
+        else
+        {
+            targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
+            targets.sort(Trinity::ObjectDistanceOrderPred(caster));
+            if (targets.size() > 1)
+                targets.resize(1);
+        }
     }
 
     void Register() override
@@ -375,6 +439,11 @@ class spell_rajh_summon_sun_orb : public SpellScript
 {
     void SetDest(SpellDestination& dest)
     {
+        if (Creature* rajh = GetCaster()->ToCreature())
+            if (!rajh->GetMap()->IsHeroic() && rajh->IsAIEnabled())
+                if (Unit* target = rajh->AI()->SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
+                    dest.Relocate(target->GetPosition());
+
         dest.RelocateOffset({ 0.0f, 0.0f, 15.0f, 0.0f });
     }
 
@@ -406,6 +475,7 @@ void AddSC_boss_rajh()
     RegisterHallsOfOriginationCreatureAI(boss_rajh);
     RegisterHallsOfOriginationCreatureAI(npc_rajh_solar_winds);
     RegisterHallsOfOriginationCreatureAI(npc_rajh_orb_of_the_sun);
+    RegisterSpellScript(spell_rajh_sun_strike_burn);
     RegisterSpellScript(spell_rajh_summon_meteor);
     RegisterSpellScript(spell_rajh_summon_sun_orb);
     RegisterSpellScript(spell_rajh_summon_sun_orb_power_cost);
