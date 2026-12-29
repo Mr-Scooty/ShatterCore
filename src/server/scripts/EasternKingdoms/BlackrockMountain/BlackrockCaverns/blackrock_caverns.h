@@ -110,6 +110,16 @@ inline AI* GetBlackrockCavernsAI(T* obj)
     return GetInstanceAI<AI>(obj, BCScriptName);
 }
 
+template <class AI, class T>
+inline AI* GetNormalBlackrockCavernsAI(T* obj)
+{
+    if (obj->GetMap()->IsHeroic())
+        return nullptr;
+
+    return GetBlackrockCavernsAI<AI>(obj);
+}
+
+#define RegisterNormalBlackrockCavernsCreatureAI(ai_name) RegisterCreatureAIWithFactory(ai_name, GetNormalBlackrockCavernsAI)
 #define RegisterBlackrockCavernsCreatureAI(ai_name) RegisterCreatureAIWithFactory(ai_name, GetBlackrockCavernsAI)
 }
 

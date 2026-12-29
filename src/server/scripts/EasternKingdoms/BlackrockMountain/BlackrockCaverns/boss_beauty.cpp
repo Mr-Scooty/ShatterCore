@@ -97,7 +97,7 @@ struct boss_beauty : public BossAI
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
         events.ScheduleEvent(EVENT_BERSERKER_CHARGE, 15s);
         events.ScheduleEvent(EVENT_FLAMEBREAK, 21s);
-        events.ScheduleEvent(EVENT_TERRIFYING_ROAR, 36s);
+        events.ScheduleEvent(EVENT_TERRIFYING_ROAR, IsHeroic() ? 36s : 30s);
         events.ScheduleEvent(EVENT_MAGMA_SPIT, 10s);
         DoPlaySoundToSet(me, SOUND_AGGRO);
 
@@ -106,6 +106,17 @@ struct boss_beauty : public BossAI
                 if (puppy->GetEntry() != NPC_RUNTY && !puppy->IsInCombat())
                     if (puppy->IsAIEnabled())
                         puppy->AI()->DoZoneInCombat();
+    }
+
+    void SummonedCreatureDies(Creature* summon, Unit* killer) override
+    {
+        if (IsHeroic() || summon->GetEntry() != NPC_RUNTY || !me->IsAlive())
+            return;
+
+        if (!me->IsEngaged() && killer)
+            AttackStart(killer);
+
+        DoCastSelf(SPELL_BERSERK, true);
     }
 
     void JustDied(Unit* /*killer*/) override
@@ -169,12 +180,11 @@ struct boss_beauty : public BossAI
 struct npc_beauty_puppy : public ScriptedAI
 {
     npc_beauty_puppy(Creature* creature) : ScriptedAI(creature), _instance(me->GetInstanceScript())
-    {
-        Initialize();
-    }
+    { }
 
-    void Initialize()
+    void Reset() override
     {
+        _events.Reset();
         if (!IsHeroic())
             me->SetNoCallAssistance(true);
     }
@@ -214,6 +224,9 @@ struct npc_beauty_puppy : public ScriptedAI
                 default:
                     break;
             }
+
+            if (!IsHeroic() && me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
 
         DoMeleeAttackIfReady();
