@@ -4448,6 +4448,12 @@ void SpellMgr::LoadSpellInfoCorrections()
     //
     // THE LOST CITY OF THE TOL'VIR SPELLS
     //
+    // Feral Spirit Link - each prowler shares damage with its tamer.
+    ApplySpellFix({ 84236 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->AttributesEx3 |= SPELL_ATTR3_DOT_STACKING_RULE;
+    });
+
     // General Husam
 
     // Hurl

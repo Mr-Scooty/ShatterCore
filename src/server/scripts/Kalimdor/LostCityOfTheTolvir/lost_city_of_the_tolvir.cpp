@@ -22,6 +22,7 @@
 #include "MoveSplineInit.h"
 #include "ScriptedCreature.h"
 #include "SpellAuraEffects.h"
+#include "SpellScript.h"
 #include "ScriptMgr.h"
 #include "ObjectAccessor.h"
 
@@ -36,7 +37,9 @@ enum Texts
 enum Events
 {
     EVENT_SMOKE_BOMB = 1,
-    EVENT_EJECT_ALL_PASSENGERS
+    EVENT_EJECT_ALL_PASSENGERS,
+    EVENT_FERAL_SPIRIT_LINK,
+    EVENT_PARALYTIC_VENOM
 };
 
 enum Spells
@@ -44,7 +47,104 @@ enum Spells
     SPELL_SMOKE_BOMB                    = 84768,
     SPELL_GENERIC_EJECT_ALL_PASSENGERS  = 79737,
     SPELL_RIDE_VEHICLE                  = 93970,
-    SPELL_SLIPSTREAM                    = 85016
+    SPELL_SLIPSTREAM                    = 85016,
+    SPELL_FERAL_SPIRIT_LINK             = 84237,
+    SPELL_PARALYTIC_VENOM               = 84125
+};
+
+template<class AI>
+AI* GetNormalAI(Creature* creature)
+{
+    return creature->GetMap()->IsHeroic() ? nullptr : GetLostCityOfTheTolvirAI<AI>(creature);
+}
+
+struct npc_lct_oathsworn_tamer : public ScriptedAI
+{
+    explicit npc_lct_oathsworn_tamer(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _events.Reset();
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        _events.ScheduleEvent(EVENT_FERAL_SPIRIT_LINK, 2s);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+        if (_events.ExecuteEvent() == EVENT_FERAL_SPIRIT_LINK)
+        {
+            DoCastSelf(SPELL_FERAL_SPIRIT_LINK);
+            _events.Repeat(30s);
+        }
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    EventMap _events;
+};
+
+// 84237 forces linked prowlers to cast the damage-sharing aura back on
+// their own tamer. Neither area selection should include the other pack.
+class spell_lct_feral_spirit_link : public SpellScript
+{
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        Creature* caster = GetCaster()->ToCreature();
+        if (!caster || caster->GetMap()->IsHeroic())
+            return;
+
+        uint32 entry = GetSpellInfo()->Id == SPELL_FERAL_SPIRIT_LINK ? 45096 : 45097;
+        targets.remove_if([caster, entry](WorldObject* target)
+        {
+            Creature* creature = target->ToCreature();
+            return !creature || creature->GetEntry() != entry || !caster->GetFormation()
+                || creature->GetFormation() != caster->GetFormation();
+        });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_lct_feral_spirit_link::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ALLY);
+    }
+};
+
+struct npc_lct_bonesnapper_scorpid : public ScriptedAI
+{
+    explicit npc_lct_bonesnapper_scorpid(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _events.Reset();
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        _events.ScheduleEvent(EVENT_PARALYTIC_VENOM, 4s, 6s);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+        if (_events.ExecuteEvent() == EVENT_PARALYTIC_VENOM)
+        {
+            DoCastVictim(SPELL_PARALYTIC_VENOM);
+            _events.Repeat(12s, 15s);
+        }
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    EventMap _events;
 };
 
 class npc_lct_augh : public CreatureScript
@@ -248,6 +348,9 @@ struct npc_lct_wind_tunnel : public ScriptedAI
 void AddSC_lost_city_of_the_tolvir()
 {
     using namespace LostCityOfTheTolvir;
+    RegisterCreatureAIWithFactory(npc_lct_oathsworn_tamer, GetNormalAI);
+    RegisterCreatureAIWithFactory(npc_lct_bonesnapper_scorpid, GetNormalAI);
+    RegisterSpellScript(spell_lct_feral_spirit_link);
     new npc_lct_augh();
     RegisterCreatureAI(npc_lct_wind_tunnel_landing_zone);
     RegisterCreatureAI(npc_lct_wind_tunnel);
