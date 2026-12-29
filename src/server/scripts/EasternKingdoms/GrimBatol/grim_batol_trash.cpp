@@ -1,0 +1,360 @@
+/*
+* This file is part of the TrinityCore Project. See AUTHORS file for Copyright information
+*
+* This program is free software; you can redistribute it and/or modify it
+* under the terms of the GNU General Public License as published by the
+* Free Software Foundation; either version 2 of the License, or (at your
+* option) any later version.
+*
+* This program is distributed in the hope that it will be useful, but WITHOUT
+* ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+* FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+* more details.
+*
+* You should have received a copy of the GNU General Public License along
+* with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+#include "grim_batol.h"
+#include "InstanceScript.h"
+#include "Map.h"
+#include "MotionMaster.h"
+#include "ObjectAccessor.h"
+#include "Player.h"
+#include "ScriptMgr.h"
+#include "ScriptedCreature.h"
+#include "SpellAuraEffects.h"
+#include "SpellScript.h"
+
+namespace GrimBatol::Trash
+{
+template<class AI>
+AI* GetNormalAI(Creature* creature)
+{
+    return creature->GetMap()->IsHeroic() ? nullptr : GetGrimBatolAI<AI>(creature);
+}
+
+enum TwilightSpells
+{
+    SPELL_BLAZING_TWILIGHT_SHIELD = 76314,
+    SPELL_CORRUPTED_FLAME         = 76332,
+    SPELL_TWISTED_ARCANE          = 76340,
+    SPELL_TWILIGHT_BOLT           = 76369,
+    SPELL_WARPED_TWILIGHT         = 76370,
+    SPELL_MEAT_GRINDER            = 76411,
+    SPELL_DIZZY                   = 76415,
+    SPELL_SHADOW_BOLT             = 76416,
+    SPELL_MORTAL_STRIKE           = 76727,
+    SPELL_FLURRY_OF_BLOWS         = 76729,
+    SPELL_FIRE_ENCHANT            = 76822,
+    SPELL_ICE_ENCHANT             = 76823,
+    SPELL_POLYMORPH               = 76826,
+    SPELL_TWISTED_ARCANE_PERIODIC = 79446,
+    SPELL_SHADOW_WEAVE            = 90678
+};
+
+enum TwilightEvents
+{
+    EVENT_BLAZING_TWILIGHT_SHIELD = 1,
+    EVENT_CORRUPTED_FLAME,
+    EVENT_MEAT_GRINDER,
+    EVENT_SHADOW_BOLT,
+    EVENT_SHADOW_WEAVE,
+    EVENT_MORTAL_STRIKE,
+    EVENT_FLURRY_OF_BLOWS
+};
+
+struct npc_gb_crimsonborne_seer : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void AttackStart(Unit* victim) override
+    {
+        AttackStartCaster(victim, 22.0f);
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        _events.Reset();
+        _events.ScheduleEvent(EVENT_CORRUPTED_FLAME, 1s, 3s);
+        _events.ScheduleEvent(EVENT_BLAZING_TWILIGHT_SHIELD, 5s, 7s);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        switch (_events.ExecuteEvent())
+        {
+            case EVENT_CORRUPTED_FLAME:
+                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 30.0f, true, true, -SPELL_CORRUPTED_FLAME))
+                    DoCast(target, SPELL_CORRUPTED_FLAME);
+                _events.Repeat(7s, 10s);
+                break;
+            case EVENT_BLAZING_TWILIGHT_SHIELD:
+                if (Unit* ally = DoSelectLowestHpFriendly(40.0f))
+                {
+                    if (!ally->HasAura(SPELL_BLAZING_TWILIGHT_SHIELD) && DoCast(ally, SPELL_BLAZING_TWILIGHT_SHIELD) == SPELL_CAST_OK)
+                    {
+                        _events.Repeat(14s, 17s);
+                        break;
+                    }
+                }
+                _events.Repeat(2s);
+                break;
+            default:
+                DoMeleeAttackIfReady();
+                break;
+        }
+    }
+
+private:
+    EventMap _events;
+};
+
+struct npc_gb_azureborne_seer : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void JustReachedHome() override
+    {
+        // Returning home restores the template auras, including the periodic reapplication.
+        me->RemoveAurasDueToSpell(SPELL_TWISTED_ARCANE_PERIODIC);
+        me->RemoveAurasDueToSpell(SPELL_TWISTED_ARCANE);
+    }
+
+    void AttackStart(Unit* victim) override
+    {
+        AttackStartCaster(victim, 25.0f);
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        _bolt = 2s;
+        _empowered = false;
+        _warped = false;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _bolt -= Milliseconds(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        if (!_empowered && !me->HealthAbovePct(40))
+        {
+            _empowered = true;
+            DoCastSelf(SPELL_TWISTED_ARCANE, true);
+        }
+
+        // A burst through both thresholds must not cancel the interruptible cast.
+        if (!_warped && !me->HealthAbovePct(20))
+        {
+            _warped = DoCastAOE(SPELL_WARPED_TWILIGHT) == SPELL_CAST_OK;
+            return;
+        }
+
+        if (_bolt <= 0ms)
+        {
+            _bolt = DoCastVictim(SPELL_TWILIGHT_BOLT) == SPELL_CAST_OK ? 9s : 1s;
+            return;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    Milliseconds _bolt = 0ms;
+    bool _empowered = false;
+    bool _warped = false;
+};
+
+class spell_gb_warped_twilight : public SpellScript
+{
+    void HandleDamage(SpellEffIndex /*effIndex*/)
+    {
+        SetHitDamage(CalculatePct(GetHitUnit()->GetMaxHealth(), GetEffectValue()));
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget.Register(&spell_gb_warped_twilight::HandleDamage, EFFECT_0, SPELL_EFFECT_SCHOOL_DAMAGE);
+    }
+};
+
+struct npc_gb_twilight_shadow_weaver : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void AttackStart(Unit* victim) override
+    {
+        AttackStartCaster(victim, 12.0f);
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        _events.Reset();
+        _events.ScheduleEvent(EVENT_SHADOW_BOLT, 1ms);
+        _events.ScheduleEvent(EVENT_SHADOW_WEAVE, 6s, 9s);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        switch (_events.ExecuteEvent())
+        {
+            case EVENT_SHADOW_BOLT:
+                DoCastVictim(SPELL_SHADOW_BOLT);
+                _events.Repeat(3s, 4s);
+                break;
+            case EVENT_SHADOW_WEAVE:
+                me->SetFacingToObject(me->GetVictim());
+                DoCastAOE(SPELL_SHADOW_WEAVE);
+                _events.Repeat(13s, 16s);
+                break;
+            default:
+                DoMeleeAttackIfReady();
+                break;
+        }
+    }
+
+private:
+    EventMap _events;
+};
+
+struct npc_gb_twilight_war_mage : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        DoCastSelf(urand(0, 1) ? SPELL_FIRE_ENCHANT : SPELL_ICE_ENCHANT, true);
+        _polymorph = 4s;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _polymorph -= Milliseconds(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        if (_polymorph <= 0ms)
+        {
+            if (Unit* player = SelectTarget(SELECT_TARGET_RANDOM, 0, 30.0f, true, false, -SPELL_POLYMORPH))
+                DoCast(player, SPELL_POLYMORPH);
+            _polymorph = 16s;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    Milliseconds _polymorph = 0ms;
+};
+
+// Only the unscripted variants use this AI. The other entries keep their SmartAI.
+struct npc_gb_twilight_soldier : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void JustAppeared() override
+    {
+        if (me->GetEntry() == NPC_TWILIGHT_ENFORCER)
+            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_STUNNED | UNIT_FLAG_UNK_29);
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        _events.Reset();
+        if (me->GetEntry() == NPC_TWILIGHT_ENFORCER)
+            _events.ScheduleEvent(EVENT_MEAT_GRINDER, 1ms);
+        else
+        {
+            _events.ScheduleEvent(EVENT_MORTAL_STRIKE, 1ms);
+            _events.ScheduleEvent(EVENT_FLURRY_OF_BLOWS, 5s, 7s);
+        }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING) || !me->IsWithinMeleeRange(me->GetVictim()))
+            return;
+
+        switch (_events.ExecuteEvent())
+        {
+            case EVENT_MEAT_GRINDER:
+                DoCastSelf(SPELL_MEAT_GRINDER);
+                _events.Repeat(15s, 16s);
+                break;
+            case EVENT_MORTAL_STRIKE:
+                DoCastVictim(SPELL_MORTAL_STRIKE);
+                _events.Repeat(8s, 11s);
+                break;
+            case EVENT_FLURRY_OF_BLOWS:
+                DoCastVictim(SPELL_FLURRY_OF_BLOWS);
+                _events.Repeat(15s, 18s);
+                break;
+            default:
+                DoMeleeAttackIfReady();
+                break;
+        }
+    }
+
+private:
+    static constexpr uint32 NPC_TWILIGHT_ENFORCER = 40448;
+    EventMap _events;
+};
+
+class spell_gb_meat_grinder : public AuraScript
+{
+    bool Validate(SpellInfo const* /*spell*/) override
+    {
+        return ValidateSpellInfo({ SPELL_DIZZY });
+    }
+
+    void AfterSpin(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired))
+            GetTarget()->CastSpell(GetTarget(), SPELL_DIZZY, true);
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove.Register(&spell_gb_meat_grinder::AfterSpin, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+}
+
+void AddSC_grim_batol_trash()
+{
+    using namespace GrimBatol::Trash;
+
+    RegisterCreatureAIWithFactory(npc_gb_crimsonborne_seer, GetNormalAI);
+    RegisterCreatureAIWithFactory(npc_gb_azureborne_seer, GetNormalAI);
+    RegisterCreatureAIWithFactory(npc_gb_twilight_shadow_weaver, GetNormalAI);
+    RegisterCreatureAIWithFactory(npc_gb_twilight_war_mage, GetNormalAI);
+    RegisterCreatureAIWithFactory(npc_gb_twilight_soldier, GetNormalAI);
+    RegisterSpellScript(spell_gb_warped_twilight);
+    RegisterSpellScript(spell_gb_meat_grinder);
+}
