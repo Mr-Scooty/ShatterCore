@@ -41,13 +41,6 @@ enum Events
     EVENT_DESPAWN_BATTERED_RED_DRAKES = 1
 };
 
-enum BatteredDrakeStates
-{
-    STATE_EMPRISONED    = 0,
-    STATE_FREED         = 1,
-    STATE_DESPAWNED     = 2
-};
-
 class instance_grim_batol : public InstanceMapScript
 {
     public:
@@ -62,7 +55,7 @@ class instance_grim_batol : public InstanceMapScript
                 LoadObjectData(creatureData, nullptr);
                 _initialized = false;
                 _destroyedNets = 0;
-                _batteredRedDrakeState = STATE_EMPRISONED;
+                _batteredRedDrakeState = STATE_IMPRISONED;
             }
 
             void OnPlayerEnter(Player* /*player*/) override
@@ -160,7 +153,7 @@ class instance_grim_batol : public InstanceMapScript
                 {
                     case NPC_NET:
                         _destroyedNets++;
-                        if (_destroyedNets == 5)
+                        if (_destroyedNets == 5 && (instance->IsHeroic() || _batteredRedDrakeState == STATE_IMPRISONED))
                         {
                             _batteredRedDrakeState = STATE_FREED;
                             SaveToDB();
@@ -186,9 +179,12 @@ class instance_grim_batol : public InstanceMapScript
                 switch (type)
                 {
                     case DATA_START_BATTERED_RED_DRAKE_DESPAWN_EVENT:
+                        if (!instance->IsHeroic() && _batteredRedDrakeState == STATE_DESPAWNED)
+                            break;
+
                         _batteredRedDrakeState = STATE_DESPAWNED;
                         SaveToDB();
-                        if (!_events.GetTimeUntilEvent(EVENT_DESPAWN_BATTERED_RED_DRAKES))
+                        if (!instance->IsHeroic() || !_events.GetTimeUntilEvent(EVENT_DESPAWN_BATTERED_RED_DRAKES))
                             _events.ScheduleEvent(EVENT_DESPAWN_BATTERED_RED_DRAKES, 3min);
                         break;
                     default:
@@ -222,12 +218,23 @@ class instance_grim_batol : public InstanceMapScript
 
             void WriteSaveDataMore(std::ostringstream& data) override
             {
-                data << _batteredRedDrakeState;
+                if (instance->IsHeroic())
+                    data << _batteredRedDrakeState;
+                else
+                    data << uint32(_batteredRedDrakeState);
             }
 
             void ReadSaveDataMore(std::istringstream& data) override
             {
+                // Older saves used a single raw byte instead of a digit.
                 data >> _batteredRedDrakeState;
+                if (!instance->IsHeroic())
+                {
+                    if (_batteredRedDrakeState >= '0' && _batteredRedDrakeState <= '2')
+                        _batteredRedDrakeState -= '0';
+                    if (_batteredRedDrakeState > STATE_DESPAWNED)
+                        _batteredRedDrakeState = STATE_IMPRISONED;
+                }
             }
 
         private:
