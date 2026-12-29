@@ -58,11 +58,9 @@ enum ChasePositionCheckOptions : uint8
 
 inline void DoMovementInform(Unit* owner, Unit const* target)
 {
-    if (owner->IsCreature())
-        return;
-
-    if (CreatureAI* AI = owner->ToCreature()->AI())
-        AI->MovementInform(CHASE_MOTION_TYPE, target->GetGUID().GetCounter());
+    if (Creature* creature = owner->ToCreature())
+        if (CreatureAI* ai = creature->AI())
+            ai->MovementInform(CHASE_MOTION_TYPE, target->GetGUID().GetCounter());
 }
 
 inline float GetHitboxSum(Unit const* owner, Unit const* target)
@@ -248,15 +246,15 @@ void ChaseMovementGenerator::launchSpline(Unit* owner, Unit* target, Position& d
     if ((!owner->IsFlying() || (target->IsInWater() && !owner->CanEnterWater())) && !owner->HasUnitState(UNIT_STATE_IGNORE_PATHFINDING)) // only flying and swimming units and units with pathfinding disabled may use shortcuts an
         deniedPathResultTypes |= PATHFIND_SHORTCUT;
 
-    bool cantReachTarget = !success || (_pathGenerator->GetPathType() & deniedPathResultTypes);
+    bool const cantReachTarget = !success || (_pathGenerator->GetPathType() & deniedPathResultTypes);
+    if (Creature* creature = owner->ToCreature())
+        creature->SetCannotReachTarget(cantReachTarget);
+
     if (cantReachTarget)
     {
-        owner->ToCreature()->SetCannotReachTarget(true);
         owner->StopMoving();
         return;
     }
-    else
-        owner->ToCreature()->SetCannotReachTarget(false);
 
     Movement::MoveSplineInit init(owner);
     init.MovebyPath(_pathGenerator->GetPath());
