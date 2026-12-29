@@ -106,6 +106,7 @@ void AddSC_boss_forgemaster_throngus();
 void AddSC_boss_drahga_shadowburner();
 void AddSC_boss_erudax();
 void AddSC_grim_batol();
+void AddSC_grim_batol_trash();
 void AddSC_boss_attumen();                   //Karazhan
 void AddSC_boss_curator();
 void AddSC_boss_maiden_of_virtue();
@@ -345,6 +346,7 @@ void AddEasternKingdomsScripts()
     AddSC_boss_drahga_shadowburner();
     AddSC_boss_erudax();
     AddSC_grim_batol();
+    AddSC_grim_batol_trash();
     AddSC_boss_attumen();                   //Karazhan
     AddSC_boss_curator();
     AddSC_boss_maiden_of_virtue();
