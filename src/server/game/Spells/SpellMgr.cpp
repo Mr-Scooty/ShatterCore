@@ -4408,6 +4408,8 @@ void SpellMgr::LoadSpellInfoCorrections()
     {
         spellInfo->AttributesEx3 &= ~SPELL_ATTR3_ONLY_ON_PLAYER;
         spellInfo->RangeEntry = sSpellRangeStore.LookupEntry(6);  // 100yd
+        if (spellInfo->Id == 74634)
+            spellInfo->ConeAngle = 60.0f;
     });
 
     // Drahga Shadowburner
