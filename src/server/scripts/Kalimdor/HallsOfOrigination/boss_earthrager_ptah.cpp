@@ -22,6 +22,7 @@
 #include "Player.h"
 #include "Unit.h"
 #include "ScriptedCreature.h"
+#include "ScriptedMovement.h"
 #include "SpellAuraEffects.h"
 #include "SpellScript.h"
 #include "PassiveAI.h"
@@ -65,6 +66,7 @@ enum Spells
     SPELL_RAGING_SMASH              = 83650,
     SPELL_FLAME_BOLT                = 77370,
     SPELL_EARTH_SPIKE_WARN          = 94974,
+    SPELL_EARTH_SPIKE               = 75339,
 
     // Disperse
     SPELL_SANDSTORM                 = 75491,
@@ -122,6 +124,12 @@ struct boss_earthrager_ptah : public BossAI
         me->GetMap()->SetZoneWeather(AREA_TOMB_OF_THE_EARTHRAGER, WEATHER_STATE_FOG, 0.0f);
         _EnterEvadeMode();
         _DespawnAtEvade();
+    }
+
+    void SpellHitTarget(WorldObject* target, SpellInfo const* spell) override
+    {
+        if (!IsHeroic() && spell->Id == SPELL_EARTH_SPIKE)
+            PauseChaseForKnockback(me, target, scheduler);
     }
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
@@ -194,6 +202,7 @@ struct boss_earthrager_ptah : public BossAI
         if (!UpdateVictim() || !CheckInRoom())
             return;
 
+        scheduler.Update(diff);
         events.Update(diff);
 
         if (me->HasUnitState(UNIT_STATE_CASTING))

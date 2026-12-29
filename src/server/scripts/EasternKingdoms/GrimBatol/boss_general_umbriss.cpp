@@ -18,6 +18,7 @@
 #include "ObjectMgr.h"
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
+#include "ScriptedMovement.h"
 #include "SpellScript.h"
 #include "SpellAuraEffects.h"
 #include "Player.h"
@@ -191,30 +192,8 @@ struct boss_general_umbriss : public BossAI
 
     void SpellHitTarget(WorldObject* target, SpellInfo const* spell) override
     {
-        if (IsHeroic() || spell->Id != SPELL_BLITZ_DAMAGE || target != me->GetVictim())
-            return;
-
-        // Blitz launches its victims straight up. A chase to the tank's
-        // airborne position can fail and stay failed after a melee landing.
-        if (me->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_ACTIVE) == CHASE_MOTION_TYPE)
-        {
-            me->GetMotionMaster()->Clear(MOTION_SLOT_ACTIVE);
-            scheduler.Schedule(Milliseconds(500), [this, guid = target->GetGUID()](TaskContext context)
-            {
-                Unit* victim = me->GetVictim();
-                if (!victim || victim->GetGUID() != guid)
-                    return;
-
-                // Wait for the landing packet or server spline. Always let
-                // pathfinding check a genuinely unreachable target again.
-                if (context.GetRepeatCounter() < 20 && (victim->IsFalling() ||
-                    victim->GetMotionMaster()->GetCurrentMovementGeneratorType() == EFFECT_MOTION_TYPE ||
-                    std::abs(me->GetPositionZ() - victim->GetPositionZ()) > 3.0f))
-                    context.Repeat(Milliseconds(200));
-                else
-                    me->GetMotionMaster()->MoveChase(victim);
-            });
-        }
+        if (!IsHeroic() && spell->Id == SPELL_BLITZ_DAMAGE)
+            PauseChaseForKnockback(me, target, scheduler);
     }
 
     void UpdateAI(uint32 diff) override
