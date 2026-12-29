@@ -344,6 +344,180 @@ class spell_gb_meat_grinder : public AuraScript
         AfterEffectRemove.Register(&spell_gb_meat_grinder::AfterSpin, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
     }
 };
+
+enum WarlordSpells
+{
+    SPELL_AZURE_BLAST             = 76620,
+    SPELL_CONJURE_TWISTED_VISAGE  = 76626,
+    SPELL_DISARMING_BLAZE         = 76679,
+    SPELL_EMPOWERING_TWILIGHT     = 76685,
+    SPELL_EMPOWERING_FLAMES       = 76692,
+    SPELL_CALL_TWILIGHT_DRAKE     = 76802,
+    SPELL_FEED_PET                = 76816,
+    SPELL_TWILIGHT_BREATH         = 76817
+};
+
+enum WarlordCreatures
+{
+    NPC_AZUREBORNE_WARLORD  = 39909,
+    NPC_TWISTED_VISAGE      = 41040,
+    NPC_EMPOWERING_FLAMES   = 41045,
+    NPC_TWILIGHT_DRAKE      = 41095
+};
+
+struct npc_gb_dragonspawn_warlord : public ScriptedAI
+{
+    explicit npc_gb_dragonspawn_warlord(Creature* creature) : ScriptedAI(creature), _summons(me) { }
+
+    void Reset() override
+    {
+        _summons.DespawnAll();
+    }
+
+    void JustSummoned(Creature* summon) override
+    {
+        _summons.Summon(summon);
+        if (summon->GetEntry() == NPC_EMPOWERING_FLAMES)
+        {
+            summon->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+            summon->CastSpell(summon, SPELL_EMPOWERING_FLAMES, true);
+        }
+        else if (summon->GetEntry() == NPC_TWISTED_VISAGE)
+        {
+            if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 40.0f, true))
+                summon->AI()->AttackStart(target);
+        }
+    }
+
+    void SummonedCreatureDespawn(Creature* summon) override
+    {
+        _summons.Despawn(summon);
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        _strike = 5s;
+        _summon = 10s;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _strike -= Milliseconds(diff);
+        _summon -= Milliseconds(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        bool const azure = me->GetEntry() == NPC_AZUREBORNE_WARLORD;
+        if (_summon <= 0ms)
+        {
+            DoCastSelf(azure ? SPELL_CONJURE_TWISTED_VISAGE : SPELL_EMPOWERING_TWILIGHT);
+            _summon = 22s;
+            return;
+        }
+
+        if (_strike <= 0ms && me->IsWithinMeleeRange(me->GetVictim()))
+        {
+            if (azure)
+                DoCastAOE(SPELL_AZURE_BLAST);
+            else
+                DoCastVictim(SPELL_DISARMING_BLAZE);
+
+            _strike = 14s;
+            return;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    SummonList _summons;
+    Milliseconds _strike = 0ms;
+    Milliseconds _summon = 0ms;
+};
+
+struct npc_gb_twilight_wyrmcaller : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void Reset() override
+    {
+        if (Creature* drake = ObjectAccessor::GetCreature(*me, _drakeGUID))
+            drake->DespawnOrUnsummon();
+        _drakeGUID.Clear();
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        _feed = 6s;
+        DoCastSelf(SPELL_CALL_TWILIGHT_DRAKE);
+    }
+
+    void JustSummoned(Creature* summon) override
+    {
+        if (summon->GetEntry() != NPC_TWILIGHT_DRAKE)
+            return;
+
+        _drakeGUID = summon->GetGUID();
+        if (Unit* target = me->GetVictim())
+            summon->AI()->AttackStart(target);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _feed -= Milliseconds(diff);
+        if (_feed <= 0ms && !_drakeGUID.IsEmpty())
+        {
+            Creature* drake = ObjectAccessor::GetCreature(*me, _drakeGUID);
+            if (!drake || !drake->IsAlive())
+                _drakeGUID.Clear();
+            else if (me->IsWithinDistInMap(drake, 25.0f) && DoCast(drake, SPELL_FEED_PET) == SPELL_CAST_OK)
+                _feed = 16s;
+            else
+                _feed = 1s;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    ObjectGuid _drakeGUID;
+    Milliseconds _feed = 0ms;
+};
+
+struct npc_gb_twilight_drake : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        _breath = 4s;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _breath -= Milliseconds(diff);
+        if (_breath <= 0ms)
+        {
+            me->SetFacingToObject(me->GetVictim());
+            DoCastAOE(SPELL_TWILIGHT_BREATH);
+            _breath = 12s;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    Milliseconds _breath = 0ms;
+};
 }
 
 void AddSC_grim_batol_trash()
@@ -355,6 +529,9 @@ void AddSC_grim_batol_trash()
     RegisterCreatureAIWithFactory(npc_gb_twilight_shadow_weaver, GetNormalAI);
     RegisterCreatureAIWithFactory(npc_gb_twilight_war_mage, GetNormalAI);
     RegisterCreatureAIWithFactory(npc_gb_twilight_soldier, GetNormalAI);
+    RegisterCreatureAIWithFactory(npc_gb_dragonspawn_warlord, GetNormalAI);
+    RegisterCreatureAIWithFactory(npc_gb_twilight_wyrmcaller, GetNormalAI);
+    RegisterCreatureAIWithFactory(npc_gb_twilight_drake, GetNormalAI);
     RegisterSpellScript(spell_gb_warped_twilight);
     RegisterSpellScript(spell_gb_meat_grinder);
 }
