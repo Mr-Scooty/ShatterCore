@@ -34,6 +34,7 @@ enum Spells
     SPELL_BLEEDING_WOUND                = 74846,
     SPELL_BLITZ_SUMMON_TRIGGER          = 74668,
     SPELL_BLITZ                         = 74670,
+    SPELL_BLITZ_DAMAGE                  = 74675,
     SPELL_GROUND_SIEGE_SUMMON_TRIGGER   = 74640,
     SPELL_GROUND_SIEGE                  = 74634,
     SPELL_SUMMON_SKARDYN                = 74859,
@@ -188,11 +189,40 @@ struct boss_general_umbriss : public BossAI
             Talk(SAY_ANNOUNCE_FRENZY);
     }
 
+    void SpellHitTarget(WorldObject* target, SpellInfo const* spell) override
+    {
+        if (IsHeroic() || spell->Id != SPELL_BLITZ_DAMAGE || target != me->GetVictim())
+            return;
+
+        // Blitz launches its victims straight up. A chase to the tank's
+        // airborne position can fail and stay failed after a melee landing.
+        if (me->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_ACTIVE) == CHASE_MOTION_TYPE)
+        {
+            me->GetMotionMaster()->Clear(MOTION_SLOT_ACTIVE);
+            scheduler.Schedule(Milliseconds(500), [this, guid = target->GetGUID()](TaskContext context)
+            {
+                Unit* victim = me->GetVictim();
+                if (!victim || victim->GetGUID() != guid)
+                    return;
+
+                // Wait for the landing packet or server spline. Always let
+                // pathfinding check a genuinely unreachable target again.
+                if (context.GetRepeatCounter() < 20 && (victim->IsFalling() ||
+                    victim->GetMotionMaster()->GetCurrentMovementGeneratorType() == EFFECT_MOTION_TYPE ||
+                    std::abs(me->GetPositionZ() - victim->GetPositionZ()) > 3.0f))
+                    context.Repeat(Milliseconds(200));
+                else
+                    me->GetMotionMaster()->MoveChase(victim);
+            });
+        }
+    }
+
     void UpdateAI(uint32 diff) override
     {
         if (!UpdateVictim())
             return;
 
+        scheduler.Update(diff);
         events.Update(diff);
 
         if (me->HasUnitState(UNIT_STATE_CASTING))
