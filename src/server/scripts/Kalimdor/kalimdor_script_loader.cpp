@@ -129,6 +129,7 @@ void AddSC_boss_lockmaw_and_augh();
 void AddSC_boss_siamat();
 void AddSC_instance_halls_of_origination();  //Halls of Origination
 void AddSC_halls_of_origination();
+void AddSC_halls_of_origination_trash();
 void AddSC_uldum_reorigination();
 void AddSC_boss_temple_guardian_anhuur();
 void AddSC_boss_earthrager_ptah();
@@ -311,6 +312,7 @@ void AddKalimdorScripts()
     AddSC_boss_siamat();
     AddSC_instance_halls_of_origination();  //Halls of Origination
     AddSC_halls_of_origination();
+    AddSC_halls_of_origination_trash();
     AddSC_uldum_reorigination();
     AddSC_boss_temple_guardian_anhuur();
     AddSC_boss_earthrager_ptah();

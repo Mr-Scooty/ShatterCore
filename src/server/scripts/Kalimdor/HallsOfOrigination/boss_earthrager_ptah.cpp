@@ -145,6 +145,26 @@ struct boss_earthrager_ptah : public BossAI
             ExitDispersePhase();
     }
 
+    void EngageSandstormAdd(Creature* add)
+    {
+        if (!add->IsAIEnabled())
+            return;
+
+        if (IsHeroic())
+        {
+            add->AI()->DoZoneInCombat();
+            return;
+        }
+
+        // Use the encounter's targeting range. Zone-wide zero threat can
+        // send an entire wave after a rider still at the camel pens.
+        std::vector<Player*> players;
+        me->GetPlayerListInGrid(players, 100.0f);
+        for (Player* player : players)
+            if (player->IsAlive() && !player->IsGameMaster())
+                add->EngageWithTarget(player);
+    }
+
     void JustSummoned(Creature* summon) override
     {
         switch (summon->GetEntry())
@@ -152,8 +172,7 @@ struct boss_earthrager_ptah : public BossAI
             case NPC_DUSTBONE_HORROR:
             case NPC_JEWELED_SCARAB:
                 summon->SetReactState(!IsHeroic() && me->HasAura(SPELL_PTAH_EXPLOSION) ? REACT_AGGRESSIVE : REACT_PASSIVE);
-                if (summon->IsAIEnabled())
-                    summon->AI()->DoZoneInCombat();
+                EngageSandstormAdd(summon);
                 _addGUIDs.push_back(summon->GetGUID());
                 _summonCount++;
                 break;
@@ -207,8 +226,7 @@ struct boss_earthrager_ptah : public BossAI
                         if (Creature* add = ObjectAccessor::GetCreature(*me, guid))
                         {
                             add->SetReactState(REACT_AGGRESSIVE);
-                            if (add->IsAIEnabled())
-                                add->AI()->DoZoneInCombat();
+                            EngageSandstormAdd(add);
                         }
                     }
 

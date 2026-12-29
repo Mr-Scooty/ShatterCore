@@ -60,10 +60,17 @@ struct npc_sun_touched_servant : public ScriptedAI
 
     void JustAppeared() override
     {
+        // The normal split protects the caster only while Disperse is running.
+        if (!IsHeroic())
+            me->SetUnkillable(false);
+
         if (me->GetEntry() == NPC_SUN_TOUCHED_SERVANT)
             return;
 
         DoCastSelf(me->GetEntry() == NPC_SUN_TOUCHED_SPRITE ? SPELL_PYROGENICS_SPRITE : SPELL_PYROGENICS_SPRITELING);
+        if (!IsHeroic() && me->IsSummon())
+            if (Player* player = me->SelectNearestPlayer(40.0f))
+                me->EngageWithTarget(player);
     }
 
     void JustEngagedWith(Unit* /*who*/) override
@@ -75,6 +82,8 @@ struct npc_sun_touched_servant : public ScriptedAI
     {
         ScriptedAI::EnterEvadeMode(why);
         _events.Reset();
+        if (!IsHeroic())
+            _dispersed = false;
     }
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
@@ -84,8 +93,13 @@ struct npc_sun_touched_servant : public ScriptedAI
 
         if (!_dispersed && me->HealthBelowPctDamaged(1, damage))
         {
+            uint32 spellId = me->GetEntry() == NPC_SUN_TOUCHED_SERVANT ? SPELL_DISPERSE_SERVANT : SPELL_DISPERSE_SPRITE;
+            if (!IsHeroic())
+                me->InterruptNonMeleeSpells(true);
+            if (DoCastSelf(spellId, !IsHeroic()) != SPELL_CAST_OK && !IsHeroic())
+                return;
+
             _dispersed = true;
-            DoCastSelf(me->GetEntry() == NPC_SUN_TOUCHED_SERVANT ? SPELL_DISPERSE_SERVANT : SPELL_DISPERSE_SPRITE);
             Talk(SAY_EMOTE_DISPERSE);
         }
 
@@ -97,6 +111,14 @@ struct npc_sun_touched_servant : public ScriptedAI
     {
         if (!UpdateVictim())
             return;
+
+        if (!IsHeroic() && _dispersed)
+        {
+            if (me->HasAura(SPELL_DISPERSE_SERVANT) || me->HasAura(SPELL_DISPERSE_SPRITE))
+                return;
+
+            _dispersed = false;
+        }
 
         _events.Update(diff);
 
@@ -676,6 +698,22 @@ struct npc_hoo_water_warden : public npc_hoo_vaults_of_light_warden
 {
     npc_hoo_water_warden(Creature* creature) : npc_hoo_vaults_of_light_warden(creature) { }
 
+    void JustDied(Unit* killer) override
+    {
+        if (!IsHeroic() && _instance)
+            _instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BUBBLE_BOUND_PERIODIC);
+
+        npc_hoo_vaults_of_light_warden::JustDied(killer);
+    }
+
+    void EnterEvadeMode(EvadeReason why) override
+    {
+        if (!IsHeroic() && _instance)
+            _instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BUBBLE_BOUND_PERIODIC);
+
+        npc_hoo_vaults_of_light_warden::EnterEvadeMode(why);
+    }
+
     void JustEngagedWith(Unit* /*who*/) override
     {
         DoCastSelf(SPELL_AQUA_BOMB);
@@ -749,11 +787,31 @@ struct npc_hoo_aqua_bubble : public NullCreatureAI
 {
     npc_hoo_aqua_bubble(Creature* creature) : NullCreatureAI(creature) { }
 
+    void UpdateAI(uint32 diff) override
+    {
+        if (me->GetMap()->IsHeroic() || !me->IsSummon())
+            return;
+
+        _check -= Milliseconds(diff);
+        if (_check > 0ms)
+            return;
+        _check = 500ms;
+
+        // Bubble Bound is cast by the player. Their bubble can outlive the
+        // warden, or be out of the two-yard cleanup spell's range.
+        Unit* prisoner = me->ToTempSummon()->GetSummoner();
+        if (!prisoner || !prisoner->HasAura(SPELL_BUBBLE_BOUND_PERIODIC))
+            me->DespawnOrUnsummon();
+    }
+
     void JustDied(Unit* /*killer*/) override
     {
         DoCastSelf(SPELL_BUBBLE_BOUND_SCRIPT, true);
         me->DespawnOrUnsummon(2s);
     }
+
+private:
+    Milliseconds _check = 500ms;
 };
 
 // 207669 - The Maker's Lift Controller
@@ -828,6 +886,9 @@ class spell_hoo_disperse : public AuraScript
     void HandleDeath(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         Unit* target = GetTarget();
+        if (!target->GetMap()->IsHeroic() && !GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired))
+            return;
+
         target->CastSpell(target, SPELL_FLAME_DISPERSION);
         target->KillSelf(); // There is no suicide spell being shown in sniffs
     }
@@ -878,7 +939,8 @@ class spell_hoo_bubble_bound: public SpellScript
         targets.remove_if([](WorldObject const* target)
         {
             Unit const* unit = target->ToUnit();
-            return (!unit || unit->HasAura(sSpellMgr->GetSpellIdForDifficulty(SPELL_BUBBLE_BOUND_PERIODIC, unit)));
+            return !unit || (!unit->GetMap()->IsHeroic() && !unit->IsPlayer()) ||
+                unit->HasAura(sSpellMgr->GetSpellIdForDifficulty(SPELL_BUBBLE_BOUND_PERIODIC, unit));
         });
     }
 
