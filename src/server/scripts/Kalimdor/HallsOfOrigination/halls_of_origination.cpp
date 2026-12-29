@@ -22,6 +22,7 @@
 #include "GameObjectAI.h"
 #include "GridNotifiers.h"
 #include "InstanceScript.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
@@ -188,6 +189,7 @@ enum BrannBronzebeard
 {
     // Spells
     SPELL_KILL_CREDIT               = 92439,
+    QUEST_PENETRATING_THEIR_DEFENSES = 28746,
 
     // Gossip Menu
     GOSSIP_MENU_NO_TIME_TO_WASTE    = 11339,
@@ -241,6 +243,7 @@ enum BrannBronzebeard
 
 };
 
+Position const BrannControlRoomPos = { -35.0486f, 366.656f, 89.7809f, 3.14159f };
 Position const BrannVaultOfLightIntroPos = { -429.583f,  367.019f,   89.792816f };
 
 struct npc_hoo_brann_bronzebeard : public CreatureAI
@@ -252,8 +255,23 @@ struct npc_hoo_brann_bronzebeard : public CreatureAI
         _instance = me->GetInstanceScript();
     }
 
+    void JustAppeared() override
+    {
+        if (!me->GetMap()->IsHeroic() && _instance->GetBossState(DATA_ANRAPHET) == DONE)
+        {
+            me->SetHomePosition(BrannControlRoomPos);
+            me->NearTeleportTo(BrannControlRoomPos);
+        }
+    }
+
     bool GossipHello(Player* player) override
     {
+        // A player who missed the outro can still reach the opened control room.
+        if (!me->GetMap()->IsHeroic() && _instance->GetBossState(DATA_ANRAPHET) == DONE &&
+            player->GetQuestStatus(QUEST_PENETRATING_THEIR_DEFENSES) == QUEST_STATUS_INCOMPLETE &&
+            player->IsWithinDist3d(&BrannControlRoomPos, 10.0f))
+            player->KilledMonsterCredit(NPC_BRANN_BRONZEBEARD_0);
+
         if (me->IsQuestGiver())
             player->PrepareQuestMenu(me->GetGUID());
 
@@ -749,8 +767,20 @@ struct go_hoo_the_makers_lift_controller : public GameObjectAI
         player->PlayerTalkClass->SendCloseGossip();
 
         if (InstanceScript* instance = player->GetInstanceScript())
+        {
+            if (!me->GetMap()->IsHeroic())
+            {
+                if (action > 2 || (action && instance->GetBossState(DATA_ANRAPHET) != DONE))
+                    return true;
+                if (action == 2)
+                    for (uint32 boss = DATA_ISISET; boss <= DATA_RAJH; ++boss)
+                        if (instance->GetBossState(boss) != DONE)
+                            return true;
+            }
+
             if (GameObject* elevator = instance->GetGameObject(DATA_LIFT_OF_THE_MAKERS))
                 elevator->SetGoState(GOState(GO_STATE_TRANSPORT_ACTIVE + action));
+        }
 
         return false;
     }

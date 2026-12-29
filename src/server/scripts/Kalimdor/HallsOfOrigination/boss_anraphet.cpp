@@ -24,6 +24,8 @@
 #include "Player.h"
 #include "ScriptedCreature.h"
 #include "SpellAuraEffects.h"
+#include "SpellHistory.h"
+#include "SpellMgr.h"
 #include "SpellScript.h"
 
 namespace HallsOfOrigination::Anraphet
@@ -57,6 +59,7 @@ enum Spells
     SPELL_DESTRUCTION_PROTOCOL          = 77437,
     SPELL_ALPHA_BEAMS                   = 76184,
     SPELL_ALPHA_BEAMS_BACK_CAST         = 76912,
+    SPELL_ALPHA_BEAMS_GROUND            = 91205,
     SPELL_CRUMBLING_RUIN                = 75609,
     SPELL_NEMESIS_STRIKE                = 75604,
 
@@ -218,6 +221,13 @@ struct boss_anraphet : public BossAI
                     events.ScheduleEvent(EVENT_ANRAPHET_NEMESIS_STRIKE, Seconds(21), 0, PHASE_COMBAT);
                     break;
                 case EVENT_ANRAPHET_ALPHA_BEAMS:
+                    // Crumbling Ruin shares a ten-second category cooldown with Alpha Beams.
+                    if (!IsHeroic() && !me->GetSpellHistory()->IsReady(sSpellMgr->GetSpellInfo(SPELL_ALPHA_BEAMS)))
+                    {
+                        events.Repeat(500ms);
+                        break;
+                    }
+
                     DoCastSelf(SPELL_ALPHA_BEAMS);
                     events.ScheduleEvent(EVENT_ANRAPHET_CRUMBLING_RUIN, Seconds(12), 0, PHASE_COMBAT);
                     events.ScheduleEvent(EVENT_ANRAPHET_ALPHA_BEAMS, Seconds(40), Seconds(45), 0, PHASE_COMBAT);
@@ -246,8 +256,16 @@ struct npc_alpha_beam : public ScriptedAI
 
     void IsSummonedBy(Unit* /*summoner*/) override
     {
+        if (!IsHeroic())
+            if (Aura* pool = me->GetAura(SPELL_ALPHA_BEAMS_GROUND))
+                pool->SetDuration(sSpellMgr->AssertSpellInfo(SPELL_ALPHA_BEAMS_BACK_CAST)->GetDuration());
+
         if (Creature* anraphet = _instance->GetCreature(DATA_ANRAPHET))
+        {
+            if (!IsHeroic())
+                anraphet->AI()->JustSummoned(me);
             anraphet->CastSpell(me, SPELL_ALPHA_BEAMS_BACK_CAST);
+        }
     }
 
     void EnterEvadeMode(EvadeReason /*why*/) override { } // Never evade
@@ -329,6 +347,27 @@ class spell_anraphet_alpha_beams : public SpellScript
     }
 };
 
+// 76912 - Alpha Beams
+class spell_anraphet_alpha_beams_channel : public AuraScript
+{
+    bool Load() override
+    {
+        return !GetUnitOwner()->GetMap()->IsHeroic();
+    }
+
+    void Tick(AuraEffect const* /*aurEff*/)
+    {
+        // The ground aura already ticks at the target location for the channel
+        // duration. Do not also inflict a second pulse around the boss.
+        PreventDefaultAction();
+    }
+
+    void Register() override
+    {
+        OnEffectPeriodic.Register(&spell_anraphet_alpha_beams_channel::Tick, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
+    }
+};
+
 class spell_anraphet_omega_stance : public AuraScript
 {
     void HandleApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
@@ -381,6 +420,7 @@ void AddSC_boss_anraphet()
     RegisterHallsOfOriginationCreatureAI(npc_omega_stance);
     RegisterSpellScript(spell_anraphet_destruction_protocol);
     RegisterSpellScript(spell_anraphet_alpha_beams);
+    RegisterSpellScript(spell_anraphet_alpha_beams_channel);
     RegisterSpellScript(spell_anraphet_omega_stance);
     RegisterSpellScript(spell_anraphet_omega_stance_summon);
 }

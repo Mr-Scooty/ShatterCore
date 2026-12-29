@@ -65,7 +65,8 @@ enum Spells
     SPELL_DEACTIVATE_BEACONS     = 76600,
 
     // Cave In Stalker (eyes)
-    SPELL_BURNING_LIGHT_SEAR     = 75194
+    SPELL_BURNING_LIGHT_SEAR     = 75194,
+    SPELL_BURNING_LIGHT_PERIODIC = 75116
 };
 
 enum Phases
@@ -231,7 +232,10 @@ struct boss_temple_guardian_anhuur : public BossAI
                     DoCastAOE(SPELL_ACTIVATE_BEACONS, true);
                     DoCastSelf(SPELL_REVERBERATING_HYMN);
                     instance->SetData(DATA_HANDLE_SHIELD_VISUAL, IN_PROGRESS);
-                    events.ScheduleEvent(EVENT_CAST_BEAMS, 1s, 0, PHASE_SHIELD);
+                    if (IsHeroic())
+                        events.ScheduleEvent(EVENT_CAST_BEAMS, 1s, 0, PHASE_SHIELD);
+                    else
+                        instance->SetData(DATA_HANDLE_BEAM_OF_LIGHT, IN_PROGRESS);
                     events.ScheduleEvent(EVENT_ACHIEVEMENT_FAILED, 15s, 0, PHASE_SHIELD);
                     break;
                 case EVENT_CAST_BEAMS:
@@ -275,7 +279,12 @@ struct boss_temple_guardian_anhuur : public BossAI
 
         eye1->CastSpell(eye1, SPELL_BURNING_LIGHT_SEAR, true);
         eye2->CastSpell(eye2, SPELL_BURNING_LIGHT_SEAR, true);
-        return;
+
+        // Both eyes force the same cast. Rolling the spare tick into a permanent
+        // aura (-1 ms) would make the patch expire after just one tick.
+        if (!IsHeroic())
+            if (Aura* light = target->GetAura(SPELL_BURNING_LIGHT_PERIODIC))
+                light->RefreshDuration();
     }
 
     void EnterShieldPhase()
@@ -317,9 +326,22 @@ struct go_anhuur_beacon_of_light : public GameObjectAI
 
     bool GossipHello(Player* /*player*/) override
     {
+        if (!me->GetMap()->IsHeroic())
+        {
+            // The next shield may start before a despawned lever would respawn.
+            // Keep it in place so Activate Beacons can re-enable it immediately.
+            if (me->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE))
+                return true;
+
+            me->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
+        }
+        else
+        {
+            me->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_IN_USE);
+            me->DespawnOrUnsummon(1s + 200ms, 5s);
+        }
+
         me->SendCustomAnim(0);
-        me->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_IN_USE);
-        me->DespawnOrUnsummon(1s + 200ms, 5s);
         me->CastSpell(nullptr, me->GetGOInfo()->goober.spell);
         return true;
     }
@@ -369,7 +391,7 @@ class spell_anhuur_reverberating_hymn : public AuraScript
     void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         if (GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired))
-            if (Creature * anhuur = GetCaster()->ToCreature())
+            if (Creature* anhuur = GetTarget()->ToCreature())
                 if (anhuur->IsAIEnabled())
                     anhuur->AI()->DoAction(ACTION_HYMN_EXPIRED);
     }

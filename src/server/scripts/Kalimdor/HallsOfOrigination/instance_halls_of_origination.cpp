@@ -198,6 +198,8 @@ class instance_halls_of_origination : public InstanceMapScript
                 switch (creature->GetEntry())
                 {
                     case NPC_HOO_CAMEL:
+                        if (!instance->IsHeroic() && GetBossState(DATA_EARTHRAGER_PTAH) == IN_PROGRESS)
+                            creature->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
                         _hooCamelGUIDs.insert(creature->GetGUID());
                         break;
                     case NPC_BEETLE_STALKER:
@@ -287,17 +289,24 @@ class instance_halls_of_origination : public InstanceMapScript
                         }
                         break;
                     case DATA_SUMMON_SANDSTORM_ADDS:
+                    {
+                        std::vector<Creature*> scarabs;
                         for (ObjectGuid guid : _beetleStalkerGUIDS)
-                        {
-                            if (Creature* beetleStalker = instance->GetCreature(guid))
+                            if (Creature* stalker = instance->GetCreature(guid))
                             {
-                                if (-400.f < beetleStalker->GetPositionY() && beetleStalker->GetPositionY() < -390.f) // 2 stalkers in the middle
-                                    beetleStalker->CastSpell(beetleStalker, SPELL_SUMMON_DUSTBONE_HORROR);
+                                if (-400.f < stalker->GetPositionY() && stalker->GetPositionY() < -390.f)
+                                    stalker->CastSpell(stalker, SPELL_SUMMON_DUSTBONE_HORROR);
                                 else
-                                    beetleStalker->CastSpell(beetleStalker, SPELL_BEETLE_BURROW);
+                                    scarabs.push_back(stalker);
                             }
-                        }
+
+                        // Only eight of the outer burrows hatch on normal.
+                        if (!instance->IsHeroic())
+                            Trinity::Containers::RandomResize(scarabs, 8);
+                        for (Creature* stalker : scarabs)
+                            stalker->CastSpell(stalker, SPELL_BEETLE_BURROW);
                         break;
+                    }
                     case DATA_VAULT_OF_LIGHTS:
                         _vaultOfLightState = EncounterState(value);
 
@@ -381,14 +390,14 @@ class instance_halls_of_origination : public InstanceMapScript
                             // Camels cannot be mounted during the boss fight.
                             for (ObjectGuid guid : _hooCamelGUIDs)
                                 if (Creature* camel = instance->GetCreature(guid))
-                                    camel->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+                                    camel->RemoveFlag(instance->IsHeroic() ? UNIT_FIELD_FLAGS : UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
                         }
                         else
                         {
                             // Make camels mountable again.
                             for (ObjectGuid guid : _hooCamelGUIDs)
                                 if (Creature* camel = instance->GetCreature(guid))
-                                    camel->SetFlag(UNIT_FIELD_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+                                    camel->SetFlag(instance->IsHeroic() ? UNIT_FIELD_FLAGS : UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
 
                             for (ObjectGuid guid : _beetleStalkerGUIDS)
                                 if (Creature* beetleStalker = instance->GetCreature(guid))
@@ -430,7 +439,7 @@ class instance_halls_of_origination : public InstanceMapScript
                         // Check if whole formation is dead, then despawn its leader
                         for (ObjectGuid guid : _isisetTrashGUIDs)
                             if (Creature* member = instance->GetCreature(guid))
-                                if (member->GetEntry() != NPC_SPATIAL_FLUX_TRASH && member->GetFormation()->GetId() == group->GetId() && member->IsAlive())
+                                if (member->GetEntry() != NPC_SPATIAL_FLUX_TRASH && member->GetFormation() == group && member->IsAlive())
                                     return;
 
                         // Despawn leader (Spatial Flux)
@@ -483,12 +492,20 @@ class instance_halls_of_origination : public InstanceMapScript
 
             void WriteSaveDataMore(std::ostringstream& data) override
             {
-                data << _vaultOfLightState;
+                data << uint32(_vaultOfLightState);
             }
 
             void ReadSaveDataMore(std::istringstream& data) override
             {
-                data >> _vaultOfLightState;
+                // Old saves wrote a raw byte. A fresh instance could end at the embedded NUL.
+                uint8 state = NOT_STARTED;
+                if (data >> state && state >= '0' && state <= '3')
+                    state -= '0';
+
+                if (GetBossState(DATA_ANRAPHET) == DONE || state == DONE)
+                    _vaultOfLightState = DONE;
+                else
+                    _vaultOfLightState = state == IN_PROGRESS ? IN_PROGRESS : NOT_STARTED;
             }
 
         private:

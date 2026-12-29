@@ -48,6 +48,7 @@ enum Events
     EVENT_FLAME_BOLT,
     EVENT_EARTH_SPIKE,
     EVENT_PTAH_EXPLODE,
+    EVENT_CHECK_EARTHSTORM,
     EVENT_TUMULTUOUS_SAND_STORM,
     EVENT_QUICKSAND,
 
@@ -136,7 +137,7 @@ struct boss_earthrager_ptah : public BossAI
 
     void DoAction(int32 action) override
     {
-        if (action != ACTION_PTAH_ADD_DIED)
+        if (!IsHeroic() || action != ACTION_PTAH_ADD_DIED)
             return;
 
         _summonsDeadCount++;
@@ -150,7 +151,7 @@ struct boss_earthrager_ptah : public BossAI
         {
             case NPC_DUSTBONE_HORROR:
             case NPC_JEWELED_SCARAB:
-                summon->SetReactState(REACT_PASSIVE);
+                summon->SetReactState(!IsHeroic() && me->HasAura(SPELL_PTAH_EXPLOSION) ? REACT_AGGRESSIVE : REACT_PASSIVE);
                 if (summon->IsAIEnabled())
                     summon->AI()->DoZoneInCombat();
                 _addGUIDs.push_back(summon->GetGUID());
@@ -213,6 +214,20 @@ struct boss_earthrager_ptah : public BossAI
 
                     if (IsHeroic())
                         events.ScheduleEvent(EVENT_TUMULTUOUS_SAND_STORM, 2s + 500ms, 0, PHASE_EARTHSTORM);
+                    else
+                        events.ScheduleEvent(EVENT_CHECK_EARTHSTORM, 500ms, 0, PHASE_EARTHSTORM);
+                    break;
+                case EVENT_CHECK_EARTHSTORM:
+                    // The horrors appear immediately, but scarabs can take six seconds to
+                    // emerge. A death counter can finish early or strand Ptah on a despawn.
+                    if (std::any_of(_addGUIDs.begin(), _addGUIDs.end(), [this](ObjectGuid guid)
+                    {
+                        Creature* add = ObjectAccessor::GetCreature(*me, guid);
+                        return add && add->IsAlive();
+                    }))
+                        events.Repeat(500ms);
+                    else
+                        ExitDispersePhase();
                     break;
                 case EVENT_QUICKSAND:
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
@@ -241,6 +256,8 @@ struct boss_earthrager_ptah : public BossAI
         DoCast(me, SPELL_SANDSTORM);
         instance->SetData(DATA_SUMMON_SANDSTORM_ADDS, IN_PROGRESS);
 
+        if (!IsHeroic())
+            events.Reset();
         events.SetPhase(PHASE_EARTHSTORM);
         events.ScheduleEvent(EVENT_PTAH_EXPLODE, 6s, 0, PHASE_EARTHSTORM);
         events.ScheduleEvent(EVENT_QUICKSAND, 10s, 0, PHASE_EARTHSTORM);
@@ -248,6 +265,11 @@ struct boss_earthrager_ptah : public BossAI
 
     void ExitDispersePhase()
     {
+        if (!IsHeroic())
+        {
+            events.Reset();
+            summons.DespawnEntry(NPC_QUICKSAND);
+        }
         me->RemoveAurasDueToSpell(SPELL_PTAH_EXPLOSION);
         me->GetMap()->SetZoneWeather(AREA_TOMB_OF_THE_EARTHRAGER, WEATHER_STATE_FOG, 0.0f);
         me->SetReactState(REACT_AGGRESSIVE);
