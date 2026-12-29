@@ -153,6 +153,14 @@ class instance_lost_city_of_the_tolvir : public InstanceMapScript
                     
             }
 
+            void OnCreatureRemove(Creature* creature) override
+            {
+                if (!instance->IsHeroic() && creature->GetEntry() == NPC_ADD_STALKER)
+                    addStalkerGUIDs.erase(std::remove(addStalkerGUIDs.begin(), addStalkerGUIDs.end(), creature->GetGUID()), addStalkerGUIDs.end());
+
+                InstanceScript::OnCreatureRemove(creature);
+            }
+
             void OnGameObjectCreate(GameObject* go) override
             {
                 InstanceScript::OnGameObjectCreate(go);
@@ -225,6 +233,8 @@ class instance_lost_city_of_the_tolvir : public InstanceMapScript
                 switch (data)
                 {
                     case DATA_LOCKMAW_COMBAT_ASSISTANCE:
+                        if (addStalkerGUIDs.empty())
+                            break;
                         switch (value)
                         {
                             case ASSISTANCE_SUMMON_AUGH_DART:

@@ -18,6 +18,7 @@
 #include "ScriptMgr.h"
 #include "InstanceScript.h"
 #include "lost_city_of_the_tolvir.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
@@ -48,6 +49,7 @@ enum Spells
     SPELL_VENOMOUS_RAGE         = 81706,
 
     // Frenzied Crocolisk
+    SPELL_VICIOUS_BITE          = 81677,
     SPELL_STEALTHED             = 84244,
 
     // Augh (Combat Assistance)
@@ -74,6 +76,7 @@ enum Events
 
     // Frenzied Crocolisk
     EVENT_FIND_PLAYER_TARGET,
+    EVENT_VICIOUS_BITE,
 
     // Augh (Assistance)
     EVENT_ROAR_EMOTE,
@@ -160,6 +163,8 @@ class boss_lockmaw : public CreatureScript
             void JustDied(Unit* /*killer*/) override
             {
                 _JustDied();
+                if (!IsHeroic())
+                    instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SCENT_OF_BLOOD);
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
             }
 
@@ -167,6 +172,8 @@ class boss_lockmaw : public CreatureScript
             {
                 _EnterEvadeMode();
                 summons.DespawnAll();
+                if (!IsHeroic())
+                    instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SCENT_OF_BLOOD);
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
                 _DespawnAtEvade();
             }
@@ -186,9 +193,10 @@ class boss_lockmaw : public CreatureScript
                 }
             }
 
-            void DamageTaken(Unit* /*attacker*/, uint32& /*damage*/) override
+            void DamageTaken(Unit* /*attacker*/, uint32& damage) override
             {
-                if (me->HealthBelowPct(30) && !_enraged)
+                bool enrage = IsHeroic() ? me->HealthBelowPct(30) : int64(me->GetHealth()) - damage <= me->CountPctFromMaxHealth(30);
+                if (!_enraged && enrage)
                 {
                     DoCastSelf(SPELL_VENOMOUS_RAGE, true);
                     _enraged = true;
@@ -409,6 +417,8 @@ class npc_lockmaw_frenzied_crocolisk : public CreatureScript
                 me->SetReactState(REACT_PASSIVE);
                 DoZoneInCombat();
                 _events.ScheduleEvent(EVENT_FIND_PLAYER_TARGET, Seconds(1));
+                if (!IsHeroic())
+                    _events.ScheduleEvent(EVENT_VICIOUS_BITE, 3s, 5s);
             }
 
             void UpdateAI(uint32 diff) override
@@ -420,12 +430,35 @@ class npc_lockmaw_frenzied_crocolisk : public CreatureScript
                     switch (eventId)
                     {
                         case EVENT_FIND_PLAYER_TARGET:
-                            if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, ScentOfBloodTargetSelector()))
+                        {
+                            Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, ScentOfBloodTargetSelector());
+                            if (!IsHeroic())
                             {
-                                DoCastSelf(SPELL_STEALTHED);
+                                // A player can lose the bleed before we reach the bank.
+                                // Recheck it so surviving crocolisks follow the next mark.
+                                _events.Repeat(1s);
+                                if (!target && !me->GetVictim())
+                                    if (Creature* lockmaw = _instance->GetCreature(DATA_LOCKMAW))
+                                        target = lockmaw->AI()->SelectTarget(SELECT_TARGET_RANDOM, 0, 80.0f, true);
+                            }
+
+                            if (target && target != me->GetVictim())
+                            {
+                                if (!me->GetVictim())
+                                    DoCastSelf(SPELL_STEALTHED);
                                 AddThreat(target, 50000000.0f);
                                 AttackStart(target);
                             }
+                            break;
+                        }
+                        case EVENT_VICIOUS_BITE:
+                            if (me->GetVictim() && me->IsWithinMeleeRange(me->GetVictim()))
+                            {
+                                DoCastVictim(SPELL_VICIOUS_BITE);
+                                _events.Repeat(6s, 8s);
+                            }
+                            else
+                                _events.Repeat(500ms);
                             break;
                         default:
                             break;
@@ -457,7 +490,18 @@ class npc_lockmaw_augh : public CreatureScript
             void IsSummonedBy(Unit* /*summoner*/) override
             {
                 if (Creature* lockmaw = _instance->GetCreature(DATA_LOCKMAW))
+                {
                     lockmaw->AI()->JustSummoned(me);
+
+                    // The stalkers are on the riverbanks, well outside the
+                    // area hit by Smoke Bomb and Whirlwind.
+                    if (!IsHeroic())
+                    {
+                        me->SetReactState(REACT_PASSIVE);
+                        if (Unit* player = lockmaw->AI()->SelectTarget(SELECT_TARGET_RANDOM, 0, 80.0f, true))
+                            AttackStart(player);
+                    }
+                }
 
                 DoCastSelf(SPELL_STEALTHED, true);
 
@@ -507,6 +551,11 @@ class npc_lockmaw_augh : public CreatureScript
                             break;
                         case EVENT_ATTACK_STOP:
                             me->AttackStop();
+                            if (!IsHeroic())
+                            {
+                                me->StopMoving();
+                                me->GetMotionMaster()->MoveIdle();
+                            }
                             me->SetReactState(REACT_PASSIVE);
                             me->DespawnOrUnsummon(Seconds(6));
                             break;
@@ -526,6 +575,18 @@ class npc_lockmaw_augh : public CreatureScript
         }
 };
 
+static void FilterLockmawPlayers(Unit* caster, std::list<WorldObject*>& targets)
+{
+    if (caster->GetMapId() != 755 || caster->GetMap()->IsHeroic())
+        return;
+
+    if (Creature* lockmaw = caster->GetInstanceScript()->GetCreature(DATA_LOCKMAW))
+        targets.remove_if([lockmaw](WorldObject* target)
+        {
+            return !target->IsPlayer() || !lockmaw->IsWithinDistInMap(target, 80.0f);
+        });
+}
+
 class spell_lockmaw_scent_of_blood : public SpellScriptLoader
 {
     public:
@@ -535,6 +596,7 @@ class spell_lockmaw_scent_of_blood : public SpellScriptLoader
         {
             void FilterTargets(std::list<WorldObject*>& targets)
             {
+                FilterLockmawPlayers(GetCaster(), targets);
                 if (targets.empty())
                     return;
 
@@ -562,6 +624,7 @@ class spell_lockmaw_paralytic_blow_dart : public SpellScriptLoader
         {
             void FilterTargets(std::list<WorldObject*>& targets)
             {
+                FilterLockmawPlayers(GetCaster(), targets);
                 if (targets.empty())
                     return;
 
@@ -589,6 +652,7 @@ class spell_lockmaw_random_aggro_taunt : public SpellScriptLoader
         {
             void FilterTargets(std::list<WorldObject*>& targets)
             {
+                FilterLockmawPlayers(GetCaster(), targets);
                 if (targets.empty())
                     return;
 
@@ -597,7 +661,13 @@ class spell_lockmaw_random_aggro_taunt : public SpellScriptLoader
 
             void EffectScriptEffect(SpellEffIndex /*effIndex*/)
             {
-                GetHitPlayer()->CastSpell(GetCaster(), GetSpellInfo()->Effects[EFFECT_0].BasePoints, true);
+                if (Player* player = GetHitPlayer())
+                {
+                    player->CastSpell(GetCaster(), GetSpellInfo()->Effects[EFFECT_0].BasePoints, true);
+                    if (Creature* augh = GetCaster()->ToCreature())
+                        if (augh->GetMapId() == 755 && !augh->GetMap()->IsHeroic() && augh->IsAIEnabled())
+                            augh->AI()->AttackStart(player);
+                }
             }
 
             void Register() override
