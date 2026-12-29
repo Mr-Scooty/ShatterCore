@@ -190,6 +190,27 @@ class SlipstreamEvent : public BasicEvent
         ObjectGuid _windTunnelGUID;
 };
 
+// Unit::_ExitVehicle launches a spline to the top of the model after
+// PassengerBoarded. Correct only that exit, never an onward vehicle transfer.
+void DismountAtGround(Unit* passenger, Position const& ground)
+{
+    passenger->m_Events.AddEventAtOffset([passenger, ground]
+    {
+        if (!passenger->IsAlive() || passenger->GetVehicle() || passenger->movespline->Finalized())
+            return;
+
+        auto dest = passenger->movespline->FinalDestination();
+        if (ground.GetExactDist2d(dest.x, dest.y) > 3.0f || dest.z < ground.GetPositionZ() + 2.0f)
+            return;
+
+        Movement::MoveSplineInit exit(passenger);
+        exit.MoveTo(ground.GetPositionX(), ground.GetPositionY(), ground.GetPositionZ(), false);
+        exit.SetVelocity(6.0f);
+        exit.SetTransportExit();
+        passenger->GetMotionMaster()->LaunchMoveSpline(std::move(exit), EVENT_VEHICLE_EXIT, MOTION_SLOT_CONTROLLED);
+    }, 1ms);
+}
+
 struct npc_lct_wind_tunnel : public ScriptedAI
 {
     npc_lct_wind_tunnel(Creature* creature) : ScriptedAI(creature) { }
@@ -218,22 +239,7 @@ struct npc_lct_wind_tunnel : public ScriptedAI
             who->RemoveAurasDueToSpell(SPELL_SLIPSTREAM, me->GetGUID());
             who->SetDisableGravity(false, true);
 
-            // Unit::_ExitVehicle launches its exit spline after this hook. If
-            // the transfer failed, dismount at the base of the 16-yard column.
-            who->m_Events.AddEventAtOffset([who, start = me->GetPosition()]
-            {
-                if (!who->IsAlive() || who->GetVehicle() || who->movespline->Finalized())
-                    return;
-
-                auto dest = who->movespline->FinalDestination();
-                if (start.GetExactDist2d(dest.x, dest.y) > 1.0f || dest.z < start.GetPositionZ() + 10.0f)
-                    return;
-
-                Movement::MoveSplineInit exit(who);
-                exit.MoveTo(start.GetPositionX(), start.GetPositionY(), start.GetPositionZ(), false);
-                exit.SetTransportExit();
-                who->GetMotionMaster()->LaunchMoveSpline(std::move(exit), EVENT_VEHICLE_EXIT, MOTION_SLOT_CONTROLLED);
-            }, 1ms);
+            DismountAtGround(who, me->GetPosition());
         }
     }
 };
