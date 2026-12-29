@@ -36,6 +36,7 @@
  */
 
 #include "ScriptMgr.h"
+#include "CinematicMgr.h"
 #include "CreatureTextMgr.h"
 #include "GameObject.h"
 #include "GameObjectAI.h"
@@ -45,6 +46,9 @@
 #include "PhasingHandler.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
+#include "SpellAuraEffects.h"
+#include "SpellMgr.h"
+#include "SpellScript.h"
 #include "TemporarySummon.h"
 #include "Transport.h"
 #include "Vehicle.h"
@@ -495,8 +499,107 @@ void FinishIntroArrival(Player* player)
     }, 90s);
 }
 
+// The Eye of the Storm (28826 / 28805). The flyby uses the Maelstrom
+// terrain and Thrall's existing spawn, so it must start after the map transfer.
+enum Farseeing
+{
+    MAP_MAELSTROM             = 730,
+    SPELL_WATERS_OF_FARSEEING = 94687,
+    SPELL_FARSEEING_TELEPORT  = 94689,
+    CINEMATIC_MAELSTROM       = 173,
+    CAMERA_MAELSTROM          = 277,
+    NPC_FARSEEING_CREDIT      = 50054
+};
+
+bool IsAtFarseeingPoint(Player const* player)
+{
+    if (player->GetMapId() != MAP_MAELSTROM)
+        return false;
+
+    SpellTargetPosition const* pos = sSpellMgr->GetSpellTargetPosition(SPELL_FARSEEING_TELEPORT, EFFECT_0);
+    return pos && player->GetExactDist(pos->target_X, pos->target_Y, pos->target_Z) < 10.0f;
+}
+
+bool NeedsFarseeingCredit(Player const* player)
+{
+    uint32 questId = player->GetTeam() == ALLIANCE ? QUEST_EYE_OF_THE_STORM_A : QUEST_EYE_OF_THE_STORM_H;
+    return player->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE;
+}
+
+void CheckFarseeingCamera(Player* player, WorldLocation const& origin, uint64 deadline)
+{
+    if (!player->IsInWorld() || player->GetMapId() != MAP_MAELSTROM || player->IsBeingTeleported())
+        return;
+
+    CinematicMgr* camera = player->GetCinematicMgr();
+    if (camera->GetActiveCinematicCamera() == CAMERA_MAELSTROM)
+    {
+        // The client ends the camera on completion or skip. Also handle a
+        // missing camera acknowledgement, before CinematicMgr starts its timer.
+        if (NeedsFarseeingCredit(player) && player->m_Events.CalculateTime(0) < deadline)
+        {
+            player->m_Events.AddEventAtOffset([player, origin, deadline]
+            {
+                CheckFarseeingCamera(player, origin, deadline);
+            }, 250ms);
+            return;
+        }
+        camera->EndCinematic();
+    }
+    else if (!camera->GetActiveCinematicCamera() && NeedsFarseeingCredit(player))
+        player->KilledMonsterCredit(NPC_FARSEEING_CREDIT);
+
+    player->TeleportTo(origin);
+}
+
+// 94688 - the two-second fade applied by the Waters of Farseeing.
+class spell_waters_of_farseeing_timer : public AuraScript
+{
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ SPELL_WATERS_OF_FARSEEING, SPELL_FARSEEING_TELEPORT });
+    }
+
+    void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Player* player = GetTarget()->ToPlayer();
+        if (!player || !player->HasAura(SPELL_WATERS_OF_FARSEEING))
+            return;
+
+        player->RemoveAurasDueToSpell(SPELL_WATERS_OF_FARSEEING);
+        if (!GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired) ||
+            !NeedsFarseeingCredit(player) || !player->IsAlive() || player->IsBeingTeleported())
+            return;
+
+        WorldLocation const origin(player->GetMapId(), player->GetPosition());
+        if (player->CastSpell(player, SPELL_FARSEEING_TELEPORT, true) != SPELL_CAST_OK)
+            return;
+
+        // Player events resume after the client has acknowledged the worldport.
+        player->m_Events.AddEventAtOffset([player, origin]
+        {
+            if (!IsAtFarseeingPoint(player))
+                return;
+
+            if (!NeedsFarseeingCredit(player))
+            {
+                player->TeleportTo(origin);
+                return;
+            }
+
+            player->SendCinematicStart(CINEMATIC_MAELSTROM);
+            CheckFarseeingCamera(player, origin, player->m_Events.CalculateTime(60 * IN_MILLISECONDS));
+        }, 500ms);
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove.Register(&spell_waters_of_farseeing_timer::HandleRemove, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
 /*######
-## PlayerScript - phase management for Call of Duty (14482/25924)
+## PlayerScript - The Eye of the Storm and Call of Duty
 ######*/
 
 class player_vashjir_intro : public PlayerScript
@@ -527,8 +630,25 @@ public:
         }
     }
 
+    void OnLogout(Player* player) override
+    {
+        if (player->GetCinematicMgr()->GetActiveCinematicCamera() == CAMERA_MAELSTROM)
+            player->GetCinematicMgr()->EndCinematic();
+    }
+
     void OnLogin(Player* player, bool /*firstLogin*/) override
     {
+        // Player events are lost on logout. Only recover the isolated flyby
+        // point, leaving the normal Deepholm introduction at Thrall alone.
+        if (IsAtFarseeingPoint(player))
+        {
+            if (player->GetTeam() == ALLIANCE)
+                player->TeleportTo(0, -8222.8f, 429.1f, 119.6f, 1.5f);
+            else
+                player->TeleportTo(1, 2048.65f, -4390.24f, 99.4f, 4.7f);
+            return;
+        }
+
         // Logged out mid-grab: the infinite 69524 aura (phase 179 + stun) is
         // restored on login but its controller chain is gone - finish gracefully.
         if (player->HasAura(SPELL_SUBMERGE_BUNNY_PHASE) && !player->GetVehicle())
@@ -1516,6 +1636,7 @@ void AddSC_vashjir_intro()
 
     new player_vashjir_intro();
     RegisterGameObjectAI(go_earthshrine_vashjir);
+    RegisterSpellScript(spell_waters_of_farseeing_timer);
     new transport_vashjir_ship_a();
     new transport_vashjir_ship_h();
     RegisterCreatureAI(npc_vashjir_ship_controller);
