@@ -627,7 +627,7 @@ void InstanceSaveManager::_ResetInstance(uint32 mapid, uint32 instanceId)
 
 void InstanceSaveManager::_ResetOrWarnAll(uint32 mapid, Difficulty difficulty, bool warn, time_t resetTime)
 {
-    // global reset for all instances of the given map
+    // Global resets apply to a single map and difficulty.
     MapEntry const* mapEntry = sMapStore.LookupEntry(mapid);
     if (!mapEntry->Instanceable())
         return;
@@ -694,6 +694,10 @@ void InstanceSaveManager::_ResetOrWarnAll(uint32 mapid, Difficulty difficulty, b
     {
         sMapMgr->DoForAllMapsWithMapId(mapid, [=](Map* map)
         {
+            // Other difficulties share the map ID but have independent saves.
+            if (map->GetDifficulty() != difficulty)
+                return;
+
             if (warn)
             {
                 uint32 timeLeft;
