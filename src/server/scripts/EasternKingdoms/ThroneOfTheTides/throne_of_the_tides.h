@@ -54,7 +54,9 @@ enum TotTDataTypes
     DATA_LADY_NAZJAR_GEYSERS,
     DATA_OZUMAT_PASSENGER,
     DATA_THRONE_OF_THE_TIDES_TELEPORTER_1,
-    DATA_THRONE_OF_THE_TIDES_TELEPORTER_2
+    DATA_THRONE_OF_THE_TIDES_TELEPORTER_2,
+    DATA_ERUNAK_STONESPEAKER,
+    DATA_NAZJAR_GAUNTLET_CLEARED
 };
 
 enum TotTCreatureIds
@@ -71,6 +73,9 @@ enum TotTCreatureIds
     NPC_NAZJAR_HONOR_GUARD                  = 40633,
     NPC_NAZJAR_TEMPEST_WITCH                = 44404,
     NPC_WATERSPOUT                          = 48571,
+
+    /*Mindbender Ghur'sha*/
+    NPC_ERUNAK_STONESPEAKER                 = 40825,
 
     /*Ozumat*/
     NPC_NEPTULON                            = 40792,
@@ -105,6 +110,8 @@ enum TotTCreatureIds
     NPC_GILGOBLIN_AQUAMAGE                  = 40943,
     NPC_THRONE_OF_THE_TIDES_TELEPORTER_1    = 51391, // Entrance
     NPC_THRONE_OF_THE_TIDES_TELEPORTER_2    = 51395, // Neptulon's Rise
+    NPC_CAPTAIN_TAYLOR                      = 50270,
+    NPC_LEGIONNAIRE_NAZGRIM                 = 50272,
     NPC_TAINTED_SENTRY                      = 40925,
     NPC_UNSTABLE_CORRUPTION                 = 40923
 };
@@ -113,6 +120,7 @@ enum TotTGameObjectIds
 {
     GO_DOODAD_ABYSSAL_MAW_DOOR_1            = 204338,
     GO_DOODAD_ABYSSAL_MAW_DOOR_2            = 204339,
+    GO_DOODAD_ABYSSAL_MAW_DOOR_3            = 204340,
     GO_DOODAD_ABYSSAL_MAW_DOOR_4            = 204341,
     GO_THRONE_OF_THE_TIDES_DEFENSE_SYSTEM   = 203199,
     GO_DOODAD_INVISIBLE_DOOR_1              = 207997,
@@ -242,6 +250,17 @@ inline AI* GetThroneOfTheTodesAI(T* obj)
 {
     return GetInstanceAI<AI>(obj, TotTScriptName);
 }
+
+template <class AI, class T>
+inline AI* GetNormalThroneOfTheTidesAI(T* obj)
+{
+    if (obj->GetMap()->IsHeroic())
+        return nullptr;
+
+    return GetInstanceAI<AI>(obj, TotTScriptName);
+}
+
+#define RegisterNormalThroneOfTheTidesCreatureAI(ai_name) RegisterCreatureAIWithFactory(ai_name, GetNormalThroneOfTheTidesAI)
 
 #define RegisterThroneOfTheTidesCreatureAI(ai_name) RegisterCreatureAIWithFactory(ai_name, GetThroneOfTheTodesAI)
 }

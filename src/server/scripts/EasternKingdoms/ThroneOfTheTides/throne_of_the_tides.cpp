@@ -187,8 +187,7 @@ struct npc_tott_lady_nazjar : public ScriptedAI
             {
                 Talk(SAY_RETREAT);
                 DoCastAOE(SPELL_TRIGGER_MURLOC_END);
-                if (GameObject* door = _instance->GetGameObject(DATA_ABYSSAL_MAW_DOOR_1))
-                    door->SetGoState(GO_STATE_ACTIVE);
+                _instance->SetData(DATA_NAZJAR_GAUNTLET_CLEARED, DONE);
                 _events.Reset();
                 _events.ScheduleEvent(EVENT_ESCAPE, 5s + 300ms);
             }
@@ -356,11 +355,12 @@ struct go_tott_defense_system : public GameObjectAI
 
     bool OnReportUse(Player* /*player*/) override
     {
-        if (GameObject* system = me->ToGameObject())
-        {
-            system->SendCustomAnim(0);
-            _instance->SetData(DATA_CURRENT_EVENT_PROGRESS, EVENT_INDEX_DEFENSE_SYSTEM_ACTIVATED);
-        }
+        if (_instance->GetBossState(DATA_LADY_NAZJAR) != DONE ||
+            _instance->GetData(DATA_CURRENT_EVENT_PROGRESS) >= EVENT_INDEX_DEFENSE_SYSTEM_ACTIVATED)
+            return false;
+
+        me->SendCustomAnim(0);
+        _instance->SetData(DATA_CURRENT_EVENT_PROGRESS, EVENT_INDEX_DEFENSE_SYSTEM_ACTIVATED);
 
         return true;
     }
@@ -512,7 +512,7 @@ class at_tott_neptulon_intro : public AreaTriggerScript
         bool OnTrigger(Player* player, AreaTriggerEntry const* /*areaTrigger*/)
         {
             if (InstanceScript* instance = player->GetInstanceScript())
-                if (instance->GetData(DATA_CURRENT_EVENT_PROGRESS) <= EVENT_INDEX_ULTHOK_ARRIVED)
+                if (instance->GetData(DATA_CURRENT_EVENT_PROGRESS) == EVENT_INDEX_ULTHOK_ARRIVED)
                     instance->SetData(DATA_CURRENT_EVENT_PROGRESS, EVENT_INDEX_NEPTULON_INTRO_DONE);
 
             return true;
