@@ -400,8 +400,9 @@ void WorldSession::HandleMovementOpcode(uint16 opcode, MovementInfo& movementInf
         plrMover->GetTransport()->RemovePassenger(plrMover);
     }
 
-    // fall damage generation (ignore in flight case that can be triggered also at lags in moment teleportation to another map).
-    if (opcode == MSG_MOVE_FALL_LAND && plrMover && !plrMover->IsInFlight())
+    // Only assess falls for player-controlled movement. A vehicle relocates
+    // its passengers itself, including scripted dives and seat changes.
+    if (opcode == MSG_MOVE_FALL_LAND && plrMover && !plrMover->IsInFlight() && !plrMover->GetVehicle())
     {
         plrMover->HandleFall(movementInfo);
         sScriptMgr->AnticheatSetJumpingbyOpcode(plrMover, false);
