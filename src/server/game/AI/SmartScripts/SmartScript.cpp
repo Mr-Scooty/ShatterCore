@@ -1176,17 +1176,17 @@ void SmartScript::ProcessAction(SmartScriptHolder& e, Unit* unit, uint32 var0, u
                 if (Creature* cTarget = target->ToCreature())
                 {
                     CreatureAI* ai = cTarget->AI();
-                    if (IsSmart(cTarget))
-                        ENSURE_AI(SmartAI, ai)->SetData(e.action.setData.field, e.action.setData.data, me);
-                    else
+                    if (SmartAI* smartAI = dynamic_cast<SmartAI*>(ai))
+                        smartAI->SetData(e.action.setData.field, e.action.setData.data, me);
+                    else if (ai)
                         ai->SetData(e.action.setData.field, e.action.setData.data);
                 }
                 else if (GameObject* oTarget = target->ToGameObject())
                 {
                     GameObjectAI* ai = oTarget->AI();
-                    if (IsSmart(oTarget))
-                        ENSURE_AI(SmartGameObjectAI, ai)->SetData(e.action.setData.field, e.action.setData.data, me);
-                    else
+                    if (SmartGameObjectAI* smartAI = dynamic_cast<SmartGameObjectAI*>(ai))
+                        smartAI->SetData(e.action.setData.field, e.action.setData.data, me);
+                    else if (ai)
                         ai->SetData(e.action.setData.field, e.action.setData.data);
                 }
             }
