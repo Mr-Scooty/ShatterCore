@@ -32,6 +32,7 @@
 #include "InstanceScript.h"
 #include "Item.h"
 #include "Log.h"
+#include "Map.h"
 #include "ObjectAccessor.h"
 #include "Pet.h"
 #include "ReputationMgr.h"
@@ -4129,6 +4130,9 @@ class spell_gen_blink : public SpellScript
             creature->GetThreatManager().ResetThreat(target);
             if (creature->IsAIEnabled())
             {
+                if (creature->GetMapId() == 755 && !creature->GetMap()->IsHeroic())
+                    target = GetHitUnit();
+
                 creature->CastSpell(target, SPELL_BLINK_TARGET, true);
                 creature->AI()->AttackStart(target);
             }
@@ -4181,22 +4185,11 @@ class spell_gen_projectile_goods : public SpellScript
 
     void HandleScriptEffect(SpellEffIndex /*effIndex*/)
     {
-        uint32 spellId = 0;
-        switch (RAND(0, 3))
-        {
-            case 0:
-                spellId = SPELL_PROJECTILE_GOODS_1;
-                break;
-            case 1:
-                spellId = SPELL_PROJECTILE_GOODS_2;
-                break;
-            case 2:
-                spellId = SPELL_PROJECTILE_GOODS_3;
-                break;
-            case 3:
-                spellId = SPELL_PROJECTILE_GOODS_4;
-                break;
-        }
+        // RAND(0, 3) selects an endpoint. The normal Lost City merchants
+        // have four different missiles.
+        uint32 spellId = GetCaster()->GetMapId() == 755 && !GetCaster()->GetMap()->IsHeroic()
+            ? RAND(SPELL_PROJECTILE_GOODS_1, SPELL_PROJECTILE_GOODS_2, SPELL_PROJECTILE_GOODS_3, SPELL_PROJECTILE_GOODS_4)
+            : RAND(SPELL_PROJECTILE_GOODS_1, SPELL_PROJECTILE_GOODS_4);
         GetCaster()->CastSpell(GetHitUnit(), spellId, true);
     }
 
