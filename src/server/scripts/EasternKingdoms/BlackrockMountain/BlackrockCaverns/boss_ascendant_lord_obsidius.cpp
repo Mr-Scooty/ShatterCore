@@ -88,23 +88,24 @@ struct boss_ascendant_lord_obsidius : public BossAI
         _transformationCount = 0;
         _deadElementalWardenCount = 0;
 
-        if (instance->GetData(DATA_RAZ_LAST_AREA_INDEX) == RAZ_AREA_INDEX_OBSIDIUS)
-        {
-            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_STUNNED);
-            me->RemoveAurasDueToSpell(SPELL_SHADOWY_CORRUPTION);
-        }
+        for (uint8 i = 0; i < (IsHeroic() ? 3 : 2); ++i)
+            DoSummon(NPC_SHADOW_OF_OBSIDIUS, ShadowOfObsidiusPositions[i], 0, TEMPSUMMON_MANUAL_DESPAWN);
 
-        for (uint8 i = 0; i < (IsHeroic() ? 3 : 2); i++)
-        {
-            if (Creature* shadow = DoSummon(NPC_SHADOW_OF_OBSIDIUS, ShadowOfObsidiusPositions[i], 0, TEMPSUMMON_MANUAL_DESPAWN))
+        if (IsHeroic() ? instance->GetData(DATA_RAZ_LAST_AREA_INDEX) == RAZ_AREA_INDEX_OBSIDIUS
+                       : instance->GetData(DATA_OBSIDIUS_WARDENS_DEFEATED))
+            ReleaseFromPrison();
+    }
+
+    void ReleaseFromPrison()
+    {
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_STUNNED);
+        me->RemoveAurasDueToSpell(SPELL_SHADOWY_CORRUPTION);
+        for (ObjectGuid guid : summons)
+            if (Creature* shadow = ObjectAccessor::GetCreature(*me, guid))
             {
-                if (instance->GetData(DATA_RAZ_LAST_AREA_INDEX) == RAZ_AREA_INDEX_OBSIDIUS)
-                {
-                    shadow->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
-                    shadow->RemoveAurasDueToSpell(SPELL_SHADOWY_CORRUPTION);
-                }
+                shadow->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+                shadow->RemoveAurasDueToSpell(SPELL_SHADOWY_CORRUPTION);
             }
-        }
     }
 
     void JustEngagedWith(Unit* who) override
@@ -164,28 +165,13 @@ struct boss_ascendant_lord_obsidius : public BossAI
 
     void SetData(uint32 type, uint32 /*data*/) override
     {
-        switch (type)
-        {
-            case DATA_DEAD_ELEMENTAL_WARDEN:
-                _deadElementalWardenCount++;
-                if (_deadElementalWardenCount == 7)
-                {
-                    me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_STUNNED);
-                    me->RemoveAurasDueToSpell(SPELL_SHADOWY_CORRUPTION);
+        if (type != DATA_DEAD_ELEMENTAL_WARDEN)
+            return;
 
-                    for (ObjectGuid guid : summons)
-                    {
-                        if (Creature* shadow = ObjectAccessor::GetCreature(*me, guid))
-                        {
-                            shadow->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
-                            shadow->RemoveAurasDueToSpell(SPELL_SHADOWY_CORRUPTION);
-                        }
-                    }
-                    DoCastAOE(SPELL_STOP_HEART);
-                }
-                break;
-            default:
-                break;
+        if (IsHeroic() ? ++_deadElementalWardenCount == 7 : instance->GetData(DATA_OBSIDIUS_WARDENS_DEFEATED))
+        {
+            ReleaseFromPrison();
+            DoCastAOE(SPELL_STOP_HEART, !IsHeroic());
         }
     }
 
@@ -270,7 +256,7 @@ class spell_obsidius_transformation : public SpellScript
 
 class spell_obsidius_transformation_not_selectable : public AuraScript
 {
-    void AfterRemmove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         Unit* caster = GetCaster();
         if (!caster)
@@ -288,7 +274,7 @@ class spell_obsidius_transformation_not_selectable : public AuraScript
 
     void Register() override
     {
-        AfterEffectRemove.Register(&spell_obsidius_transformation_not_selectable::AfterRemmove, EFFECT_0, SPELL_AURA_MOD_UNATTACKABLE, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove.Register(&spell_obsidius_transformation_not_selectable::AfterRemove, EFFECT_0, SPELL_AURA_MOD_UNATTACKABLE, AURA_EFFECT_HANDLE_REAL);
     }
 };
 
