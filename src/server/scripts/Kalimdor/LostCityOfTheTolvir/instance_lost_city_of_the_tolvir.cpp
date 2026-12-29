@@ -105,10 +105,15 @@ class instance_lost_city_of_the_tolvir : public InstanceMapScript
             {
                 InstanceScript::Load(data);
 
-                if (IsSiamatEnabled() && GetBossState(DATA_SIAMAT) != DONE)
+                if (IsSiamatEnabled())
                 {
-                    instance->SetZoneWeather(ZONE_ID_LOST_CITY, WEATHER_STATE_HEAVY_RAIN, 1.0f);
-                    instance->SummonCreatureGroup(SUMMON_GROUP_WIND_TUNNEL);
+                    bool defeated = GetBossState(DATA_SIAMAT) == DONE;
+                    if (!defeated)
+                        instance->SetZoneWeather(ZONE_ID_LOST_CITY, WEATHER_STATE_HEAVY_RAIN, 1.0f);
+
+                    // The platform stays accessible after the storm clears.
+                    if (!defeated || !instance->IsHeroic())
+                        instance->SummonCreatureGroup(SUMMON_GROUP_WIND_TUNNEL);
                 }
             }
 
