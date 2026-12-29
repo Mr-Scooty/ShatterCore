@@ -10414,8 +10414,13 @@ void Unit::SendComboPoints()
 
     if (Unit* combotarget = ObjectAccessor::GetUnit(*this, m_comboTarget))
     {
-        WorldPacket data;
+        // An NPC can charm a player who still gains combo points, for
+        // example when a warrior's target dodges during Ghur'sha's Enslave.
         Player* movingMe = GetCharmerOrSelfPlayer();
+        if (!movingMe)
+            return;
+
+        WorldPacket data;
         if (movingMe != this)
         {
             data.Initialize(SMSG_PET_UPDATE_COMBO_POINTS, movingMe->GetPackGUID().size() + combotarget->GetPackGUID().size() + 1);
