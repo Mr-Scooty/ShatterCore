@@ -34,6 +34,7 @@ ObjectData const creatureData[] =
 {
     { BOSS_LADY_NAZJAR,                     DATA_LADY_NAZJAR                        },
     { BOSS_COMMANDER_ULTHOK,                DATA_COMMANDER_ULTHOK                   },
+    { NPC_ERUNAK_STONESPEAKER,              DATA_ERUNAK_STONESPEAKER                },
     { BOSS_MINDBENDER_GURSHA,               DATA_MINDBENDER_GURSHA                  },
     { BOSS_OZUMAT,                          DATA_OZUMAT                             },
     { NPC_LADY_NAZJAR,                      DATA_LADY_NAZJAR_GAUNTLET               },
@@ -64,6 +65,7 @@ DoorData const doorData[] =
 {
     { GO_DOODAD_ABYSSAL_MAW_DOOR_1,     DATA_COMMANDER_ULTHOK,   DOOR_TYPE_ROOM      },
     { GO_DOODAD_ABYSSAL_MAW_DOOR_2,     DATA_COMMANDER_ULTHOK,   DOOR_TYPE_ROOM      },
+    { GO_DOODAD_ABYSSAL_MAW_DOOR_3,     DATA_MINDBENDER_GURSHA,  DOOR_TYPE_ROOM      },
     { GO_DOODAD_ABYSSAL_MAW_DOOR_4,     DATA_OZUMAT,             DOOR_TYPE_ROOM      },
     { 0,                                0,                       DOOR_TYPE_ROOM      } // END
 };
@@ -204,13 +206,14 @@ class instance_throne_of_the_tides : public InstanceMapScript
 
             void Create() override
             {
+                InstanceScript::Create();
                 instance->SpawnGroupSpawn(SPAWN_GROUP_ID_OZUMAT_WING_EVENT, true);
             }
 
             void Load(char const* data) override
             {
                 InstanceScript::Load(data);
-                if (GetBossState(DATA_OZUMAT) != DONE)
+                if (GetBossState(DATA_OZUMAT) != DONE && _killedTaintedSentryCount < 4)
                     instance->SpawnGroupSpawn(SPAWN_GROUP_ID_OZUMAT_WING_EVENT, true);
             }
 
@@ -258,6 +261,10 @@ class instance_throne_of_the_tides : public InstanceMapScript
 
                 switch (creature->GetEntry())
                 {
+                    case NPC_CAPTAIN_TAYLOR:
+                        if (!instance->IsHeroic() && instance->GetTeamIdInInstance() == TEAM_HORDE)
+                            creature->UpdateEntry(NPC_LEGIONNAIRE_NAZGRIM);
+                        break;
                     case BOSS_OZUMAT:
                     case NPC_OZUMAT:
                     case NPC_OZUMAT_VEHICLE:
@@ -343,12 +350,16 @@ class instance_throne_of_the_tides : public InstanceMapScript
                 switch (go->GetEntry())
                 {
                     case GO_DOODAD_ABYSSAL_MAW_DOOR_1:
-                        if (_eventIndex >= EVENT_INDEX_LADY_NAZJAR_GAUNTLET)
-                            go->SetGoState(GO_STATE_ACTIVE);
+                        if (!instance->IsHeroic() && !_gauntletCleared)
+                            go->SetGoState(GO_STATE_READY);
+                        break;
+                    case GO_DOODAD_ABYSSAL_MAW_DOOR_2:
+                        if (!instance->IsHeroic() && GetBossState(DATA_LADY_NAZJAR) == DONE && _eventIndex < EVENT_INDEX_DEFENSE_SYSTEM_ACTIVATED)
+                            go->SetGoState(GO_STATE_READY);
                         break;
                     case GO_DOODAD_ABYSSAL_MAW_DOOR_4:
                         // The door to Neptulon's room opens up once all four Tainted Sentries have been defeated. Until then the door remains closed.
-                        if (GetBossState(DATA_OZUMAT) != DONE)
+                        if (GetBossState(DATA_OZUMAT) != DONE && _killedTaintedSentryCount < 4)
                             go->SetGoState(GO_STATE_READY);
                         break;
                     case GO_THRONE_OF_THE_TIDES_DEFENSE_SYSTEM:
@@ -367,7 +378,7 @@ class instance_throne_of_the_tides : public InstanceMapScript
                             go->DespawnOrUnsummon();
                         break;
                     case GO_DOODAD_ABYSSAL_CORAL_CHUNK_CEILING:
-                        if (_eventIndex == EVENT_INDEX_ULTHOK_ARRIVED)
+                        if (_eventIndex >= EVENT_INDEX_ULTHOK_ARRIVED)
                             go->DespawnOrUnsummon();
                         break;
                     default:
@@ -389,7 +400,16 @@ class instance_throne_of_the_tides : public InstanceMapScript
             {
                 switch (type)
                 {
+                    case DATA_NAZJAR_GAUNTLET_CLEARED:
+                        _gauntletCleared = true;
+                        if (GameObject* door = GetGameObject(DATA_ABYSSAL_MAW_DOOR_1))
+                            door->SetGoState(GO_STATE_ACTIVE);
+                        SaveToDB();
+                        break;
                     case DATA_CURRENT_EVENT_PROGRESS:
+                        if (data <= _eventIndex || data > EVENT_INDEX_NEPTULON_INTRO_DONE)
+                            return;
+
                         _eventIndex = data;
 
                         switch (data)
@@ -428,7 +448,6 @@ class instance_throne_of_the_tides : public InstanceMapScript
                                 }
                                 break;
                             case EVENT_INDEX_DEFENSE_SYSTEM_ACTIVATED:
-                                SetBossState(EVENT_RESPAWN_COMMANDER_ULTHOK, NOT_STARTED); // Initialize Ulthok's boss state
                                 events.CancelEvent(EVENT_FALLING_ROCKS);
                                 if (Creature* shockDefenseDummy = instance->GetCreature(_shockDefenseDummyGUID))
                                 {
@@ -524,15 +543,17 @@ class instance_throne_of_the_tides : public InstanceMapScript
                 {
                     case NPC_NAZJAR_INVADER_2:
                     case NPC_NAZJAR_SPIRITMENDER_2:
-                        if (Creature* nazjar = GetCreature(DATA_LADY_NAZJAR_GAUNTLET))
-                            if (nazjar->IsAIEnabled())
-                                nazjar->AI()->SummonedCreatureDies(who->ToCreature(), nullptr);
+                        if (who->IsSummon())
+                            if (Creature* nazjar = GetCreature(DATA_LADY_NAZJAR_GAUNTLET))
+                                if (nazjar->IsAIEnabled())
+                                    nazjar->AI()->SummonedCreatureDies(who->ToCreature(), nullptr);
                         break;
                     case NPC_TAINTED_SENTRY:
                         ++_killedTaintedSentryCount;
-                        if (_killedTaintedSentryCount >= 4)
+                        if (_killedTaintedSentryCount == 4)
                         {
                             instance->SetSpawnGroupInactive(SPAWN_GROUP_ID_OZUMAT_WING_EVENT);
+                            SaveToDB();
                             if (GameObject* neptulonDoor = GetGameObject(DATA_ABYSSAL_MAW_DOOR_4))
                                 neptulonDoor->SetGoState(GO_STATE_ACTIVE);
                         }
@@ -634,20 +655,40 @@ class instance_throne_of_the_tides : public InstanceMapScript
 
             void WriteSaveDataMore(std::ostringstream& data) override
             {
-                data << _eventIndex;
+                // The six invaders are temporary. Replay an unfinished
+                // gauntlet after a reload instead of locking the party out.
+                uint32 progress = _eventIndex;
+                if (!instance->IsHeroic() && progress == EVENT_INDEX_LADY_NAZJAR_GAUNTLET && !_gauntletCleared)
+                    progress = EVENT_INDEX_FIRST_INVADERS;
+
+                data << progress << ' ' << (_killedTaintedSentryCount >= 4);
             }
 
             void ReadSaveDataMore(std::istringstream& data) override
             {
-                data >> _eventIndex;
+                // Older saves used a raw uint8 for the event index.
+                char progress;
+                if (data >> progress)
+                {
+                    if (progress >= '0' && progress <= '5')
+                        progress -= '0';
+                    if (uint8(progress) <= EVENT_INDEX_NEPTULON_INTRO_DONE)
+                        _eventIndex = uint8(progress);
+                }
 
-                if (_eventIndex == EVENT_INDEX_ULTHOK_ARRIVED && GetBossState(DATA_COMMANDER_ULTHOK) != DONE)
+                bool sentriesDefeated = false;
+                if (data >> sentriesDefeated && sentriesDefeated)
+                    _killedTaintedSentryCount = 4;
+
+                _gauntletCleared = _eventIndex >= EVENT_INDEX_LADY_NAZJAR_GAUNTLET || GetBossState(DATA_LADY_NAZJAR) == DONE;
+                if (_eventIndex >= EVENT_INDEX_ULTHOK_ARRIVED && GetBossState(DATA_COMMANDER_ULTHOK) != DONE)
                     instance->SummonCreature(BOSS_COMMANDER_ULTHOK, commanderUlthokRespawnPos);
             }
 
         private:
             EventMap events;
-            uint8 _eventIndex;
+            uint32 _eventIndex;
+            bool _gauntletCleared = false;
             uint8 _killedTaintedSentryCount;
             ObjectGuid _fallingRocksDummyGUID;
             ObjectGuid _shockDefenseDummyGUID;
