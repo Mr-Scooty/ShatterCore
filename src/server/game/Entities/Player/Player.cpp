@@ -4682,6 +4682,9 @@ void Player::CleanupChannels()
 
 void Player::UpdateLocalChannels(uint32 newZone)
 {
+    if (GetPhaseShift().IsIsolated())
+        return;
+
     if (GetSession()->PlayerLoading() && !IsBeingTeleportedFar())
         return;                                              // The client handles it automatically after loading, but not after teleporting
 
@@ -22620,6 +22623,9 @@ bool Player::IsVisibleGloballyFor(Player const* u) const
     if (u == this)
         return true;
 
+    if (GetPhaseShift().IsIsolated())
+        return false;
+
     // Visible units, always are visible for all players
     if (IsVisible())
         return true;
@@ -26328,6 +26334,12 @@ void Player::ResetMap()
 void Player::SetMap(Map* map)
 {
     Unit::SetMap(map);
+
+    // Matchmaking needs a connected player. Keep reserve bots out of the
+    // outdoor phase before the first visibility update, including on return.
+    if (GetSession() && GetSession()->IsQueueOnlyBot())
+        GetPhaseShift().SetIsolated(!map->IsDungeon() && !map->IsBattlegroundOrArena());
+
     m_mapRef.link(map, this);
 }
 

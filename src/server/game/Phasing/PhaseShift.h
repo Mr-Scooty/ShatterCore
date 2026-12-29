@@ -107,6 +107,11 @@ public:
 
     bool CanSee(PhaseShift const& other) const;
 
+    // Server-only isolation follows owned summons through InheritPhaseShift.
+    // Area and quest changes must not expose an isolated actor.
+    bool IsIsolated() const { return _isolated; }
+    void SetIsolated(bool isolated) { _isolated = isolated; }
+
 protected:
     friend class PhasingHandler;
 
@@ -122,6 +127,7 @@ protected:
     int32 CosmeticReferences;
     int32 DefaultReferences;
     bool IsDbPhaseShift;
+    bool _isolated = false;
 };
 
 #endif // PhaseShift_h__

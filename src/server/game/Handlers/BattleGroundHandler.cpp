@@ -75,11 +75,8 @@ void WorldSession::HandleBattlemasterHelloOpcode(WorldPacket& recvData)
 
 void WorldSession::HandleBattlemasterJoinOpcode(WorldPacket& recvData)
 {
-    uint32 bgTypeId_;
     uint32 instanceId;
-    uint8 asGroup;
-    bool isPremade = false;
-    Group* grp = nullptr;
+    bool asGroup;
     ObjectGuid guid;
 
     recvData >> instanceId;                 // Instance Id
@@ -102,8 +99,14 @@ void WorldSession::HandleBattlemasterJoinOpcode(WorldPacket& recvData)
     recvData.ReadByteSeq(guid[5]);
     recvData.ReadByteSeq(guid[1]);
 
-    //extract from guid
-    bgTypeId_ = guid.GetCounter();
+    JoinBattleground(guid, instanceId, asGroup);
+}
+
+void WorldSession::JoinBattleground(ObjectGuid guid, uint32 instanceId, bool asGroup)
+{
+    uint32 bgTypeId_ = guid.GetCounter();
+    bool isPremade = false;
+    Group* grp = nullptr;
 
     if (!sBattlemasterListStore.LookupEntry(bgTypeId_))
     {
@@ -457,7 +460,12 @@ void WorldSession::HandleBattleFieldPortOpcode(WorldPacket &recvData)
     recvData.ReadByteSeq(guid[6]);
     recvData.ReadByteSeq(guid[4]);
 
-    if (!_player->InBattlegroundQueue())
+    RespondToBattlegroundInvite(queueSlot, action, time, unk);
+}
+
+void WorldSession::RespondToBattlegroundInvite(uint32 queueSlot, bool action, uint32 time, uint32 unk)
+{
+    if (queueSlot >= PLAYER_MAX_BATTLEGROUND_QUEUES || !_player->InBattlegroundQueue())
     {
         TC_LOG_DEBUG("bg.battleground", "CMSG_BATTLEFIELD_PORT %s Slot: %u, Unk: %u, Time: %u, Action: %u. Player not in queue!",
             GetPlayerInfo().c_str(), queueSlot, unk, time, action);
@@ -719,7 +727,11 @@ void WorldSession::HandleBattlemasterJoinArena(WorldPacket& recvData)
     uint8 arenaslot;                                        // 2v2, 3v3 or 5v5
 
     recvData >> arenaslot;
+    JoinRatedArena(arenaslot);
+}
 
+void WorldSession::JoinRatedArena(uint8 arenaslot)
+{
     // ignore if we already in BG or BG queue
     if (_player->InBattleground())
         return;

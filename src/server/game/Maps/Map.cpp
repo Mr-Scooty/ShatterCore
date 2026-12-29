@@ -653,6 +653,9 @@ void Map::Update(uint32 t_diff)
         // update players at tick
         player->Update(t_diff);
 
+        if (player->GetPhaseShift().IsIsolated())
+            continue;
+
         VisitNearbyCellsOf(player, grid_object_update, world_object_update);
 
         // If player is using far sight or mind vision, visit that object too

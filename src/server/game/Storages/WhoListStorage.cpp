@@ -37,7 +37,7 @@ void WhoListStorageMgr::Update()
     HashMapHolder<Player>::MapType const& m = ObjectAccessor::GetPlayers();
     for (HashMapHolder<Player>::MapType::const_iterator itr = m.begin(); itr != m.end(); ++itr)
     {
-        if (!itr->second->FindMap() || itr->second->GetSession()->PlayerLoading())
+        if (!itr->second->FindMap() || itr->second->GetSession()->PlayerLoading() || itr->second->GetPhaseShift().IsIsolated())
             continue;
 
         std::string playerName = itr->second->GetName();

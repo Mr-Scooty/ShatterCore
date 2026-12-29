@@ -99,6 +99,9 @@ void PhaseShift::ClearPhases()
 
 bool PhaseShift::CanSee(PhaseShift const& other) const
 {
+    if (_isolated || other._isolated)
+        return this == &other;
+
     if (Flags.HasFlag(PhaseShiftFlags::Unphased) && other.Flags.HasFlag(PhaseShiftFlags::Unphased))
         return true;
     if (Flags.HasFlag(PhaseShiftFlags::AlwaysVisible) || other.Flags.HasFlag(PhaseShiftFlags::AlwaysVisible))

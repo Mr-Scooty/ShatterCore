@@ -113,6 +113,11 @@ class TC_GAME_API LFGQueue
         // Update Queue timers
         void UpdateQueueTimers(uint8 queueId, time_t currTime, LfgQueueRoleContainer& rolesPerDungeonId);
         time_t GetJoinTime(ObjectGuid guid) const;
+        LfgQueueData const* GetQueueData(ObjectGuid guid) const
+        {
+            auto it = QueueDataStore.find(guid);
+            return it == QueueDataStore.end() ? nullptr : &it->second;
+        }
 
         // Find new group
         uint8 FindGroups();

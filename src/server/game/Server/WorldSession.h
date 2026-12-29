@@ -543,6 +543,8 @@ class TC_GAME_API WorldSession
 
         // mod-playerbots: bot sessions have no socket and pump their own packet queue
         [[nodiscard]] bool IsBot() const { return _isBot; }
+        [[nodiscard]] bool IsQueueOnlyBot() const { return _isQueueOnlyBot; }
+        void SetQueueOnlyBot(bool enabled) { _isQueueOnlyBot = _isBot && enabled; }
         LockedQueue<WorldPacket*>& GetPacketQueue() { return _recvQueue; }
         uint8 GetAccountExpansion() const { return m_accountExpansion; }
         uint8 GetExpansion() const { return m_expansion; }
@@ -1106,6 +1108,11 @@ class TC_GAME_API WorldSession
         void HandleTotemDestroyed(WorldPackets::Totem::TotemDestroyed& packet);
         void HandleDismissCritter(WorldPacket& recvData);
 
+        // Shared by the client handlers and socketless bots on the world thread.
+        void JoinBattleground(ObjectGuid guid, uint32 instanceId, bool asGroup);
+        void JoinRatedArena(uint8 arenaSlot);
+        void RespondToBattlegroundInvite(uint32 queueSlot, bool accept, uint32 time = 0, uint32 unk = 0);
+
         //Battleground
         void HandleBattlemasterHelloOpcode(WorldPacket& recvData);
         void HandleBfQueueRequest(WorldPacket & recvData);
@@ -1456,6 +1463,7 @@ class TC_GAME_API WorldSession
         GameClient* _gameClient;
 
         bool _isBot;
+        bool _isQueueOnlyBot = false;
 
         WorldSession(WorldSession const& right) = delete;
         WorldSession& operator=(WorldSession const& right) = delete;

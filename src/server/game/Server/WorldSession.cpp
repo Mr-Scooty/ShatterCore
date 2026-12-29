@@ -652,8 +652,9 @@ void WorldSession::LogoutPlayer(bool save)
             HandleMoveWorldportAck();
 
         ///- If the player is in a guild, update the guild roster and broadcast a logout message to other guild members
-        if (Guild* guild = sGuildMgr->GetGuildById(_player->GetGuildId()))
-            guild->HandleMemberLogout(this);
+        if (!IsQueueOnlyBot())
+            if (Guild* guild = sGuildMgr->GetGuildById(_player->GetGuildId()))
+                guild->HandleMemberLogout(this);
 
         ///- Remove pet
         _player->RemovePet(nullptr, PET_SAVE_LOGOUT, true);
@@ -697,7 +698,8 @@ void WorldSession::LogoutPlayer(bool save)
         }
 
         //! Broadcast a logout message to the player's friends
-        sSocialMgr->SendFriendStatus(_player, FRIEND_OFFLINE, _player->GetGUID(), true);
+        if (!IsQueueOnlyBot())
+            sSocialMgr->SendFriendStatus(_player, FRIEND_OFFLINE, _player->GetGUID(), true);
         _player->RemoveSocial();
 
         //! Call script hook before deletion

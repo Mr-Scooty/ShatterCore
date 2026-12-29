@@ -25,6 +25,9 @@
 #include "LFGMgr.h"
 #include "Log.h"
 #include "ScriptMgr.h"
+#include "ObjectAccessor.h"
+#include "Player.h"
+#include "WorldSession.h"
 
 namespace lfg
 {
@@ -578,6 +581,7 @@ LfgCompatibility LFGQueue::CheckCompatibility(GuidList check)
     proposal.state = LFG_PROPOSAL_INITIATING;
     proposal.leader.Clear();
 
+    bool allAccepted = true;
     bool leader = false;
     for (LfgRolesMap::const_iterator itRoles = proposalRoles.begin(); itRoles != proposalRoles.end(); ++itRoles)
     {
@@ -595,9 +599,17 @@ LfgCompatibility LFGQueue::CheckCompatibility(GuidList check)
         LfgProposalPlayer &data = proposal.players[itRoles->first];
         data.role = itRoles->second;
         data.group = proposalGroups.find(itRoles->first)->second;
-        if (!proposal.isNew && data.group && data.group == proposal.group) // Player from existing group, autoaccept
+        // Queue-only bots have no outdoor AI to answer the ready check.
+        Player* player = ObjectAccessor::FindConnectedPlayer(itRoles->first);
+        if ((!proposal.isNew && data.group && data.group == proposal.group) ||
+            (player && player->GetSession()->IsQueueOnlyBot()))
             data.accept = LFG_ANSWER_AGREE;
+        else
+            allAccepted = false;
     }
+
+    if (allAccepted)
+        proposal.state = LFG_PROPOSAL_SUCCESS;
 
     // Mark proposal members as not queued (but not remove queue data)
     for (GuidList::const_iterator itQueue = proposal.queues.begin(); itQueue != proposal.queues.end(); ++itQueue)
