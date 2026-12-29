@@ -77,6 +77,7 @@ enum Events
     // Drahga
     EVENT_BURNING_SHADOWBOLT = 1,
     EVENT_INVOCATION_OF_FLAME,
+    EVENT_VALIONA_LANDING_TIMEOUT,
 
     // Valiona
     EVENT_MOVE_INTRO,
@@ -133,6 +134,9 @@ struct boss_drahga_shadowburner : public BossAI
 
     void JustAppeared() override
     {
+        if (!IsHeroic())
+            me->SetUnkillable(true);
+
         me->GetMotionMaster()->MovePath(me->GetEntry() * 10, true);
         me->ApplySpellImmune(0, IMMUNITY_ID, !IsHeroic() ? SPELL_ENGULFING_FLAMES : SPELL_ENGULFING_FLAMES_HC, true);
 
@@ -199,8 +203,20 @@ struct boss_drahga_shadowburner : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (me->HealthBelowPctDamaged(30, damage) && events.IsInPhase(PHASE_ONE))
+        uint32 threshold = me->CountPctFromMaxHealth(30);
+        bool callValiona = IsHeroic() ? me->HealthBelowPctDamaged(30, damage) : int64(me->GetHealth()) - damage <= threshold;
+        if (events.IsInPhase(PHASE_ONE) && callValiona)
         {
+            if (!IsHeroic())
+            {
+                // Finish the hand-off even if a large hit lands during a Shadowbolt.
+                damage = me->GetHealth() > threshold ? me->GetHealth() - threshold : 0;
+                me->CastStop();
+                DoCastSelf(SPELL_TWILIGHT_PROTECTION, true);
+                events.Reset();
+                events.ScheduleEvent(EVENT_VALIONA_LANDING_TIMEOUT, 50s);
+            }
+
             events.SetPhase(PHASE_TWO);
             me->SetReactState(REACT_PASSIVE);
             me->AttackStop();
@@ -240,10 +256,14 @@ struct boss_drahga_shadowburner : public BossAI
         switch (action)
         {
             case ACTION_SCHEDULE_EVENTS:
+                events.CancelEvent(EVENT_VALIONA_LANDING_TIMEOUT);
                 events.ScheduleEvent(EVENT_INVOCATION_OF_FLAME, 1ms);
                 events.ScheduleEvent(EVENT_BURNING_SHADOWBOLT, 1ms);
                 break;
             case ACTION_ENTER_PHASE_THREE:
+                // The normal template has CREATURE_STATIC_FLAG_UNKILLABLE.
+                if (!IsHeroic())
+                    me->SetUnkillable(false);
                 events.SetPhase(PHASE_THREE);
                 break;
             default:
@@ -256,12 +276,28 @@ struct boss_drahga_shadowburner : public BossAI
         if (!UpdateVictim())
             return;
 
+        if (!IsHeroic() && events.IsInPhase(PHASE_TWO))
+        {
+            Creature* valiona = instance->GetCreature(DATA_VALIONA);
+            if (!valiona || !valiona->IsAlive() || (valiona->GetReactState() == REACT_AGGRESSIVE && !me->IsOnVehicle(valiona)))
+            {
+                EnterEvadeMode(EVADE_REASON_OTHER);
+                return;
+            }
+        }
+
         events.Update(diff);
+        if (!IsHeroic() && me->HasUnitState(UNIT_STATE_CASTING))
+            return;
 
         while (uint32 eventId = events.ExecuteEvent())
         {
             switch (eventId)
             {
+                case EVENT_VALIONA_LANDING_TIMEOUT:
+                    // A failed boarding or interrupted flight must not leave the boss immune.
+                    EnterEvadeMode(EVADE_REASON_OTHER);
+                    return;
                 case EVENT_BURNING_SHADOWBOLT:
                     DoCastAOE(SPELL_BURNING_SHADOWBOLT);
                     events.Repeat(2s + 500ms);
@@ -301,7 +337,8 @@ struct npc_drahga_valiona : public ScriptedAI
 
         if (apply)
         {
-            passenger->CastSpell(passenger, SPELL_TWILIGHT_PROTECTION);
+            if (IsHeroic() || !passenger->HasAura(SPELL_TWILIGHT_PROTECTION))
+                passenger->CastSpell(passenger, SPELL_TWILIGHT_PROTECTION);
             passenger->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
             _events.ScheduleEvent(EVENT_MOVE_INTRO, 5s);
         }
@@ -320,15 +357,24 @@ struct npc_drahga_valiona : public ScriptedAI
         switch (point)
         {
             case POINT_INTRO_1:
-                DoZoneInCombat();
-                _instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
-                me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
+                if (IsHeroic())
+                {
+                    DoZoneInCombat();
+                    _instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
+                    me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
+                }
                 me->GetMotionMaster()->MovePoint(POINT_INTRO_2, ValionaPos2);
                 break;
             case POINT_INTRO_2:
                 me->GetMotionMaster()->MoveLand(POINT_LAND, LandingPos, me->GetSpeed(MOVE_RUN) * 1.75f);
                 break;
             case POINT_LAND:
+                if (!IsHeroic())
+                {
+                    _instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
+                    me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
+                }
+
                 me->SetDisableGravity(false);
                 me->SetHover(false);
                 me->SetReactState(REACT_AGGRESSIVE);
@@ -355,8 +401,23 @@ struct npc_drahga_valiona : public ScriptedAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (me->HealthBelowPctDamaged(20, damage) && !_finished)
+        if (!IsHeroic() && (_finished || me->GetReactState() == REACT_PASSIVE))
         {
+            damage = 0;
+            return;
+        }
+
+        uint32 threshold = me->CountPctFromMaxHealth(20);
+        bool flee = IsHeroic() ? me->HealthBelowPctDamaged(20, damage) : int64(me->GetHealth()) - damage <= threshold;
+        if (!_finished && flee)
+        {
+            if (!IsHeroic())
+            {
+                damage = me->GetHealth() > threshold ? me->GetHealth() - threshold : 0;
+                me->CastStop();
+                me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
+            }
+
             Talk(SAY_VALIONA_FLEE);
             DoCast(SPELL_TWILIGHT_SHIFT);
             me->AttackStop();
@@ -430,7 +491,7 @@ struct npc_drahga_valiona : public ScriptedAI
                     else if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
                         DoCast(target, SPELL_VALIONAS_FLAME);
 
-                    _events.Repeat(25s);
+                    _events.Repeat(IsHeroic() ? 25s : 27s);
                     break;
                 default:
                     break;
@@ -461,7 +522,7 @@ struct npc_drahga_invoked_flaming_spirit : public ScriptedAI
 
     void DamageDealt(Unit* /*target*/, uint32&/*damage*/, DamageEffectType damagetype) override
     {
-        if (damagetype == SPELL_DIRECT_DAMAGE)
+        if (damagetype == SPELL_DIRECT_DAMAGE && me->IsAlive())
             DoCastSelf(SPELL_QUIETE_SUICIDE);
     }
 
