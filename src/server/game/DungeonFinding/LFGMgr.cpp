@@ -54,6 +54,21 @@ LFGDungeonData::LFGDungeonData(LFGDungeonEntry const* dbc) : id(dbc->ID), name(d
 {
 }
 
+bool LFGDungeonData::TracksQueueOrigins() const
+{
+    switch (id)
+    {
+        case 304: // Grim Batol
+        case 305: // Halls of Origination
+        case 307: // The Stonecore
+        case 311: // The Vortex Pinnacle
+        case 312: // Lost City of the Tol'vir
+            return difficulty == DUNGEON_DIFFICULTY_NORMAL;
+        default:
+            return false;
+    }
+}
+
 LFGMgr::LFGMgr(): m_QueueTimer(0), m_lfgProposalId(1),
     m_options(sWorld->getIntConfig(CONFIG_LFG_OPTIONSMASK))
 {
@@ -1075,6 +1090,20 @@ void LFGMgr::MakeNewGroup(LfgProposal const& proposal)
     SetDungeon(gguid, dungeon->Entry());
     SetState(gguid, LFG_STATE_DUNGEON);
 
+    // The bonus depends on who the finder matched together, independently
+    // of the random-dungeon reward and cooldown.
+    if (dungeon->TracksQueueOrigins())
+    {
+        LfgGroupsMap origins;
+        for (auto const& [member, data] : proposal.players)
+            if (grp->IsMember(member))
+                origins.emplace(member, data.group);
+
+        GroupsStore[gguid].SetQueueOrigins(std::move(origins), proposal.isNew ? ObjectGuid::Empty : proposal.group);
+        if (!proposal.isNew)
+            RefreshLuckOfTheDraw(gguid);
+    }
+
     _SaveToDB(gguid, grp->GetDbStoreId());
 
     // Update group info
@@ -1994,7 +2023,11 @@ uint8 LFGMgr::GetTeam(ObjectGuid guid)
 
 uint8 LFGMgr::RemovePlayerFromGroup(ObjectGuid gguid, ObjectGuid guid)
 {
-    return GroupsStore[gguid].RemovePlayer(guid);
+    LfgGroupData& data = GroupsStore[gguid];
+    uint8 remaining = data.RemovePlayer(guid);
+    if (data.HasQueueOrigins())
+        RefreshLuckOfTheDraw(gguid);
+    return remaining;
 }
 
 void LFGMgr::AddPlayerToGroup(ObjectGuid gguid, ObjectGuid guid)
@@ -2214,6 +2247,34 @@ void LFGMgr::SetupGroupMember(ObjectGuid guid, ObjectGuid gguid)
     SetState(guid, GetState(gguid));
     SetGroup(guid, gguid);
     AddPlayerToGroup(gguid, guid);
+}
+
+void LFGMgr::RefreshLuckOfTheDraw(ObjectGuid group)
+{
+    for (ObjectGuid member : GetPlayers(group))
+        if (Player* player = ObjectAccessor::FindPlayer(member))
+            if (inLfgDungeonMap(group, player->GetMapId(), player->GetMap()->GetDifficulty()))
+                UpdateLuckOfTheDraw(player, group);
+}
+
+void LFGMgr::UpdateLuckOfTheDraw(Player* player, ObjectGuid group)
+{
+    LfgGroupData const& data = GroupsStore[group];
+    if (!data.HasQueueOrigins())
+    {
+        if (selectedRandomLfgDungeon(player->GetGUID()))
+            player->CastSpell(player, LFG_SPELL_LUCK_OF_THE_DRAW, true);
+        return;
+    }
+
+    uint8 stacks = data.GetLuckOfTheDrawStacks(player->GetGUID());
+    if (stacks == player->GetAuraCount(LFG_SPELL_LUCK_OF_THE_DRAW))
+        return;
+
+    if (stacks)
+        player->SetAuraStack(LFG_SPELL_LUCK_OF_THE_DRAW, player, stacks);
+    else
+        player->RemoveAurasDueToSpell(LFG_SPELL_LUCK_OF_THE_DRAW);
 }
 
 bool LFGMgr::selectedRandomLfgDungeon(ObjectGuid guid)

@@ -96,8 +96,7 @@ void LFGPlayerScript::OnPlayerMapChanged(Player* player)
             if (Player* member = itr->GetSource())
                 player->GetSession()->SendNameQueryOpcode(member->GetGUID());
 
-        if (sLFGMgr->selectedRandomLfgDungeon(player->GetGUID()))
-            player->CastSpell(player, LFG_SPELL_LUCK_OF_THE_DRAW, true);
+        sLFGMgr->UpdateLuckOfTheDraw(player, group->GetGUID());
     }
     else
     {
