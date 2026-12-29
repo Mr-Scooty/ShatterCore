@@ -18,6 +18,7 @@
 #include "ScriptMgr.h"
 #include "AreaBoundary.h"
 #include "InstanceScript.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "PassiveAI.h"
 #include "Player.h"
@@ -100,10 +101,6 @@ enum VPTrashPoints
     POINT_RANDOM
 };
 
-// TO-DO:
-// - Grounding Field npc (47085) is broken somewhere, it won't load script assigned in DB. They are summoned in
-//       SummonGroundingFieldPrism() void (instance_vortex_pinnacle.cpp), same like Slipstream which acts just fine.
-
 // 45704 - Lurking Tempest
 struct npc_lurking_tempest : public NullCreatureAI
 {
@@ -168,6 +165,10 @@ struct npc_slipstream : public NullCreatureAI
         if (!clicker)
             return;
 
+        if (!me->GetMap()->IsHeroic() && (!clicker->IsPlayer() || !clicker->IsAlive() || clicker->GetVehicle() ||
+            !me->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK)))
+            return;
+
         if (_instance->GetGuidData(DATA_SLIPSTREAM_ERTAN_1) == _guid || _instance->GetGuidData(DATA_SLIPSTREAM_ALTAIRUS_1) == _guid)
             DoCast(clicker, SPELL_SLIPSTREAM_FIRST);
         else if (_instance->GetGuidData(DATA_SLIPSTREAM_ASAAD_1) == _guid)
@@ -176,6 +177,8 @@ struct npc_slipstream : public NullCreatureAI
             DoCast(clicker, SPELL_SLIPSTREAM_SHORTCUT_ALTAIRUS);
         else if (_instance->GetGuidData(DATA_SLIPSTREAM_ENTRANCE_2) == _guid)
             DoCast(clicker, SPELL_SLIPSTREAM_SHORTCUT_ASAAD);
+        else
+            return;
 
         clicker->CastSpell(me, SPELL_SLIPSTREAM_ENTER);
         result = true;
@@ -188,6 +191,10 @@ struct npc_slipstream : public NullCreatureAI
 
         for (AuraEffect const* effect : me->GetAuraEffectsByType(SPELL_AURA_CONTROL_VEHICLE))
         {
+            // A busy slipstream can hold the entire party at once.
+            if (!me->GetMap()->IsHeroic() && effect->GetCasterGUID() != who->GetGUID())
+                continue;
+
             switch (effect->GetSpellInfo()->Id)
             {
                 case SPELL_SLIPSTREAM_CONTROL_VEHICLE_FIRST:
@@ -226,8 +233,18 @@ struct npc_slipstream_landing_zone : public ScriptedAI
 
     void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
     {
-        if (who && apply)
+        if (!apply || !who)
+            return;
+
+        if (me->GetMap()->IsHeroic())
             _events.ScheduleEvent(EVENT_EJECT_ALL_PASSENGERS, 1s + 500ms);
+        else
+            who->m_Events.AddEventAtOffset([who, landing = me->GetGUID()]
+            {
+                if (Unit* vehicle = who->GetVehicleBase())
+                    if (vehicle->GetGUID() == landing)
+                        who->ExitVehicle();
+            }, 1s + 500ms);
     }
 
     void UpdateAI(uint32 diff) override
@@ -264,7 +281,6 @@ struct npc_vp_young_storm_dragon : public ScriptedAI
 
     void EnterEvadeMode(EvadeReason why) override
     {
-        _EnterEvadeMode();
         me->SetHover(false);
         ScriptedAI::EnterEvadeMode(why);
     }
@@ -419,7 +435,7 @@ struct npc_skyfall_star : public CreatureAI
 
     void MovementInform(uint32 movementType, uint32 pointId) override
     {
-        if (movementType == POINT_MOTION_TYPE || pointId == POINT_RANDOM)
+        if (movementType == POINT_MOTION_TYPE && pointId == POINT_RANDOM)
             _events.ScheduleEvent(EVENT_FLY_RANDOM, 1s);
     };
 
@@ -446,6 +462,7 @@ private:
 
 enum CatchFall
 {
+    NPC_FALL_CATCHER = 48165,
     SPELL_CATCH_FALL_SUMMON = 89522,
     SPELL_CATCH_FALL_TRIGGERED = 89525,
     SPELL_SLIPSTREAM_DUMMY = 85063
@@ -460,8 +477,9 @@ struct npc_vp_catch_fall : public NullCreatureAI
         if (apply)
             who->m_Events.AddEventAtOffset([who]()
                 {
-                    if (Creature * vehicle = who->GetVehicleCreatureBase())
-                        vehicle->CastSpell(who, SPELL_CATCH_FALL_TRIGGERED, true);
+                    if (Creature* vehicle = who->GetVehicleCreatureBase())
+                        if (vehicle->GetEntry() == NPC_FALL_CATCHER)
+                            vehicle->CastSpell(who, SPELL_CATCH_FALL_TRIGGERED, true);
                 }, 6s);
         else
             me->DespawnOrUnsummon(400ms);
@@ -766,10 +784,7 @@ class spell_grounding_field : public SpellScript
         std::list<Creature*> groundingFields;
         GetCaster()->GetCreatureListWithEntryInGrid(groundingFields, NPC_GROUNDING_FIELD, 60.0f);
 
-        if (groundingFields.size() < 3)
-            prevent = true;
-
-        int count = 0;
+        uint8 count = 0;
         for (Creature* groundingField : groundingFields)
         {
             if (GetCaster()->GetGUID() == groundingField->GetGUID())
@@ -777,12 +792,21 @@ class spell_grounding_field : public SpellScript
 
             GroundFieldPositions[count++] = groundingField->GetPosition();
             if (count == 3)
+            {
+                _complete = true;
                 break;
+            }
         }
     }
 
     void FilterTargets(std::list<WorldObject*>& targets)
     {
+        if (!_complete)
+        {
+            targets.clear();
+            return;
+        }
+
         TriangleBoundary triangle(GroundFieldPositions[0], GroundFieldPositions[1], GroundFieldPositions[2], true);
         targets.remove_if([&](WorldObject* target)
             {
@@ -796,7 +820,7 @@ class spell_grounding_field : public SpellScript
         OnObjectAreaTargetSelect.Register(&spell_grounding_field::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
     }
 private:
-    bool prevent = false;
+    bool _complete = false;
     Position GroundFieldPositions[3];
 };
 
@@ -866,7 +890,8 @@ public:
 
     bool OnTrigger(Player* player, AreaTriggerEntry const* /*areaTrigger*/)
     {
-        if (player->HasAura(SPELL_SLIPSTREAM_DUMMY))
+        if (player->HasAura(SPELL_SLIPSTREAM_DUMMY) ||
+            (!player->GetMap()->IsHeroic() && (player->GetVehicle() || player->HasAura(SPELL_CATCH_FALL_SUMMON))))
             return false;
 
         player->CastSpell(player, SPELL_CATCH_FALL_SUMMON, true);

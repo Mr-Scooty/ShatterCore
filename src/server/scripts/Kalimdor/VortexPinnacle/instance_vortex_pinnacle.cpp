@@ -174,7 +174,8 @@ class instance_vortex_pinnacle : public InstanceMapScript
 
             bool SetBossState(uint32 type, EncounterState state) override
             {
-                InstanceScript::SetBossState(type, state);
+                if (!InstanceScript::SetBossState(type, state))
+                    return false;
 
                 if (type == DATA_ALTAIRUS && (state == DONE || state == FAIL))
                 {
