@@ -17,7 +17,9 @@
 
 #include "ScriptMgr.h"
 #include "InstanceScript.h"
+#include "Map.h"
 #include "MotionMaster.h"
+#include "MoveSpline.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
@@ -433,9 +435,14 @@ class JumpCheck
         bool operator()(WorldObject* object)
         {
             if (Unit* target = object->ToUnit())
-                return (target->HasUnitMovementFlag(MOVEMENTFLAG_FALLING)
-                    || target->HasUnitMovementFlag(MOVEMENTFLAG_FALLING_FAR)
-                    || target->HasUnitMovementFlag(MOVEMENTFLAG_PITCH_UP));
+            {
+                // A server-driven jump uses a parabolic spline rather than
+                // the falling flags sent by a moving client.
+                if (!target->GetMap()->IsHeroic() && !target->movespline->Finalized() && target->movespline->isParabolic())
+                    return true;
+
+                return target->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR | MOVEMENTFLAG_PITCH_UP);
+            }
 
             return false;
         }
