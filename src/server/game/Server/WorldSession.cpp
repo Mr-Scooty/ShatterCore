@@ -61,6 +61,19 @@ namespace {
 
 std::string const DefaultPlayerName = "<none>";
 
+bool HasQueueOnlyDungeonBot(Group const* group)
+{
+    if (!group->isLFGGroup())
+        return false;
+
+    for (GroupReference const* ref = group->GetFirstMember(); ref; ref = ref->next())
+        if (Player const* member = ref->GetSource())
+            if (member->GetSession()->IsQueueOnlyBot())
+                return true;
+
+    return false;
+}
+
 } // namespace
 
 bool MapSessionFilter::Process(WorldPacket* packet)
@@ -682,12 +695,12 @@ void WorldSession::LogoutPlayer(bool save)
         ///- Leave all channels before player delete...
         _player->CleanupChannels();
 
-        ///- If the player is in a group (or invited), remove him. If the group if then only 1 person, disband the group.
         _player->UninviteFromGroup();
 
-        // remove player from the group if he is:
-        // a) in group; b) not in raid group; c) logging out normally (not being kicked or disconnected)
-        if (_player->GetGroup() && !_player->GetGroup()->isRaidGroup() && m_Socket[CONNECTION_TYPE_REALM])
+        // Keep the Dungeon Finder roster for reconnects, even if the realm socket is still attached.
+        // Leaving the party explicitly is handled by HandleGroupDisbandOpcode.
+        if (Group* group = _player->GetGroup(); group && !group->isRaidGroup() && m_Socket[CONNECTION_TYPE_REALM] &&
+            !HasQueueOnlyDungeonBot(group))
             _player->RemoveFromGroup();
 
         //! Send update to group and reset stored max enchanting level
