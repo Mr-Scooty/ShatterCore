@@ -4409,6 +4409,13 @@ void SpellMgr::LoadSpellInfoCorrections()
             spellInfo->ConeAngle = 60.0f;
     });
 
+    // Forgemaster Throngus - Impaling Slam
+    ApplySpellFix({ 75056 }, [](SpellInfo* spellInfo)
+    {
+        // Server-side trigger 89778 is implemented by spell_throngus_impaling_slam.
+        spellInfo->Effects[EFFECT_1].Effect = 0;
+    });
+
     // Drahga Shadowburner
     // Ride Vehicle
     ApplySpellFix({ 43671 }, [](SpellInfo* spellInfo)
