@@ -144,7 +144,8 @@ class boss_lockmaw : public CreatureScript
 
             void Reset() override
             {
-                instance->SetBossState(DATA_LOCKMAW_AND_AUGH, NOT_STARTED);
+                if (instance->GetBossState(DATA_LOCKMAW_AND_AUGH) != DONE)
+                    instance->SetBossState(DATA_LOCKMAW_AND_AUGH, NOT_STARTED);
                 instance->SetData(DATA_LOCKMAW_COMBAT_ASSISTANCE, ASSISTANCE_NONE);
                 _Reset();
                 Initialize();
