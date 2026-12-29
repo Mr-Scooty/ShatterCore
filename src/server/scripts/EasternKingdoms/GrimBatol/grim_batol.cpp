@@ -23,6 +23,7 @@
 #include "CombatAI.h"
 #include "MotionMaster.h"
 #include "InstanceScript.h"
+#include "Map.h"
 #include "Player.h"
 #include "ObjectAccessor.h"
 #include "grim_batol.h"
@@ -149,6 +150,8 @@ enum BatteredRedDrake
     SPELL_BOMBING_RUN_PROTECTION_TRIGGER    = 80364,
     SPELL_GEAR_SCALING_TRIGGER              = 73917,
     SPELL_EJECT_ALL_PASSENGERS              = 68576,
+    SPELL_TROGG_KILL_CREDIT                  = 94359,
+    SPELL_TWILIGHT_MINION_KILL_CREDIT        = 94360,
 
     ANIM_KIT_ID_LIFTOFF                     = 1009,
 
@@ -162,6 +165,8 @@ enum BatteredRedDrake
 
     SPLINE_CHAIN_BOMBARDMENT                = 1,
     SPLINE_CHAIN_ESCAPE_BOMBARDMENT         = 2,
+    SPLINE_CHAIN_BOMBARDMENT_NORMAL         = 3,
+    SPLINE_CHAIN_ESCAPE_NORMAL              = 4,
 
     POINT_EJECT_PLAYER                      = 1
 };
@@ -172,25 +177,79 @@ struct npc_grim_batol_battered_red_drake: public VehicleAI
 
     void JustAppeared() override
     {
-        if (_instance->GetData(DATA_BATTERED_RED_DRAKE_STATE) != DONE)
+        if (!me->GetMap()->IsHeroic() && _instance->GetData(DATA_BATTERED_RED_DRAKE_STATE) == STATE_FREED)
         {
-            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
-            DoCastSelf(SPELL_NET);
+            FreeDrake();
+            return;
         }
+
+        if (!me->GetMap()->IsHeroic())
+            me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+        DoCastSelf(SPELL_NET);
+    }
+
+    void FreeDrake()
+    {
+        me->RemoveAurasDueToSpell(SPELL_NET);
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+        if (!me->GetMap()->IsHeroic())
+            me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        DoCastSelf(SPELL_BOMBING_RUN_PROTECTION_TRIGGER);
+        me->SetDisableGravity(true, false, false);
     }
 
     void SummonedCreatureDies(Creature* summon, Unit* /*killer*/) override
     {
         if (summon->GetEntry() == NPC_NET)
         {
-            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
-            me->RemoveAurasDueToSpell(SPELL_NET);
-            DoCastSelf(SPELL_BOMBING_RUN_PROTECTION_TRIGGER);
-
-            // Yes, this is stupid. Don't argue. Confirmed by 2012 sniffs.
-            me->SetDisableGravity(true, false, false);
+            FreeDrake();
             summon->CastSpell(summon, SPELL_NET_SCRIPT);
             summon->DespawnOrUnsummon(3s);
+        }
+    }
+
+    void KilledUnit(Unit* victim) override
+    {
+        // Soften them Up counts kills made by a drake. The credit spells
+        // target passenger zero and share credit with the nearby party.
+        Creature* creature = victim->ToCreature();
+        if (me->GetMap()->IsHeroic() || !creature || !creature->GetSpawnId() || creature->IsDungeonBoss())
+            return;
+
+        switch (creature->GetEntry())
+        {
+            case 39450: // Trogg Dweller
+                DoCastSelf(SPELL_TROGG_KILL_CREDIT, true);
+                break;
+            case 39381: // Crimsonborne Guardian
+            case 39405: // Crimsonborne Seer
+            case 39414: // Ascended Windwalker
+            case 39415: // Ascended Flameseeker
+            case 39626: // Crimsonborne Warlord
+            case 39854: // Azureborne Guardian
+            case 39855: // Azureborne Seer
+            case 39870: // Twilight Firecatcher
+            case 39873: // Twilight Wyrmcaller
+            case 39890: // Twilight Earthshaper
+            case 39909: // Azureborne Warlord
+            case 39954: // Twilight Shadow Weaver
+            case 39956: // Twilight Enforcer
+            case 39962: // Twilight Stormbreaker
+            case 40167: // Twilight Beguiler
+            case 40268: // Twilight War-Mage
+            case 40270: // Twilight Thundercaller
+            case 40272: // Ascended Rockbreaker
+            case 40273: // Ascended Waterlasher
+            case 40290: // Crimsonborne Seer
+            case 40291: // Azureborne Seer
+            case 40306: // Twilight Armsmaster
+            case 40448: // Twilight Enforcer
+            case 41073: // Twilight Armsmaster
+                DoCastSelf(SPELL_TWILIGHT_MINION_KILL_CREDIT, true);
+                break;
+            default:
+                break;
         }
     }
 
@@ -257,10 +316,12 @@ struct npc_grim_batol_battered_red_drake: public VehicleAI
                     }
                     break;
                 case EVENT_FLY_BOMBARDMENT:
-                    me->GetMotionMaster()->MoveAlongSplineChain(POINT_EJECT_PLAYER, SPLINE_CHAIN_BOMBARDMENT, false);
+                    me->GetMotionMaster()->MoveAlongSplineChain(POINT_EJECT_PLAYER,
+                        me->GetMap()->IsHeroic() ? SPLINE_CHAIN_BOMBARDMENT : SPLINE_CHAIN_BOMBARDMENT_NORMAL, false);
                     break;
                 case EVENT_FLY_AWAY:
-                    me->GetMotionMaster()->MoveAlongSplineChain(0, SPLINE_CHAIN_ESCAPE_BOMBARDMENT, false);
+                    me->GetMotionMaster()->MoveAlongSplineChain(0,
+                        me->GetMap()->IsHeroic() ? SPLINE_CHAIN_ESCAPE_BOMBARDMENT : SPLINE_CHAIN_ESCAPE_NORMAL, false);
                     me->DespawnOrUnsummon(6s + 700ms);
                     break;
                 default:

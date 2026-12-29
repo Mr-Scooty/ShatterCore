@@ -44,6 +44,13 @@ enum GBDataTypes
     DATA_FACELESS_PORTAL_STALKER
 };
 
+enum BatteredDrakeStates
+{
+    STATE_IMPRISONED,
+    STATE_FREED,
+    STATE_DESPAWNED
+};
+
 enum GBCreatureIds
 {
     // Bosses
