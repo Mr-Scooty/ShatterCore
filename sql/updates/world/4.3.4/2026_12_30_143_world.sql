@@ -1,0 +1,79 @@
+-- High-level trash uses the same cloth, crafting materials and tradeable equipment on
+-- both difficulties. Keep boss loot and the independent heroic awards out of this list.
+UPDATE creature_template h JOIN creature_template n ON n.difficulty_entry_1=h.entry
+SET h.lootid=n.lootid WHERE h.lootid=0 AND n.lootid=n.entry AND n.entry IN
+   (40579,
+    39373,40033,40170,40311,40668,40715,40787,48139,48143,39800,39801,39802,
+    39708,39978,39980,39982,39985,39987,39990,39994,40004,40017,40019,40021,
+    40023,40013,40015,50284,
+    45477,45912,45915,45917,45919,45922,45924,45926,45928,45930,45935,
+    39381,39392,39405,39414,39415,39450,39626,39854,39855,39870,39873,39890,
+    39909,39956,39962,40166,40167,40268,40270,40272,40273,40290,40291,40306,
+    40448,41073,41095,
+    45096);
+
+-- Where zone drops were missing, seed independent heroic tables from the existing
+-- creatures. Avoid mixing linen, wool, class quest items and low-level references
+-- from Deadmines and Shadowfang Keep into level 85 loot.
+INSERT INTO creature_loot_template
+    (Entry,Item,Reference,Chance,QuestRequired,IsCurrency,LootMode,GroupId,MinCount,MaxCount,Comment)
+SELECT h.entry,l.Item,l.Reference,l.Chance,l.QuestRequired,l.IsCurrency,l.LootMode,l.GroupId,l.MinCount,l.MaxCount,l.Comment
+FROM creature_template n
+JOIN creature_template h ON h.entry=n.difficulty_entry_1
+JOIN creature_loot_template l ON l.Entry=CASE
+    -- Comparable level 85 undead and humanoid drops for creatures without a high-level sample.
+    WHEN n.entry IN (3869,3870,3873,3875,3877) THEN 47136
+    WHEN n.entry IN (48229,48230,48262,48279,48417,48418,48419,48420,48421,48445,48502,48505,48521,48522) THEN 48141
+    WHEN n.entry IN (48278,48441) THEN 48440
+    ELSE n.lootid END
+WHERE n.entry IN
+   (39616,39803,40008,40084,40577,40584,40634,40925,40935,40936,40943,41096,
+    41139,42691,42692,42695,42696,42789,42808,42810,43430,43537,44896,44897,
+    44898,44922,44924,44926,44932,44976,44977,44980,44981,44982,45062,45097,
+    45122,48140,48141)
+ OR (n.entry IN (47131,47132,47134,47135,47136,47137,47138,47140,47141,47143,47145,47146,47231,47232,3869,3870,3873,3875,3877) AND l.Item IN (53010,58266,59230,68197,68198))
+ OR (n.entry IN (48229,48230,48262,48279,48417,48418,48419,48420,48421,48445,48502,48505,48521,48522) AND l.Item IN (53010,58256,58268,68197,68198))
+ OR (n.entry IN (48278,48440,48441,48447,48450,48451) AND l.Item IN (67310,67510,67511))
+ON DUPLICATE KEY UPDATE Chance=l.Chance,MinCount=l.MinCount,MaxCount=l.MaxCount;
+
+-- Green Wing Macaw also drops from heroic Defias Pirates.
+INSERT INTO creature_loot_template (Entry,Item,Chance)
+SELECT 48777,8492,l.Chance FROM creature_loot_template l WHERE l.Entry=48522 AND l.Item=8492
+ON DUPLICATE KEY UPDATE Chance=l.Chance;
+
+-- Use the original zone items, including the ilvl 308/316/333 BoEs on heroic.
+-- Rates are estimates from observed drops, pooled at 2% for Impetuous Query.
+DELETE FROM creature_loot_template WHERE
+    (Item=55261 AND Entry IN (49074)) OR
+    (Item=55262 AND Entry IN (49085,49087,49086,49092,49102,49078,49077,49090,49091)) OR
+    (Item=55791 AND Entry IN (40009,40085)) OR
+    (Item=55822 AND Entry IN (49647)) OR
+    (Item=55823 AND Entry IN (49664,49647)) OR
+    (Item=55824 AND Entry IN (49665,49661,49666,49667,49664,49663,49647,49660,49662)) OR
+    (Item=55881 AND Entry IN (49317,49318,49320,49319,49321,49322,49323,49324,49325,49326,49327,49328,
+    49330,49333,49334)) OR
+    (Item=56109 AND Entry IN (48896,49308,49309)) OR
+    (Item=56111 AND Entry IN (48896));
+INSERT INTO creature_loot_template (Entry,Item,Chance) VALUES
+(49074,55261,2.7),
+(49085,55262,1.3),(49087,55262,1.1),(49086,55262,1.3),(49092,55262,0.6),(49102,55262,1.4),
+    (49078,55262,1.5),(49077,55262,1.5),(49090,55262,1.3),(49091,55262,1.1),
+(40009,55791,3),(40085,55791,2.5),
+(49647,55822,2.7),
+(49664,55823,3.3),(49647,55823,3),
+(49665,55824,1.4),(49661,55824,1.8),(49666,55824,2),(49667,55824,1.8),(49664,55824,3.2),
+    (49663,55824,2),(49647,55824,2.9),(49660,55824,1.9),(49662,55824,1.4),
+(49317,55881,2),(49318,55881,2),(49320,55881,2),(49319,55881,2),(49321,55881,2),
+    (49322,55881,2),(49323,55881,2),(49324,55881,2),(49325,55881,2),(49326,55881,2),
+    (49327,55881,2),(49328,55881,2),(49330,55881,2),(49333,55881,2),(49334,55881,2),
+(48896,56109,3),(49308,56109,1.8),(49309,56109,1.1),
+(48896,56111,3);
+
+UPDATE creature_template SET lootid=entry WHERE lootid=0 AND entry IN
+   (40009,40085,48777,48778,48779,48781,48782,48787,48791,48792,48810,48811,
+    48812,48814,48819,48823,48824,48826,48829,48830,48834,48842,48851,48896,
+    48914,48919,48942,48973,48981,48985,48988,49059,49074,49077,49078,49085,
+    49086,49087,49090,49091,49092,49102,49125,49126,49130,49155,49160,49164,
+    49174,49184,49186,49187,49308,49309,49317,49318,49319,49320,49321,49322,
+    49323,49324,49325,49326,49327,49328,49330,49333,49334,49647,49660,49661,
+    49662,49663,49664,49665,49666,49667);
