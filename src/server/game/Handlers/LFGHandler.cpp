@@ -181,7 +181,7 @@ void WorldSession::SendLfgPlayerLockInfo()
             {
                 if (LFGDungeonEntry const* dungeon = sLFGDungeonStore.LookupEntry(slot & 0x00FFFFFF))
                 {
-                    if (uint32 roleMask = sLFGMgr->GetShortageRoleMask(dungeon->ID))
+                    if (uint32 roleMask = sLFGMgr->GetShortageRoleMask(_player->GetGUID(), dungeon->ID))
                     {
                         shortageQuest = sObjectMgr->GetQuestTemplate(reward->shortageQuest);
                         playerDungeonInfo.ShortageRoleMask = roleMask;

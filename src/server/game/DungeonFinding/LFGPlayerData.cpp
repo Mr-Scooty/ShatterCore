@@ -21,7 +21,7 @@ namespace lfg
 {
 
 LfgPlayerData::LfgPlayerData(): m_State(LFG_STATE_NONE), m_OldState(LFG_STATE_NONE),
-    m_Team(0), m_Group(), m_Roles(0), m_Comment(""), m_EnligibleForShortageRewards(false)
+    m_Team(0), m_Group(), m_Roles(0), m_Comment("")
 { }
 
 LfgPlayerData::~LfgPlayerData() { }
@@ -36,6 +36,8 @@ void LfgPlayerData::SetState(LfgState state)
     switch (state)
     {
         case LFG_STATE_NONE:
+            m_ShortageRoles = 0;
+            [[fallthrough]];
         case LFG_STATE_FINISHED_DUNGEON:
             m_Roles = 0;
             m_SelectedDungeons.clear();
@@ -84,11 +86,6 @@ void LfgPlayerData::SetSelectedDungeons(LfgDungeonSet const& dungeons)
     m_SelectedDungeons = dungeons;
 }
 
-void LfgPlayerData::SetEnligibleForShortageRewards(bool apply)
-{
-    m_EnligibleForShortageRewards = apply;
-}
-
 WorldPackets::LFG::RideTicket const& LfgPlayerData::GetTicket() const
 {
     return m_Ticket;
@@ -127,11 +124,6 @@ std::string const& LfgPlayerData::GetComment() const
 LfgDungeonSet const& LfgPlayerData::GetSelectedDungeons() const
 {
     return m_SelectedDungeons;
-}
-
-bool LfgPlayerData::IsEnligibleForShortageRewards() const
-{
-    return m_EnligibleForShortageRewards;
 }
 
 } // namespace lfg

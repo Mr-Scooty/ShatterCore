@@ -49,4 +49,28 @@ TEST_CASE("Luck of the Draw counts players from other queues", "[game][lfg]")
         group.SetDungeon(305);
         CHECK_FALSE(group.HasQueueOrigins());
     }
+
+    SECTION("A refill and completion retain each member's heroic queue choice")
+    {
+        group.SetDungeon(323);
+        group.SetState(lfg::LFG_STATE_DUNGEON);
+        group.SetQueueOrigins({ { a, { first, 301 } }, { b, { first, 301 } }, { c, {} }, { d, second }, { e, second } }, {});
+        group.RemovePlayer(e);
+        CHECK_FALSE(group.GetQueueOrigin(e));
+        group.AddPlayer(replacement);
+        group.SetQueueOrigins({ { a, match }, { b, match }, { c, match }, { d, match }, { replacement, { {}, 301 } } }, match);
+
+        group.SetState(lfg::LFG_STATE_FINISHED_DUNGEON);
+        REQUIRE(group.GetQueueOrigin(a));
+        REQUIRE(group.GetQueueOrigin(c));
+        REQUIRE(group.GetQueueOrigin(replacement));
+        CHECK(group.GetQueueOrigin(a)->party == first);
+        CHECK(group.GetQueueOrigin(a)->randomId == 301);
+        CHECK(group.GetQueueOrigin(c)->party == c);
+        CHECK(group.GetQueueOrigin(c)->randomId == 0);
+        CHECK(group.GetQueueOrigin(replacement)->party == replacement);
+        CHECK(group.GetQueueOrigin(replacement)->randomId == 301);
+        group.SetState(lfg::LFG_STATE_NONE);
+        CHECK_FALSE(group.HasQueueOrigins());
+    }
 }

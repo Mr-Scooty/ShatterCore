@@ -1517,6 +1517,10 @@ void World::LoadConfigSettings(bool reload)
 
     // Dungeon finder
     m_int_configs[CONFIG_LFG_OPTIONSMASK] = sConfigMgr->GetIntDefault("DungeonFinder.OptionsMask", 1);
+    if (sConfigMgr->GetBoolDefault("DungeonFinder.CallToArmsEnable", false))
+        m_int_configs[CONFIG_LFG_OPTIONSMASK] |= lfg::LFG_OPTION_ENABLE_SHORTAGE_REWARDS;
+    if (reload)
+        sLFGMgr->SetOptions(m_int_configs[CONFIG_LFG_OPTIONSMASK]);
 
     // DBC_ItemAttributes
     m_bool_configs[CONFIG_DBC_ENFORCE_ITEM_ATTRIBUTES] = sConfigMgr->GetBoolDefault("DBC.EnforceItemAttributes", true);

@@ -236,7 +236,7 @@ void Group::LoadMemberFromDB(Field* fields)
 
     SubGroupCounterIncrease(member.group);
 
-    sLFGMgr->SetupGroupMember(member.guid, GetGUID(), ObjectGuid(fields[5].GetUInt64()), fields[6].GetUInt16());
+    sLFGMgr->SetupGroupMember(member.guid, GetGUID(), ObjectGuid(fields[5].GetUInt64()), fields[6].GetUInt16(), fields[7].GetUInt8());
     if (member.roles && isLFGGroup() && sLFGMgr->GetState(GetGUID()) == lfg::LFG_STATE_DUNGEON)
         sLFGMgr->SetRoles(member.guid, member.roles);
 }

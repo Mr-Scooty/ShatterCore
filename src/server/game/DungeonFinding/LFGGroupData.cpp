@@ -93,6 +93,21 @@ void LfgGroupData::SetQueueOrigin(ObjectGuid player, ObjectGuid party, uint32 ra
     m_QueueOrigins[player] = { party ? party : player, randomId };
 }
 
+void LfgGroupData::SetQueueOrigins(QueueOrigins origins, ObjectGuid continuingGroup)
+{
+    // Replacements see all survivors as a single party. Retain their original
+    // premades and random selections, including any personal save exemptions.
+    for (auto& [player, origin] : origins)
+    {
+        if (!origin.party)
+            origin.party = player;
+        else if (origin.party == continuingGroup)
+            if (QueueOrigin const* previous = GetQueueOrigin(player))
+                origin = *previous;
+    }
+    m_QueueOrigins.swap(origins);
+}
+
 LfgGroupData::QueueOrigin const* LfgGroupData::GetQueueOrigin(ObjectGuid player) const
 {
     auto itr = m_QueueOrigins.find(player);
