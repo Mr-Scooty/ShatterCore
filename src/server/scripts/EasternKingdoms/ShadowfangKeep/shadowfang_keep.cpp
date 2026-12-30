@@ -54,9 +54,38 @@ enum Texts
     SAY_ANNOUNCE_GARGOYLES          = 0
 };
 
-enum SKShieldOfBones
+enum ShadowfangKeepSpells
 {
+    SPELL_SUMMON_HAUNTING_SPIRIT    = 7067,
     SPELL_SHIELD_OF_BONES_TRIGGERED = 91631
+};
+
+// 7057, 91293 - Haunting Spirits
+class spell_sfk_haunting_spirits : public AuraScript
+{
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ SPELL_SUMMON_HAUNTING_SPIRIT });
+    }
+
+    void CalcPeriodic(AuraEffect const* /*aurEff*/, bool& isPeriodic, int32& amplitude)
+    {
+        isPeriodic = true;
+        amplitude = 5 * IN_MILLISECONDS;
+    }
+
+    void OnPeriodic(AuraEffect const* /*aurEff*/)
+    {
+        // The spirit appears beside the cursed player even if the servitor has died.
+        if (GetTarget()->IsAlive())
+            GetTarget()->CastSpell(GetTarget(), SPELL_SUMMON_HAUNTING_SPIRIT, true);
+    }
+
+    void Register() override
+    {
+        DoEffectCalcPeriodic.Register(&spell_sfk_haunting_spirits::CalcPeriodic, EFFECT_0, SPELL_AURA_DUMMY);
+        OnEffectPeriodic.Register(&spell_sfk_haunting_spirits::OnPeriodic, EFFECT_0, SPELL_AURA_DUMMY);
+    }
 };
 
 class spell_sfk_shield_of_bones : public AuraScript
@@ -66,9 +95,9 @@ class spell_sfk_shield_of_bones : public AuraScript
         return ValidateSpellInfo({ SPELL_SHIELD_OF_BONES_TRIGGERED });
     }
 
-    void OnAuraRemoveHandler(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    void OnAuraRemoveHandler(AuraEffect const* aurEff, AuraEffectHandleModes /*mode*/)
     {
-        if (GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::ByEnemySpell))
+        if (aurEff->GetAmount() <= 0 && GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::ByEnemySpell))
             if (Unit* caster = GetCaster())
                 caster->CastSpell(caster, SPELL_SHIELD_OF_BONES_TRIGGERED, true);
     }
@@ -245,6 +274,7 @@ void AddSC_shadowfang_keep()
 {
     using namespace ShadowfangKeep;
     RegisterShadowfangKeepCreatureAI(npc_sfk_gargoyle);
+    RegisterSpellScript(spell_sfk_haunting_spirits);
     RegisterSpellScript(spell_sfk_shield_of_bones);
     new at_sfk_outside_troups();
     new at_sfk_outside_ivar_bloodfang();
