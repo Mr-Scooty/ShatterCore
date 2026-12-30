@@ -63,6 +63,16 @@ bool LFGDungeonData::TracksQueueOrigins() const
         case 311: // The Vortex Pinnacle
         case 312: // Lost City of the Tol'vir
             return difficulty == DUNGEON_DIFFICULTY_NORMAL;
+        case 319: // The Vortex Pinnacle
+        case 320: // The Stonecore
+        case 321: // Halls of Origination
+        case 322: // Grim Batol
+        case 323: // Blackrock Caverns
+        case 324: // Throne of the Tides
+        case 325: // Lost City of the Tol'vir
+        case 326: // Deadmines
+        case 327: // Shadowfang Keep
+            return difficulty == DUNGEON_DIFFICULTY_HEROIC;
         default:
             return false;
     }
