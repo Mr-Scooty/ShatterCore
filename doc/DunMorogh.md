@@ -41,7 +41,7 @@ Dwarves receive a rune and return to the instructor for practice. Gnomes meet th
 
 | Stop | Quest IDs | What to check |
 | --- | --- | --- |
-| Kharanos | 25724, 315, 384, 6387, 6391, 6388, 6392 | Start with Tharran's troll assignment. Try the stout and flight errands. Learn Cooking before looking for [Beer Basted Boar Ribs](https://www.wowhead.com/cata/quest%3D384/beer-basted-boar-ribs). |
+| Kharanos | 25724, 315, 384, 6387, 6391, 6388, 6392 | Start with Tharran's troll assignment. Try the stout and flight errands. At level 5, check that Ragnar Thunderbrew offers [Beer Basted Boar Ribs](https://www.wowhead.com/cata/quest%3D384/beer-basted-boar-ribs) even [without Cooking](https://warcraft.wiki.gg/wiki/Beer_Basted_Boar_Ribs_%28quest%29). Bring him four Tender Boar Ribs from Crag Boars and a mug of Rhapsody Malt from Innkeeper Belm. |
 | The Grizzled Den | 25667, 25668, 313, 25792, 412 | Recover supplies, kill wendigos and give each of the three scouts their orders. Use the rune on the totems. Check gear drops for Operation Recombobulation. |
 | Steelgrill's Depot and Frostmane Retreat | 25838, 25839, 25840, 25841, 28868 | Click the launcher, check the parachute and land near Slamp. [Defeat Battok and the warriors](https://warcraft.wiki.gg/wiki/Eliminate_the_Resistance), signal both sites and use the Equalizer on five builders. |
 | Amberstill Ranch | 25882, 25932, 25905, 314, 25933 | Stay through the ambush. Watch for the last raider to flee. Use [`/whistle`](https://warcraft.wiki.gg/wiki/Rams_on_the_Lam) on six stolen rams, hunt Vagash and visit the quarry. |
