@@ -191,13 +191,10 @@ struct boss_erudax : public BossAI
             case NPC_SHADOW_GALE_STALKER:
                 // The 15s summon timer starts a tick before the 5s cast and
                 // 10s channel. Keep the eye through the final damage pulse.
-                if (!IsHeroic())
+                if (TempSummon* eye = summon->ToTempSummon())
                 {
-                    if (TempSummon* eye = summon->ToTempSummon())
-                    {
-                        eye->SetTempSummonType(TEMPSUMMON_MANUAL_DESPAWN);
-                        eye->DespawnOrUnsummon(16s);
-                    }
+                    eye->SetTempSummonType(TEMPSUMMON_MANUAL_DESPAWN);
+                    eye->DespawnOrUnsummon(16s);
                 }
 
                 _shadowGaleStalkerGUID = summon->GetGUID();
@@ -244,7 +241,7 @@ struct boss_erudax : public BossAI
                     // Movement can delay Enfeebling Blow into the gale's
                     // six-second lockout (category 1152). Keep the corruptor
                     // and the next cycle relative to the actual gale.
-                    if (!IsHeroic() && me->GetSpellHistory()->HasCooldown(SPELL_SHADOW_GALE_TRIGGER))
+                    if (me->GetSpellHistory()->HasCooldown(SPELL_SHADOW_GALE_TRIGGER))
                     {
                         events.Repeat(250ms);
                         break;
@@ -299,14 +296,8 @@ struct boss_erudax : public BossAI
 private:
     void ClearPlayerEffects()
     {
-        if (IsHeroic())
-            return;
-
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SHADOW_GALE_DAMAGE);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SHADOW_GALE_SPEED);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BINDING_SHADOWS_DAMAGE);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_FEEBLE_BODY);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SIPHON_ESSENCE);
+        for (uint32 spellId : { SPELL_SHADOW_GALE_DAMAGE, SPELL_SHADOW_GALE_SPEED, SPELL_BINDING_SHADOWS_DAMAGE, SPELL_FEEBLE_BODY, SPELL_SIPHON_ESSENCE })
+            instance->DoRemoveAurasDueToSpellOnPlayers(sSpellMgr->GetSpellIdForDifficulty(spellId, me));
     }
 
     void DespawnFacelessCorruptors()
@@ -404,24 +395,19 @@ struct npc_erudax_faceless_corruptor : public ScriptedAI
                     _instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
                     break;
                 case EVENT_TWILIGHT_CORRUPTION:
-                    // Fail achievement by setting the required world state to 1 (0 is required for successful achievement)
-                    _instance->DoUpdateWorldState(WORLD_STATE_ID_DONT_NEED_TO_BREAK_EGGS, 1);
-                    // If no egg remains in range, never leave the add passive forever.
-                    if (!IsHeroic())
-                        _events.ScheduleEvent(EVENT_ATTACK_PLAYER, 11s);
+                    // Keep fighting if no egg remains or the channel ends early.
+                    _events.ScheduleEvent(EVENT_ATTACK_PLAYER, IsHeroic() ? 7s : 11s);
 
                     DoCastAOE(SPELL_TWILIGHT_CORRUPTION);
                     break;
                 case EVENT_UMBRAL_MENDING:
-                    me->ApplySpellImmune(0, IMMUNITY_MECHANIC, MECHANIC_INTERRUPT, false);
-                    me->ApplySpellImmune(0, IMMUNITY_EFFECT, SPELL_EFFECT_INTERRUPT_CAST, false);
+                    me->MakeInterruptable(true);
                     DoCastAOE(SPELL_UMBRAL_MENDING);
                     _events.ScheduleEvent(EVENT_ATTACK_PLAYER, 3s);
-                    _events.ScheduleEvent(EVENT_SIPHON_ESSENCE, IsHeroic() ? 55s : 5s + 500ms);
+                    _events.ScheduleEvent(EVENT_SIPHON_ESSENCE, 5s + 500ms);
                     break;
                 case EVENT_ATTACK_PLAYER:
-                    me->ApplySpellImmune(0, IMMUNITY_MECHANIC, MECHANIC_INTERRUPT, true);
-                    me->ApplySpellImmune(0, IMMUNITY_EFFECT, SPELL_EFFECT_INTERRUPT_CAST, true);
+                    me->MakeInterruptable(false);
                     me->SetReactState(REACT_AGGRESSIVE);
                     if (Player* player = me->SelectNearestPlayer(100.0f))
                         me->EngageWithTarget(player);
@@ -429,7 +415,7 @@ struct npc_erudax_faceless_corruptor : public ScriptedAI
                 case EVENT_SIPHON_ESSENCE:
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, IsHeroic() ? 50.0f : 20.0f, true))
                         DoCast(target, SPELL_SIPHON_ESSENCE);
-                    else if (!IsHeroic())
+                    else
                     {
                         _events.Repeat(1s);
                         break;
@@ -519,8 +505,8 @@ class spell_erudax_summon_twilight_hatchling : public SpellScript
 {
     void HandleSummon(SpellEffIndex effIndex)
     {
-        if (!GetCaster()->GetMap()->IsHeroic())
-            PreventHitDefaultEffect(effIndex);
+        // The spell contains three summons. Each corrupted egg hatches a pair.
+        PreventHitDefaultEffect(effIndex);
     }
 
     void Register() override
@@ -550,6 +536,13 @@ class spell_erudax_twilight_corruption : public SpellScript
 
 class spell_erudax_twilight_corruption_AuraScript : public AuraScript
 {
+    void OnAuraApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        // The achievement fails as soon as an egg is targeted, even if the add dies mid-channel.
+        if (InstanceScript* instance = GetTarget()->GetInstanceScript())
+            instance->DoUpdateWorldState(WORLD_STATE_ID_DONT_NEED_TO_BREAK_EGGS, 1);
+    }
+
     void HandleEffectPeriodic(AuraEffect const* /*aurEff*/)
     {
         PreventDefaultAction();
@@ -586,6 +579,7 @@ class spell_erudax_twilight_corruption_AuraScript : public AuraScript
 
     void Register() override
     {
+        OnEffectApply.Register(&spell_erudax_twilight_corruption_AuraScript::OnAuraApply, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
         OnEffectPeriodic.Register(&spell_erudax_twilight_corruption_AuraScript::HandleEffectPeriodic, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
         OnEffectRemove.Register(&spell_erudax_twilight_corruption_AuraScript::OnAuraRemove, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
     }
