@@ -232,6 +232,8 @@ private:
 
 enum WantedHogger
 {
+    NPC_MINION_OF_HOGGER    = 46932,
+
     // Hogger
     SPELL_VICIOUS_SLICE     = 87337,
     SPELL_SUMMON_MINIONS    = 87366,
@@ -265,10 +267,12 @@ Position const HoggerEndPos = { -10136.9f, 670.009f, 36.03682f };
 
 struct npc_hogger : public ScriptedAI
 {
-    npc_hogger(Creature* creature) : ScriptedAI(creature), _calledForHelp(false), _defeated(false) { }
+    npc_hogger(Creature* creature) : ScriptedAI(creature), _minions(me), _calledForHelp(false), _defeated(false) { }
 
     void Reset() override
     {
+        _minions.DespawnAll();
+        me->setRegeneratingHealth(true);
         me->GetMotionMaster()->MoveRandom(7.0f);
         me->SetReactState(REACT_AGGRESSIVE);
         me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
@@ -279,37 +283,75 @@ struct npc_hogger : public ScriptedAI
 
     void JustEngagedWith(Unit* /*who*/) override
     {
+        if (_defeated)
+            return;
+
         _events.ScheduleEvent(EVENT_VICIOUS_SLICE, 5s);
         me->GetMotionMaster()->Clear(MOTION_SLOT_IDLE);
     }
 
-    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
+    void JustSummoned(Creature* summon) override
     {
-        if (damage >= me->GetHealth() && !_defeated)
+        if (summon->GetEntry() != NPC_MINION_OF_HOGGER)
+            return;
+
+        _minions.Summon(summon);
+        if (Unit* victim = me->GetVictim())
+            summon->EngageWithTarget(victim);
+    }
+
+    void DamageTaken(Unit* attacker, uint32& damage) override
+    {
+        if (_defeated)
         {
+            damage = 0;
+            return;
+        }
+
+        if (damage && damage >= me->GetHealth() - 1)
+        {
+            _defeated = true;
             _events.Reset();
+
+            // Surrender consumes the final hit before DealDamage assigns the tap and counts
+            // player damage for XP. Keep the existing tap even if someone else finishes him.
+            if (Player* player = attacker ? attacker->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr)
+            {
+                me->LowerPlayerDamageReq(damage);
+                if (!me->hasLootRecipient())
+                    me->SetLootRecipient(player);
+            }
+            damage = 0;
+            if (Player* recipient = me->GetLootRecipient())
+                if (recipient->IsInMap(me) && me->IsDamageEnoughForLootingAndReward())
+                    recipient->RewardPlayerAndGroupAtKill(me, false);
+
+            _minions.DespawnAll();
             me->SetReactState(REACT_PASSIVE);
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
+            me->CombatStop(true);
+            me->GetMotionMaster()->Clear(MOTION_SLOT_IDLE);
             me->RemoveAllAuras();
-            me->KillSelf();
-            me->setDeathState(ALIVE);
             me->setRegeneratingHealth(false);
             me->SetHealth(1);
-            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
             Talk(SAY_SURRENDER);
+
+            // A blocked return path must not leave an untargetable quest NPC in the camp.
+            _events.ScheduleEvent(EVENT_SUMMON_GENERAL, 10s);
             me->GetMotionMaster()->MovePoint(POINT_SURRENDER, HoggerEndPos, true);
-            _defeated = true;
         }
         else if (!_calledForHelp && me->HealthBelowPctDamaged(50, damage))
         {
             Talk(SAY_HELP_HOGGER);
-            DoCast(SPELL_SUMMON_MINIONS);
+            DoCastSelf(SPELL_SUMMON_MINIONS, true);
             _events.ScheduleEvent(EVENT_MOVE_TO_MEAT, 4s);
             _calledForHelp = true;
         }
-
-        // Hogger may not be killed at all
-        if (damage >= me->GetHealth())
-            damage = me->GetHealth() - 1;
+        else if (damage && me->HasAura(SPELL_EATING))
+        {
+            me->RemoveAurasDueToSpell(SPELL_EATING);
+            DoCastSelf(SPELL_UPSET_STOMACH, true);
+        }
     }
 
     void MovementInform(uint32 type, uint32 pointId) override
@@ -320,10 +362,12 @@ struct npc_hogger : public ScriptedAI
         switch (pointId)
         {
             case POINT_EAT_MEAT:
-                _events.ScheduleEvent(EVENT_EAT_MEAT, 1ms);
+                if (!_defeated && me->HasReactState(REACT_PASSIVE))
+                    _events.ScheduleEvent(EVENT_EAT_MEAT, 1ms);
                 break;
             case POINT_SURRENDER:
-                _events.ScheduleEvent(EVENT_SUMMON_GENERAL, 1ms);
+                if (_events.GetNextEventTime(EVENT_SUMMON_GENERAL))
+                    _events.RescheduleEvent(EVENT_SUMMON_GENERAL, 1ms);
                 break;
             default:
                 break;
@@ -332,7 +376,7 @@ struct npc_hogger : public ScriptedAI
 
     void SpellHit(WorldObject* /*caster*/, SpellInfo const* spell) override
     {
-        if (spell->Id == SPELL_UPSET_STOMACH)
+        if (spell->Id == SPELL_UPSET_STOMACH && !_defeated)
         {
             _events.CancelEvent(EVENT_MAKE_AGGRESSIVE);
             me->SetReactState(REACT_AGGRESSIVE);
@@ -342,7 +386,13 @@ struct npc_hogger : public ScriptedAI
 
     void UpdateAI(uint32 diff) override
     {
-        if (!_defeated && !UpdateVictim())
+        // The hit that triggered surrender can still generate threat after DamageTaken.
+        if (_defeated)
+        {
+            if (me->IsInCombat())
+                me->CombatStop(true);
+        }
+        else if (!UpdateVictim())
             return;
 
         _events.Update(diff);
@@ -359,16 +409,20 @@ struct npc_hogger : public ScriptedAI
                     me->AttackStop();
                     me->SetReactState(REACT_PASSIVE);
                     Talk(SAY_ANNOUNCE_HEAL);
+                    // Resume combat if the way to the meat is blocked.
+                    _events.ScheduleEvent(EVENT_MAKE_AGGRESSIVE, 10s);
                     me->GetMotionMaster()->MovePoint(POINT_EAT_MEAT, HoggerMeatPos, true);
                     break;
                 case EVENT_EAT_MEAT:
                     DoCast(me, SPELL_EATING);
-                    _events.ScheduleEvent(EVENT_MAKE_AGGRESSIVE, 12s);
+                    _events.RescheduleEvent(EVENT_MAKE_AGGRESSIVE, 12s);
                     break;
                 case EVENT_MAKE_AGGRESSIVE:
                     me->SetReactState(REACT_AGGRESSIVE);
                     break;
                 case EVENT_SUMMON_GENERAL:
+                    if (!me->IsWithinDist3d(&HoggerEndPos, 3.0f))
+                        me->NearTeleportTo(HoggerEndPos);
                     me->SummonCreatureGroup(0);
                     _events.ScheduleEvent(EVENT_FACE_TO_GENERAL, 12s);
                     break;
@@ -398,6 +452,7 @@ struct npc_hogger : public ScriptedAI
 
 private:
     EventMap _events;
+    SummonList _minions;
     bool _calledForHelp;
     bool _defeated;
 };
