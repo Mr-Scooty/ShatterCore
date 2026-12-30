@@ -39,7 +39,9 @@ enum Spells
     SPELL_EARTH_SHARDS_PERIODIC = 84935,
     SPELL_PLAYER_VEHICLE        = 76206,
     SPELL_ENSLAVE               = 76207,
+    SPELL_ENSLAVE_HEROIC        = 91413,
     SPELL_ENSLAVE_BUFF          = 76213,
+    SPELL_DECAPITATION          = 91414,
     SPELL_ABSORB_MAGIC          = 76307,
     SPELL_ABSORB_MAGIC_HEAL     = 76308,
     SPELL_MIND_FOG              = 76234,
@@ -322,7 +324,7 @@ struct boss_mindbender_gursha : public BossAI
         if (_host)
         {
             Player* player = ObjectAccessor::GetPlayer(*me, _host);
-            if (player && player->IsAlive() && player->HasAura(SPELL_ENSLAVE, me->GetGUID()) && player->HealthAbovePct(50))
+            if (player && player->IsAlive() && player->HasAura(DUNGEON_MODE(SPELL_ENSLAVE, SPELL_ENSLAVE_HEROIC), me->GetGUID()) && player->HealthAbovePct(50))
                 return;
 
             ReleaseHost();
@@ -387,7 +389,7 @@ private:
 
         if (Player* player = ObjectAccessor::GetPlayer(*me, _host))
         {
-            player->RemoveAurasDueToSpell(SPELL_ENSLAVE, me->GetGUID());
+            player->RemoveAurasDueToSpell(DUNGEON_MODE(SPELL_ENSLAVE, SPELL_ENSLAVE_HEROIC), me->GetGUID());
             player->RemoveAurasDueToSpell(SPELL_PLAYER_VEHICLE);
         }
 
@@ -405,7 +407,7 @@ class spell_tott_enslave : public AuraScript
 {
     bool Validate(SpellInfo const* /*spell*/) override
     {
-        return ValidateSpellInfo({ SPELL_PLAYER_VEHICLE, SPELL_ENSLAVE_BUFF });
+        return ValidateSpellInfo({ SPELL_PLAYER_VEHICLE, SPELL_ENSLAVE_BUFF, SPELL_DECAPITATION });
     }
 
     void Apply(AuraEffect const* /*effect*/, AuraEffectHandleModes /*mode*/)
@@ -415,8 +417,17 @@ class spell_tott_enslave : public AuraScript
 
     void RemoveBuff(AuraEffect const* /*effect*/, AuraEffectHandleModes /*mode*/)
     {
-        GetTarget()->RemoveAurasDueToSpell(SPELL_ENSLAVE_BUFF);
-        GetTarget()->RemoveAurasDueToSpell(SPELL_PLAYER_VEHICLE);
+        Unit* host = GetTarget();
+        bool const expired = GetSpellInfo()->Id == SPELL_ENSLAVE_HEROIC &&
+            GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired) && host->HealthAbovePct(50);
+
+        host->RemoveAurasDueToSpell(SPELL_ENSLAVE_BUFF);
+        host->RemoveAurasDueToSpell(SPELL_PLAYER_VEHICLE);
+
+        // Only a host still enslaved for the full heroic duration is killed.
+        if (expired && host->IsAlive())
+            if (Unit* gursha = GetCaster())
+                gursha->CastSpell(host, SPELL_DECAPITATION, true);
     }
 
     void Register() override
@@ -461,8 +472,8 @@ void AddSC_boss_mindbender_gursha()
 {
     using namespace ThroneOfTheTides;
     using namespace ThroneOfTheTides::MindbenderGursha;
-    RegisterNormalThroneOfTheTidesCreatureAI(npc_tott_erunak_stonespeaker);
-    RegisterNormalThroneOfTheTidesCreatureAI(boss_mindbender_gursha);
+    RegisterThroneOfTheTidesCreatureAI(npc_tott_erunak_stonespeaker);
+    RegisterThroneOfTheTidesCreatureAI(boss_mindbender_gursha);
     RegisterSpellScript(spell_tott_enslave);
     RegisterSpellScript(spell_tott_absorb_magic);
 }
