@@ -19,6 +19,7 @@
 #include "CreatureAIImpl.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "QuestDef.h"
 #include "ScriptedCreature.h"
@@ -34,7 +35,9 @@ enum Quests
     QUEST_BEYOND_THE_GRAVES = 25089,
     QUEST_RECRUITMENT       = 26800,
     QUEST_EVER_SO_LONELY    = 24974,
-    QUEST_SEED_OF_FEAR      = 24999
+    QUEST_SEED_OF_FEAR      = 24999,
+    QUEST_DARKHOUND_POUNDING = 24990,
+    QUEST_ESCAPED_FROM_GILNEAS = 24992
 };
 
 enum Creatures
@@ -52,7 +55,8 @@ enum Spells
     SPELL_CORPSE_ARROW   = 92230,
     SPELL_RIDE_VEHICLE   = 46598,
     SPELL_ROPE_CHANNEL   = 82922,
-    SPELL_FRIGHTENED     = 73133
+    SPELL_FRIGHTENED     = 73133,
+    SPELL_WORGEN_AMBUSH  = 73150
 };
 
 // The same personal vehicle guides the player to Saltain and then collects
@@ -244,6 +248,28 @@ struct npc_tirisfal_vile_fin_tadpole : ScriptedAI
         me->KillSelf();
     }
 };
+
+// 1547, 1548 - A surviving wounded darkhound draws out the infiltrator.
+// Keep both bites in SmartAI. Ratslin handles players who killed them outright.
+struct npc_tirisfal_darkhound : SmartAI
+{
+    explicit npc_tirisfal_darkhound(Creature* creature) : SmartAI(creature) { }
+
+    void DamageTaken(Unit* attacker, uint32& damage) override
+    {
+        SmartAI::DamageTaken(attacker, damage);
+        if (!attacker || !damage || damage >= me->GetHealth() || !me->HealthBelowPctDamaged(50, damage) || me->GetZoneId() != 85)
+            return;
+
+        Player* player = attacker->GetCharmerOrOwnerPlayerOrPlayerItself();
+        if (!player || player->GetQuestStatus(QUEST_DARKHOUND_POUNDING) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        if (Quest const* quest = sObjectMgr->GetQuestTemplate(QUEST_ESCAPED_FROM_GILNEAS))
+            if (player->CanTakeQuest(quest, false) && player->CanAddQuest(quest, false))
+                player->CastSpell(player, SPELL_WORGEN_AMBUSH, true);
+    }
+};
 }
 
 void AddSC_tirisfal_glades()
@@ -253,4 +279,5 @@ void AddSC_tirisfal_glades()
     RegisterCreatureAI(npc_deathknell_scarlet_corpse);
     RegisterCreatureAI(npc_tirisfal_captured_vile_fin);
     RegisterCreatureAI(npc_tirisfal_vile_fin_tadpole);
+    RegisterCreatureAI(npc_tirisfal_darkhound);
 }
