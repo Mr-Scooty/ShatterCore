@@ -23,6 +23,8 @@
 #include "QuestDef.h"
 #include "ScriptedCreature.h"
 #include "SmartAI.h"
+#include "SpellAuras.h"
+#include "SpellInfo.h"
 #include "TemporarySummon.h"
 
 namespace TirisfalGlades
@@ -30,20 +32,27 @@ namespace TirisfalGlades
 enum Quests
 {
     QUEST_BEYOND_THE_GRAVES = 25089,
-    QUEST_RECRUITMENT       = 26800
+    QUEST_RECRUITMENT       = 26800,
+    QUEST_EVER_SO_LONELY    = 24974,
+    QUEST_SEED_OF_FEAR      = 24999
 };
 
 enum Creatures
 {
     NPC_DARNELL        = 49337,
-    NPC_SCARLET_CORPSE = 49340
+    NPC_SCARLET_CORPSE = 49340,
+    NPC_SEDRICK        = 38925,
+    NPC_CAPTURE_CREDIT = 38923,
+    NPC_RETURN_CREDIT  = 38887
 };
 
 enum Spells
 {
     SPELL_SUMMON_DARNELL = 91938,
     SPELL_CORPSE_ARROW   = 92230,
-    SPELL_RIDE_VEHICLE   = 46598
+    SPELL_RIDE_VEHICLE   = 46598,
+    SPELL_ROPE_CHANNEL   = 82922,
+    SPELL_FRIGHTENED     = 73133
 };
 
 // The same personal vehicle guides the player to Saltain and then collects
@@ -161,6 +170,80 @@ struct npc_deathknell_scarlet_corpse : ScriptedAI
             }
     }
 };
+
+// 38923 and 39078 - Both murlocs use the same capture and return objectives.
+struct npc_tirisfal_captured_vile_fin : ScriptedAI
+{
+    explicit npc_tirisfal_captured_vile_fin(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player || player->GetQuestStatus(QUEST_EVER_SO_LONELY) != QUEST_STATUS_INCOMPLETE)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        _owner = player->GetGUID();
+        me->SetPrivateObjectOwner(_owner);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetImmuneToAll(true);
+        me->FollowTarget(player);
+        player->KilledMonsterCredit(NPC_CAPTURE_CREDIT);
+        player->CastSpell(me, SPELL_ROPE_CHANNEL, true);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+
+        _timer = 500;
+        Player* player = ObjectAccessor::GetPlayer(*me, _owner);
+        if (!player || !player->IsAlive() || player->GetQuestStatus(QUEST_EVER_SO_LONELY) != QUEST_STATUS_INCOMPLETE)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        if (Creature* sedrick = me->FindNearestCreature(NPC_SEDRICK, 6.f))
+            if (player->IsWithinDistInMap(sedrick, 10.f))
+            {
+                player->KilledMonsterCredit(NPC_RETURN_CREDIT);
+                me->DespawnOrUnsummon();
+            }
+    }
+
+    ObjectGuid _owner;
+    uint32 _timer = 500;
+};
+
+// 38937 - Do not give a bystander the credit for the third fear application.
+struct npc_tirisfal_vile_fin_tadpole : ScriptedAI
+{
+    explicit npc_tirisfal_vile_fin_tadpole(Creature* creature) : ScriptedAI(creature) { }
+
+    void SpellHit(WorldObject* caster, SpellInfo const* spell) override
+    {
+        if (spell->Id != SPELL_FRIGHTENED || !me->IsAlive())
+            return;
+
+        Player* player = caster->ToPlayer();
+        if (!player || player->GetQuestStatus(QUEST_SEED_OF_FEAR) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        Aura const* fear = me->GetAura(SPELL_FRIGHTENED, player->GetGUID());
+        if (!fear || fear->GetStackAmount() < 3)
+            return;
+
+        player->KilledMonsterCredit(me->GetEntry());
+        me->KillSelf();
+    }
+};
 }
 
 void AddSC_tirisfal_glades()
@@ -168,4 +251,6 @@ void AddSC_tirisfal_glades()
     using namespace TirisfalGlades;
     RegisterCreatureAI(npc_deathknell_darnell);
     RegisterCreatureAI(npc_deathknell_scarlet_corpse);
+    RegisterCreatureAI(npc_tirisfal_captured_vile_fin);
+    RegisterCreatureAI(npc_tirisfal_vile_fin_tadpole);
 }
