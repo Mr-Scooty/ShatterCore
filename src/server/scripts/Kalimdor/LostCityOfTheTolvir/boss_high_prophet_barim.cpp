@@ -45,6 +45,7 @@ enum Spells
     SPELL_REPENTANCE_PHASE_AURA                 = 82139,
     SPELL_WAIL_OF_DARKNESS                      = 82195,
     SPELL_BLAZE_OF_THE_HEAVENS                  = 91181,
+    SPELL_CLEAR_ACHIEVEMENT_CREDIT              = 95745,
 
     // Repentance
     SPELL_REPENTANCE_SCRIPT_1                   = 82009,
@@ -102,8 +103,6 @@ enum Events
 
     // Blaze of the Heavens
     EVENT_SUMMON_FIRE_TRAIL,
-    EVENT_CHECK_HEALTH,
-    EVENT_TRANSFORMED,
 
     // Harbinger of Darkness
     EVENT_MAKE_AGGRESSIVE,
@@ -162,14 +161,16 @@ struct boss_high_prophet_barim : public BossAI
         events.ScheduleEvent(EVENT_PLAGUE_OF_AGES, 8s);
         events.ScheduleEvent(EVENT_HEAVENS_FURY, 10s);
         if (IsHeroic())
+        {
+            DoCastAOE(SPELL_CLEAR_ACHIEVEMENT_CREDIT, true);
             events.ScheduleEvent(EVENT_BLAZE_OF_THE_HEAVENS, 6s);
+        }
     }
 
     void JustDied(Unit* /*killer*/) override
     {
         _JustDied();
-        if (!IsHeroic())
-            ClearRepentance();
+        ClearRepentance();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         Talk(SAY_DEATH);
 
@@ -205,8 +206,7 @@ struct boss_high_prophet_barim : public BossAI
         summons.DespawnAll();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SOUL_SEVER);
-        if (!IsHeroic())
-            ClearRepentance();
+        ClearRepentance();
         _DespawnAtEvade();
     }
 
@@ -221,7 +221,7 @@ struct boss_high_prophet_barim : public BossAI
         // stun only protects kneeling players, leaving the forced pull
         // and the knockback exposed if both effects start together.
         // SpellHit runs before the aura is applied to its target.
-        if (!IsHeroic() && spell->Id == SPELL_REPENTANCE)
+        if (spell->Id == SPELL_REPENTANCE)
             if (Aura* shield = me->GetOwnedAura(SPELL_REPENTANCE, me->GetGUID()))
                 if (AuraEffect* ground = shield->GetEffect(EFFECT_1))
                     ground->SetPeriodic(false);
@@ -234,21 +234,16 @@ struct boss_high_prophet_barim : public BossAI
 
         // Protect the transition itself, including hits before the next AI
         // update and damage that would otherwise skip the entire shadow phase.
-        if (!IsHeroic())
+        if (_repentance == Repentance::Active)
         {
-            if (_repentance == Repentance::Active)
-            {
-                damage = 0;
-                return;
-            }
-
-            uint32 threshold = me->CountPctFromMaxHealth(50);
-            if (int64(me->GetHealth()) - damage > threshold)
-                return;
-            damage = me->GetHealth() > threshold ? me->GetHealth() - threshold : 0;
-        }
-        else if (_repentance != Repentance::Pending || !me->HealthBelowPctDamaged(50, damage))
+            damage = 0;
             return;
+        }
+
+        uint32 threshold = me->CountPctFromMaxHealth(50);
+        if (int64(me->GetHealth()) - damage > threshold)
+            return;
+        damage = me->GetHealth() > threshold ? me->GetHealth() - threshold : 0;
 
         events.Reset();
         events.ScheduleEvent(EVENT_REPENTANCE, 1ms);
@@ -262,11 +257,8 @@ struct boss_high_prophet_barim : public BossAI
             case ACTION_PULL_PLAYERS_BACK:
             {
                 _repentance = Repentance::Complete;
-                if (!IsHeroic())
-                {
-                    events.CancelEvent(EVENT_CHECK_HARBINGER);
-                    instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_REPENTANCE_PHASE_AURA);
-                }
+                events.CancelEvent(EVENT_CHECK_HARBINGER);
+                instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_REPENTANCE_PHASE_AURA);
                 me->RemoveAurasDueToSpell(SPELL_REPENTANCE);
                 me->SetReactState(REACT_AGGRESSIVE);
                 summons.DespawnEntry(NPC_SOUL_FRAGMENT);
@@ -345,19 +337,11 @@ struct boss_high_prophet_barim : public BossAI
                     DoCastAOE(SPELL_REPENTANCE_KNOCKBACK);
                     DoCastAOE(SPELL_REPENTANCE_PHASE_AURA);
                     DoCastSelf(SPELL_WAIL_OF_DARKNESS);
-                    if (!IsHeroic())
-                    {
-                        // Start the first one-second interval as the party
-                        // enters the spirit world and is knocked clear.
-                        if (AuraEffect* ground = me->GetAuraEffect(SPELL_REPENTANCE, EFFECT_1))
-                            ground->SetPeriodic(true);
-                        events.ScheduleEvent(EVENT_CHECK_HARBINGER, 6s);
-                    }
-
-                    // The phoenix is in a passive state so he won't evade on his own in that state so we give him a little push here.
-                    if (Creature* blaze = instance->GetCreature(DATA_BLAZE_OF_THE_HEAVENS))
-                        if (blaze->IsAIEnabled() && blaze->HasReactState(REACT_PASSIVE))
-                            blaze->AI()->EnterEvadeMode();
+                    // Start the first one-second interval as the party
+                    // enters the spirit world and is knocked clear.
+                    if (AuraEffect* ground = me->GetAuraEffect(SPELL_REPENTANCE, EFFECT_1))
+                        ground->SetPeriodic(true);
+                    events.ScheduleEvent(EVENT_CHECK_HARBINGER, 6s);
                     break;
                 case EVENT_CHECK_HARBINGER:
                     // Only a Harbinger kill can end Repentance. Reset a failed
@@ -398,12 +382,6 @@ struct npc_barim_repentance : public NullCreatureAI
 
     void IsSummonedBy(Unit* /*summoner*/) override
     {
-        // The instance already forwards each player copy to Barim.
-        if (me->GetMap()->IsHeroic())
-            if (InstanceScript* instance = me->GetInstanceScript())
-                if (Creature* barim = instance->GetCreature(DATA_HIGH_PROPHET_BARIM))
-                    barim->AI()->JustSummoned(me);
-
         PhasingHandler::AddPhaseGroup(me, PHASE_GROUP_ENCOUNTER_1, true);
 
         DoCastSelf(SPELL_REPENTANCE_SCRIPT_1);
@@ -553,6 +531,13 @@ struct npc_barim_blaze_of_the_heavens : public ScriptedAI
     void JustAppeared() override
     {
         DoCastSelf(SPELL_BIRTH);
+        if (Creature* barim = _instance->GetCreature(DATA_HIGH_PROPHET_BARIM))
+            if (barim->HasAura(SPELL_REPENTANCE))
+            {
+                DoAction(ACTION_DISABLE_COMBAT);
+                return;
+            }
+
         _events.ScheduleEvent(EVENT_ENGAGE_PLAYERS, 1s);
     }
 
@@ -578,19 +563,18 @@ struct npc_barim_blaze_of_the_heavens : public ScriptedAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (damage >= me->GetHealth())
-        {
-            if (!_transformed)
-            {
-                DoCastSelf(SPELL_TRANSFORM);
-                _events.CancelEvent(EVENT_SUMMON_FIRE_TRAIL);
-                me->RemoveAurasDueToSpell(SPELL_BLAZE_OF_THE_HEAVENS_PERIODIC_AURA);
-                _transformed = true;
-            }
+        uint32 const threshold = me->CountPctFromMaxHealth(1);
+        if (int64(me->GetHealth()) - damage > threshold)
+            return;
 
-            // The Blaze of the Heavens cannot die
-            damage = me->GetHealth() - 1;
-        }
+        // The egg can be damaged to delay hatching, but cannot be killed.
+        damage = me->GetHealth() > threshold ? me->GetHealth() - threshold : 0;
+        if (_transformed)
+            return;
+
+        _transformed = true;
+        StopAttacking();
+        DoCastSelf(SPELL_TRANSFORM);
     }
 
     void HealReceived(Unit* /*healer*/, uint32& heal) override
@@ -599,8 +583,9 @@ struct npc_barim_blaze_of_the_heavens : public ScriptedAI
         {
             me->RemoveAurasDueToSpell(SPELL_TRANSFORM);
             DoCastSelf(SPELL_BIRTH);
-            _events.ScheduleEvent(EVENT_ENGAGE_PLAYERS, 1s);
             _transformed = false;
+            if (!_suspended)
+                _events.ScheduleEvent(EVENT_ENGAGE_PLAYERS, 1s);
         }
     }
 
@@ -609,15 +594,16 @@ struct npc_barim_blaze_of_the_heavens : public ScriptedAI
         switch (action)
         {
             case ACTION_DISABLE_COMBAT:
-                me->SetHomePosition(me->GetPosition());
-                me->AttackStop();
-                if (!_transformed)
-                    me->SetReactState(REACT_PASSIVE);
-                _events.CancelEvent(EVENT_SUMMON_FIRE_TRAIL);
-                me->RemoveAurasDueToSpell(SPELL_BLAZE_OF_THE_HEAVENS_PERIODIC_AURA);
+                // Keep an existing egg healing while players are in the
+                // spirit world. Entering evade here would strip Transform.
+                _suspended = true;
+                StopAttacking();
+                _instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
                 break;
             case ACTION_RESUME_COMBAT:
-                _events.ScheduleEvent(EVENT_ENGAGE_PLAYERS, 1ms);
+                _suspended = false;
+                if (!_transformed)
+                    _events.RescheduleEvent(EVENT_ENGAGE_PLAYERS, 1ms);
                 break;
             default:
                 break;
@@ -626,8 +612,10 @@ struct npc_barim_blaze_of_the_heavens : public ScriptedAI
 
     void UpdateAI(uint32 diff) override
     {
-        if (!_transformed)
-            UpdateVictim();
+        if (_suspended || _transformed)
+            return;
+
+        UpdateVictim();
 
         _events.Update(diff);
 
@@ -639,17 +627,21 @@ struct npc_barim_blaze_of_the_heavens : public ScriptedAI
             switch (eventId)
             {
                 case EVENT_ENGAGE_PLAYERS:
+                    if (IsEngaged())
+                        _instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 2);
                     DoZoneInCombat();
                     _events.ScheduleEvent(EVENT_ENABLE_ATTACKS, 500ms);
                     break;
                 case EVENT_ENABLE_ATTACKS:
                     me->SetReactState(REACT_AGGRESSIVE);
                     DoCastSelf(SPELL_BLAZE_OF_THE_HEAVENS_PERIODIC_AURA);
-                    _events.ScheduleEvent(EVENT_SUMMON_FIRE_TRAIL, 1s);
+                    _events.ScheduleEvent(EVENT_SUMMON_FIRE_TRAIL, 1500ms);
                     break;
                 case EVENT_SUMMON_FIRE_TRAIL:
+                    // 91185 ticks every 1.5s. A normal cast respects the
+                    // 91196 exclusion on 91189 while standing on a flame.
                     DoCastSelf(SPELL_BLAZE_OF_THE_HEAVENS_FLAME);
-                    _events.Repeat(5s, 6s);
+                    _events.Repeat(1500ms);
                     break;
                 default:
                     break;
@@ -660,9 +652,20 @@ struct npc_barim_blaze_of_the_heavens : public ScriptedAI
     }
 
 private:
+    void StopAttacking()
+    {
+        me->SetReactState(REACT_PASSIVE);
+        me->AttackStop();
+        me->GetMotionMaster()->Clear();
+        me->StopMoving();
+        _events.Reset();
+        me->RemoveAurasDueToSpell(SPELL_BLAZE_OF_THE_HEAVENS_PERIODIC_AURA);
+    }
+
     EventMap _events;
     InstanceScript* _instance;
     bool _transformed;
+    bool _suspended = false;
 };
 
 struct npc_barim_soul_fragment : public NullCreatureAI
@@ -741,7 +744,7 @@ public:
         targets.remove_if([&](WorldObject const* target)
         {
             Unit const* unit = target->ToUnit();
-            if (!unit || (!GetCaster()->GetMap()->IsHeroic() && !unit->IsPlayer()))
+            if (!unit || !unit->IsPlayer())
                 return true;
 
             return unit->HasAura(sSpellMgr->GetSpellIdForDifficulty(SPELL_PLAGUE_OF_AGES, GetCaster()))
