@@ -2143,7 +2143,11 @@ class spell_q12641_death_comes_from_on_high : public SpellScriptLoader
             {
                 uint32 spellId = 0;
 
-                switch (GetHitCreature()->GetEntry())
+                Creature* marker = GetHitCreature();
+                if (!marker)
+                    return;
+
+                switch (marker->GetEntry())
                 {
                     case NPC_NEW_AVALON_FORGE:
                         spellId = SPELL_FORGE_CREDIT;
@@ -2191,7 +2195,7 @@ class spell_q12641_recall_eye_of_acherus : public SpellScriptLoader
         {
             void HandleDummy(SpellEffIndex /*effIndex*/)
             {
-                if (Player* player = GetCaster()->GetCharmerOrOwner()->ToPlayer())
+                if (Player* player = GetCaster()->GetCharmerOrOwnerPlayerOrPlayerItself())
                 {
                     player->StopCastingCharm();
                     player->StopCastingBindSight();
