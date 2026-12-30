@@ -15,24 +15,13 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-/* ScriptData
-SDName: Ghostlands
-SD%Complete: 100
-SDComment:
-SDCategory: Ghostlands
-EndScriptData */
-
-/* ContentData
-npc_ranger_lilatha
-EndContentData */
-
 #include "ScriptMgr.h"
 #include "GameObject.h"
 #include "Player.h"
 #include "ScriptedEscortAI.h"
-#include "ScriptedGossip.h"
+#include "Spell.h"
+#include "SpellScript.h"
 #include "TemporarySummon.h"
-#include "WorldSession.h"
 
 namespace Ghostlands
 {
@@ -147,10 +136,38 @@ public:
         return new npc_ranger_lilathaAI(creature);
     }
 };
+
+// 7154 - Dark Offering. The normal cost includes 9 health per spell
+// level, making it higher than a full-health Shadowpine Oracle. Charge
+// the base sacrifice on a successful cast, as in AzerothCore.
+class spell_ghostlands_dark_offering : public SpellScript
+{
+    bool Load() override
+    {
+        return GetCaster() && GetCaster()->GetEntry() == NPC_SHADOWPINE_ORACLE && GetSpell()->IsTriggered();
+    }
+
+    SpellCastResult CheckHealth()
+    {
+        return GetCaster()->GetHealth() > GetSpellInfo()->ManaCost ? SPELL_CAST_OK : SPELL_FAILED_CASTER_AURASTATE;
+    }
+
+    void PayHealth()
+    {
+        GetCaster()->ModifyHealth(-int32(GetSpellInfo()->ManaCost));
+    }
+
+    void Register() override
+    {
+        OnCheckCast.Register(&spell_ghostlands_dark_offering::CheckHealth);
+        OnCast.Register(&spell_ghostlands_dark_offering::PayHealth);
+    }
+};
 }
 
 void AddSC_ghostlands()
 {
     using namespace Ghostlands;
     new npc_ranger_lilatha();
+    RegisterSpellScript(spell_ghostlands_dark_offering);
 }
