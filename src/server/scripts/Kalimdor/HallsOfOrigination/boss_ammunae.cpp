@@ -409,19 +409,9 @@ struct npc_ammunae_spore : public ScriptedAI
     {
         me->CastSpell(me, SPELL_SPORE_CLOUD);
 
-        if (!IsHeroic())
-        {
-            if (Aura* cloud = me->GetAura(SPELL_SPORE_CLOUD))
-                cloud->SetDuration(30000);
-            me->DespawnOrUnsummon(30s + 500ms);
-            return;
-        }
-
-        me->m_Events.AddEventAtOffset([this]()
-            {
-                me->RemoveAllAuras();
-                me->DespawnOrUnsummon(1s + 500ms);
-            }, 29s);
+        if (Aura* cloud = me->GetAura(SPELL_SPORE_CLOUD))
+            cloud->SetDuration(30000);
+        me->DespawnOrUnsummon(30s + 500ms);
     }
 
     void UpdateAI(uint32 diff) override
@@ -449,28 +439,25 @@ private:
     EventMap _events;
 };
 
-// 75621 - Summon Seedling Pod
+// 75621, 94991 - Summon Seedling Pod
 class spell_ammunae_summon_seedling_pod : public SpellScript
 {
     void SelectPosition(SpellDestination& dest)
     {
         Unit* caster = GetCaster();
-        if (!caster->GetMap()->IsHeroic())
+        // Try another direction if a wall cuts the radius short.
+        float angle = frand(0.0f, float(2 * M_PI));
+        Position best = caster->GetPosition();
+        for (uint8 i = 0; i < 8; ++i)
         {
-            // Try another direction if a wall cuts the radius short.
-            float angle = frand(0.0f, float(2 * M_PI));
-            Position best = caster->GetPosition();
-            for (uint8 i = 0; i < 8; ++i)
-            {
-                Position pos = caster->GetPosition();
-                caster->MovePositionToFirstCollision(pos, 14.0f, angle + i * float(M_PI / 4));
-                if (caster->GetExactDist2d(pos) > caster->GetExactDist2d(best))
-                    best = pos;
-                if (caster->GetExactDist2d(best) >= 13.9f)
-                    break;
-            }
-            dest.Relocate(best);
+            Position pos = caster->GetPosition();
+            caster->MovePositionToFirstCollision(pos, 14.0f, angle + i * float(M_PI / 4));
+            if (caster->GetExactDist2d(pos) > caster->GetExactDist2d(best))
+                best = pos;
+            if (caster->GetExactDist2d(best) >= 13.9f)
+                break;
         }
+        dest.Relocate(best);
     }
 
     void Register() override
@@ -496,8 +483,7 @@ class spell_ammunae_consume_life_energy : public SpellScript
 
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (!GetCaster()->GetMap()->IsHeroic())
-            targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
+        targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
 
         Trinity::Containers::RandomResize(targets, 1);
     }
