@@ -32,6 +32,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellScript.h"
 #include "SpellInfo.h"
+#include "TemporarySummon.h"
 #include "Vehicle.h"
 #include <G3D/Vector3.h>
 
@@ -582,66 +583,68 @@ public:
             }
         }
 
-       void DamageTaken(Unit* pDoneBy, uint32 &uiDamage) override
+        void DamageTaken(Unit* attacker, uint32& damage) override
         {
-            if (m_bIsDuelInProgress && pDoneBy && pDoneBy->IsControlledByPlayer())
-            {
-                if (pDoneBy->GetGUID() != m_uiDuelerGUID && pDoneBy->GetOwnerOrCreatorGUID() != m_uiDuelerGUID) // other players cannot help
-                    uiDamage = 0;
-                else if (uiDamage >= me->GetHealth())
-                {
-                    uiDamage = 0;
+            if (!m_bIsDuelInProgress || !attacker || !attacker->IsControlledByPlayer())
+                return;
 
-                    if (!lose)
-                    {
-                        pDoneBy->RemoveGameObject(SPELL_DUEL_FLAG, true);
-                        pDoneBy->AttackStop();
-                        me->CastSpell(pDoneBy, SPELL_DUEL_VICTORY, true);
-                        lose = true;
-                        me->CastSpell(me, SPELL_GROVEL, true);
-                        me->RestoreFaction();
-                    }
-                }
+            Player* challenger = attacker->GetCharmerOrOwnerPlayerOrPlayerItself();
+            if (!challenger || challenger->GetGUID() != m_uiDuelerGUID || lose)
+            {
+                damage = 0;
+                return;
             }
+
+            if (damage < me->GetHealth())
+                return;
+
+            damage = 0;
+            lose = true;
+            challenger->RemoveGameObject(SPELL_DUEL_FLAG, true);
+            challenger->AttackStop();
+            attacker->AttackStop();
+            me->CastSpell(challenger, SPELL_DUEL_VICTORY, true);
+            me->CastSpell(me, SPELL_GROVEL, true);
+            me->RestoreFaction();
         }
 
         void UpdateAI(uint32 uiDiff) override
         {
-            if (!UpdateVictim())
-            {
-                if (m_bIsDuelInProgress)
-                {
-                    if (m_uiDuelTimer <= uiDiff)
-                    {
-                        me->SetFaction(FACTION_UNDEAD_SCOURGE_2);
-
-                        if (Unit* unit = ObjectAccessor::GetUnit(*me, m_uiDuelerGUID))
-                            AttackStart(unit);
-                    }
-                    else
-                        m_uiDuelTimer -= uiDiff;
-                }
-                return;
-            }
-
             if (m_bIsDuelInProgress)
             {
+                Player* challenger = ObjectAccessor::GetPlayer(*me, m_uiDuelerGUID);
                 if (lose)
                 {
                     if (!me->HasAura(SPELL_GROVEL))
                         EnterEvadeMode();
                     return;
                 }
-                else if (me->GetVictim() && me->EnsureVictim()->GetTypeId() == TYPEID_PLAYER && me->EnsureVictim()->HealthBelowPct(10))
+
+                if (!challenger || !challenger->IsAlive() || !me->IsWithinDistInMap(challenger, 50.0f) ||
+                    challenger->GetQuestStatus(QUEST_DEATH_CHALLENGE) != QUEST_STATUS_INCOMPLETE || challenger->HealthBelowPct(10))
                 {
-                    me->EnsureVictim()->CastSpell(me->GetVictim(), SPELL_GROVEL, true); // beg
-                    me->EnsureVictim()->RemoveGameObject(SPELL_DUEL_FLAG, true);
+                    if (challenger)
+                    {
+                        if (challenger->IsAlive() && challenger->HealthBelowPct(10))
+                            challenger->CastSpell(challenger, SPELL_GROVEL, true);
+                        challenger->RemoveGameObject(SPELL_DUEL_FLAG, true);
+                    }
                     EnterEvadeMode();
                     return;
                 }
-            }
 
-            /// @todo spells
+                if (m_uiDuelTimer > uiDiff)
+                {
+                    m_uiDuelTimer -= uiDiff;
+                    return;
+                }
+                if (m_uiDuelTimer)
+                {
+                    m_uiDuelTimer = 0;
+                    me->SetFaction(FACTION_UNDEAD_SCOURGE_2);
+                    AttackStart(challenger);
+                }
+            }
 
             CombatAI::UpdateAI(uiDiff);
         }
@@ -654,14 +657,9 @@ public:
             {
                 CloseGossipMenuFor(player);
 
-                if (player->IsInCombat() || me->IsInCombat())
+                if (m_bIsDuelInProgress || player->IsInCombat() || me->IsInCombat() || !me->IsFullHealth() ||
+                    player->HealthBelowPct(10) || player->GetQuestStatus(QUEST_DEATH_CHALLENGE) != QUEST_STATUS_INCOMPLETE)
                     return true;
-
-                if (npc_death_knight_initiateAI* pInitiateAI = CAST_AI(npc_death_knight_initiate::npc_death_knight_initiateAI, me->AI()))
-                {
-                    if (pInitiateAI->m_bIsDuelInProgress)
-                        return true;
-                }
 
                 me->SetImmuneToPC(false);
                 me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SWIMMING);
@@ -674,7 +672,7 @@ public:
 
         bool GossipHello(Player* player) override
         {
-            if (player->GetQuestStatus(QUEST_DEATH_CHALLENGE) == QUEST_STATUS_INCOMPLETE && me->IsFullHealth())
+            if (!m_bIsDuelInProgress && player->GetQuestStatus(QUEST_DEATH_CHALLENGE) == QUEST_STATUS_INCOMPLETE && me->IsFullHealth())
             {
                 if (player->HealthBelowPct(10))
                     return true;
@@ -702,94 +700,61 @@ public:
 enum DarkRiderOfAcherus
 {
     SAY_DARK_RIDER              = 0,
-    SPELL_DESPAWN_HORSE         = 51918
+    SPELL_STOLEN_HORSE          = 52263,
+    SPELL_REPO                  = 52265,
+    SPELL_CALL_DARK_RIDER       = 52266,
+    SPELL_DESPAWN_HORSE         = 52267
 };
 
-class npc_dark_rider_of_acherus : public CreatureScript
+struct npc_dark_rider_of_acherus : public PassiveAI
 {
-    public:
-        npc_dark_rider_of_acherus() : CreatureScript("npc_dark_rider_of_acherus") { }
+    npc_dark_rider_of_acherus(Creature* creature) : PassiveAI(creature) { }
 
-        struct npc_dark_rider_of_acherusAI : public ScriptedAI
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _horse = summoner->GetGUID();
+        me->SetWalk(true);
+        me->SetTarget(_horse);
+        me->GetMotionMaster()->MoveFollow(summoner, 1.0f, 0.0f);
+        me->DespawnOrUnsummon(8s);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_horse)
+            return;
+        if (_timer > diff)
         {
-            npc_dark_rider_of_acherusAI(Creature* creature) : ScriptedAI(creature)
-            {
-                Initialize();
-            }
-
-            void Initialize()
-            {
-                PhaseTimer = 4000;
-                Phase = 0;
-                Intro = false;
-                TargetGUID.Clear();
-            }
-
-            void Reset() override
-            {
-                Initialize();
-            }
-
-            void UpdateAI(uint32 diff) override
-            {
-                if (!Intro || !TargetGUID)
-                    return;
-
-                if (PhaseTimer <= diff)
-                {
-                    switch (Phase)
-                    {
-                       case 0:
-                            Talk(SAY_DARK_RIDER);
-                            PhaseTimer = 5000;
-                            Phase = 1;
-                            break;
-                        case 1:
-                            if (Unit* target = ObjectAccessor::GetUnit(*me, TargetGUID))
-                                DoCast(target, SPELL_DESPAWN_HORSE, true);
-                            PhaseTimer = 3000;
-                            Phase = 2;
-                            break;
-                        case 2:
-                            me->SetVisible(false);
-                            PhaseTimer = 2000;
-                            Phase = 3;
-                            break;
-                        case 3:
-                            me->DespawnOrUnsummon();
-                            break;
-                        default:
-                            break;
-                    }
-                }
-                else
-                    PhaseTimer -= diff;
-            }
-
-            void InitDespawnHorse(Unit* who)
-            {
-                if (!who)
-                    return;
-
-                TargetGUID = who->GetGUID();
-                me->SetWalk(true);
-                me->SetSpeedRate(MOVE_RUN, 0.4f);
-                me->GetMotionMaster()->MoveChase(who);
-                me->SetTarget(TargetGUID);
-                Intro = true;
-            }
-
-        private:
-            uint32 PhaseTimer;
-            uint32 Phase;
-            bool Intro;
-            ObjectGuid TargetGUID;
-        };
-
-        CreatureAI* GetAI(Creature* creature) const override
-        {
-            return new npc_dark_rider_of_acherusAI(creature);
+            _timer -= diff;
+            return;
         }
+
+        Creature* horse = ObjectAccessor::GetCreature(*me, _horse);
+        if (!horse)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        if (horse->HasAura(SPELL_STOLEN_HORSE))
+        {
+            // Let Deliver Stolen Horse credit the passenger before ejecting them.
+            horse->RemoveAurasDueToSpell(SPELL_STOLEN_HORSE);
+            horse->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+            DoCast(horse, SPELL_REPO, true);
+            Talk(SAY_DARK_RIDER);
+            _timer = 4000;
+            return;
+        }
+
+        DoCast(horse, SPELL_DESPAWN_HORSE, true);
+        horse->DespawnOrUnsummon(500);
+        _horse.Clear();
+    }
+
+private:
+    ObjectGuid _horse;
+    uint32 _timer = 500;
 };
 
 /*######
@@ -804,7 +769,7 @@ enum SalanarTheHorseman
     QUEST_INTO_REALM_OF_SHADOWS       = 12687,
     NPC_SALANAR_IN_REALM_OF_SHADOWS   = 28788,
     SPELL_DELIVER_STOLEN_HORSE        = 52264,
-    SPELL_EFFECT_OVERTAKE             = 52349,
+    NPC_ACHERUS_DEATHCHARGER          = 28782,
     SPELL_REALM_OF_SHADOWS            = 52693
 };
 
@@ -819,7 +784,8 @@ public:
 
         bool GossipSelect(Player* player, uint32 menuId, uint32 gossipListId) override
         {
-            if (menuId == GOSSIP_SALANAR_MENU && gossipListId == GOSSIP_SALANAR_OPTION)
+            if (menuId == GOSSIP_SALANAR_MENU && gossipListId == GOSSIP_SALANAR_OPTION &&
+                player->GetQuestStatus(QUEST_INTO_REALM_OF_SHADOWS) == QUEST_STATUS_INCOMPLETE)
             {
                 player->CastSpell(player, SPELL_REALM_OF_SHADOWS, true);
                 player->PlayerTalkClass->SendCloseGossip();
@@ -833,37 +799,32 @@ public:
                 return;
 
             if (Creature* horse = caster->ToCreature())
-                if (horse->IsVehicle())
-                    horse->DespawnOrUnsummon(500);
+                if (horse->IsVehicle() && horse->HasAura(SPELL_STOLEN_HORSE))
+                {
+                    horse->CastSpell(horse, SPELL_CALL_DARK_RIDER, true);
+                    horse->DespawnOrUnsummon(8000);
+                }
         }
 
-        void MoveInLineOfSight(Unit* who) override
+        void IsSummonedBy(Unit* summoner) override
         {
-            ScriptedAI::MoveInLineOfSight(who);
+            // Horseman's Call is area-restricted to Death's Breach. Only take the caller's own charger.
+            if (me->GetEntry() != NPC_SALANAR_IN_REALM_OF_SHADOWS)
+                return;
 
-            if (who->GetTypeId() == TYPEID_UNIT && who->IsVehicle() && me->IsWithinDistInMap(who, 5.0f))
-            {
-                if (Unit* charmer = who->GetCharmer())
-                {
-                    if (Player* player = charmer->ToPlayer())
-                    {
-                        // for quest Into the Realm of Shadows(QUEST_INTO_REALM_OF_SHADOWS)
-                        if (me->GetEntry() == NPC_SALANAR_IN_REALM_OF_SHADOWS && player->GetQuestStatus(QUEST_INTO_REALM_OF_SHADOWS) == QUEST_STATUS_INCOMPLETE)
-                        {
-                            player->GroupEventHappens(QUEST_INTO_REALM_OF_SHADOWS, me);
-                            Talk(SALANAR_SAY);
-                            charmer->RemoveAurasDueToSpell(SPELL_EFFECT_OVERTAKE);
-                            if (Creature* creature = who->ToCreature())
-                            {
-                                creature->DespawnOrUnsummon();
-                                //creature->Respawn(true);
-                            }
-                        }
+            Player* player = summoner->ToPlayer();
+            if (!player || player->GetQuestStatus(QUEST_INTO_REALM_OF_SHADOWS) != QUEST_STATUS_INCOMPLETE)
+                return;
 
-                        player->RemoveAurasDueToSpell(SPELL_REALM_OF_SHADOWS);
-                    }
-                }
-            }
+            Creature* horse = player->GetVehicleCreatureBase();
+            if (!horse || horse->GetEntry() != NPC_ACHERUS_DEATHCHARGER)
+                return;
+
+            Talk(SALANAR_SAY, player);
+            player->GroupEventHappens(QUEST_INTO_REALM_OF_SHADOWS, me);
+            player->ExitVehicle();
+            horse->DespawnOrUnsummon(500);
+            player->RemoveAurasDueToSpell(SPELL_REALM_OF_SHADOWS);
         }
     };
 
@@ -891,92 +852,98 @@ public:
     {
         npc_ros_dark_riderAI(Creature* creature) : ScriptedAI(creature) { }
 
+        Creature* GetDeathcharger() const
+        {
+            // The rider is a vehicle accessory. Another patrol can be closer than its own mount.
+            TempSummon* rider = me->ToTempSummon();
+            Creature* horse = rider ? rider->GetSummonerCreatureBase() : nullptr;
+            return horse && horse->GetEntry() == NPC_ACHERUS_DEATHCHARGER ? horse : nullptr;
+        }
+
         void JustEngagedWith(Unit* /*who*/) override
         {
+            if (Creature* horse = GetDeathcharger())
+                horse->PauseMovement();
             me->ExitVehicle();
         }
 
         void Reset() override
         {
-            Creature* deathcharger = me->FindNearestCreature(28782, 30);
-            if (!deathcharger)
-                return;
-
-            deathcharger->RestoreFaction();
-            deathcharger->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
-            deathcharger->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
-            if (!me->GetVehicle() && deathcharger->IsVehicle() && deathcharger->GetVehicleKit()->HasEmptySeat(0))
-                me->EnterVehicle(deathcharger);
+            if (Creature* horse = GetDeathcharger())
+            {
+                horse->RestoreFaction();
+                horse->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+                horse->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                if (!me->GetVehicle() && horse->GetVehicleKit() && horse->GetVehicleKit()->HasEmptySeat(0))
+                    me->EnterVehicle(horse);
+                horse->ResumeMovement();
+            }
         }
 
         void JustDied(Unit* killer) override
         {
-            Creature* deathcharger = me->FindNearestCreature(28782, 30);
-            if (!deathcharger || !killer)
+            if (!killer || !killer->GetCharmerOrOwnerPlayerOrPlayerItself())
                 return;
 
-            if (killer->GetTypeId() == TYPEID_PLAYER && deathcharger->GetTypeId() == TYPEID_UNIT && deathcharger->IsVehicle())
+            if (Creature* horse = GetDeathcharger())
             {
-                deathcharger->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
-                deathcharger->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
-                deathcharger->SetFaction(2096);
+                horse->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+                horse->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                horse->SetFaction(2096);
             }
         }
     };
 
 };
 
-// correct way: 52312 52314 52555 ...
 enum TheGiftThatKeepsOnGiving
 {
-    SAY_LINE_0 = 0,
-
-    NPC_GHOULS = 28845,
-    NPC_GHOSTS = 28846,
+    SAY_LINE_0          = 0,
+    NPC_GHOULS          = 28845,
+    NPC_GHOSTS          = 28846,
+    QUEST_GIFT          = 12698,
+    SPELL_GHOUL_CREDIT  = 52517,
+    ACTION_GO_TO_PIT    = 1,
+    POINT_GHOUL_PIT     = 1
 };
 
-class npc_dkc1_gothik : public CreatureScript
+struct npc_dkc1_gothik : public ScriptedAI
 {
-public:
-    npc_dkc1_gothik() : CreatureScript("npc_dkc1_gothik") { }
+    npc_dkc1_gothik(Creature* creature) : ScriptedAI(creature) { }
 
-    CreatureAI* GetAI(Creature* creature) const override
+    void MoveInLineOfSight(Unit* who) override
     {
-        return new npc_dkc1_gothikAI(creature);
+        ScriptedAI::MoveInLineOfSight(who);
+
+        Creature* ghoul = who->ToCreature();
+        if (!ghoul || ghoul->GetEntry() != NPC_GHOULS || ghoul->HasReactState(REACT_PASSIVE) ||
+            !me->IsWithinDistInMap(ghoul, 10.0f))
+            return;
+
+        Player* owner = ghoul->GetCharmerOrOwnerPlayerOrPlayerItself();
+        if (!owner || owner->GetQuestStatus(QUEST_GIFT) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        ghoul->AI()->DoAction(ACTION_GO_TO_PIT);
+        ghoul->CastSpell(owner, SPELL_GHOUL_CREDIT, true);
+        if (!_orderCooldown)
+        {
+            Talk(SAY_LINE_0, owner);
+            _orderCooldown = 5000;
+        }
+
+        if (owner->GetQuestStatus(QUEST_GIFT) == QUEST_STATUS_COMPLETE)
+            owner->RemoveAllMinionsByEntry(NPC_GHOSTS);
     }
 
-    struct npc_dkc1_gothikAI : public ScriptedAI
+    void UpdateAI(uint32 diff) override
     {
-        npc_dkc1_gothikAI(Creature* creature) : ScriptedAI(creature) { }
+        _orderCooldown = _orderCooldown > diff ? _orderCooldown - diff : 0;
+        ScriptedAI::UpdateAI(diff);
+    }
 
-        void MoveInLineOfSight(Unit* who) override
-
-        {
-            ScriptedAI::MoveInLineOfSight(who);
-
-            if (who->GetEntry() == NPC_GHOULS && me->IsWithinDistInMap(who, 10.0f))
-            {
-                if (Unit* owner = who->GetOwner())
-                {
-                    if (Player* player = owner->ToPlayer())
-                    {
-                        Creature* creature = who->ToCreature();
-                        if (player->GetQuestStatus(12698) == QUEST_STATUS_INCOMPLETE)
-                            creature->CastSpell(owner, 52517, true);
-
-                        /// @todo Creatures must not be removed, but, must instead
-                        //      stand next to Gothik and be commanded into the pit
-                        //      and dig into the ground.
-                        creature->DespawnOrUnsummon();
-
-                        if (player->GetQuestStatus(12698) == QUEST_STATUS_COMPLETE)
-                            owner->RemoveAllMinionsByEntry(NPC_GHOSTS);
-                    }
-                }
-            }
-        }
-    };
-
+private:
+    uint32 _orderCooldown = 0;
 };
 
 struct npc_scarlet_ghoul : public ScriptedAI
@@ -995,28 +962,47 @@ struct npc_scarlet_ghoul : public ScriptedAI
                 Talk(SAY_LINE_0, owner);
     }
 
+    void DoAction(int32 action) override
+    {
+        if (action != ACTION_GO_TO_PIT)
+            return;
+
+        me->SetReactState(REACT_PASSIVE);
+        me->CombatStop(true);
+        me->GetMotionMaster()->Clear();
+        me->SetWalk(false);
+        me->GetMotionMaster()->MovePoint(POINT_GHOUL_PIT, 2361.0f + frand(-1.0f, 1.0f), -5771.0f, 151.4f);
+        me->DespawnOrUnsummon(12s);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == POINT_MOTION_TYPE && id == POINT_GHOUL_PIT && me->HasReactState(REACT_PASSIVE))
+        {
+            me->HandleEmoteCommand(EMOTE_ONESHOT_SUBMERGE);
+            me->DespawnOrUnsummon(2s);
+        }
+    }
+
     void FindMinions(Unit* owner)
     {
-        std::list<Creature*> MinionList;
-        owner->GetAllMinionsByEntry(MinionList, NPC_GHOULS);
-
-        if (!MinionList.empty())
-        {
-            for (Creature* creature : MinionList)
-            {
-                if (creature->GetOwner()->GetGUID() == me->GetOwner()->GetGUID())
-                {
-                    if (creature->IsInCombat() && creature->getAttackerForHelper())
+        std::list<Creature*> minions;
+        owner->GetAllMinionsByEntry(minions, NPC_GHOULS);
+        for (Creature* minion : minions)
+            if (minion->IsInCombat())
+                if (Unit* enemy = minion->getAttackerForHelper())
+                    if (enemy->GetEntry() == NPC_GHOSTS)
                     {
-                        AttackStart(creature->getAttackerForHelper());
+                        AttackStart(enemy);
+                        return;
                     }
-                }
-            }
-        }
     }
 
     void UpdateAI(uint32 /*diff*/) override
     {
+        if (me->HasReactState(REACT_PASSIVE))
+            return;
+
         if (!me->IsInCombat())
         {
             if (Unit* owner = me->GetOwner())
@@ -1144,9 +1130,9 @@ void AddSC_the_scarlet_enclave_chapter_1()
     RegisterCreatureAI(npc_eye_of_acherus);
     new npc_death_knight_initiate();
     new npc_salanar_the_horseman();
-    new npc_dark_rider_of_acherus();
+    RegisterCreatureAI(npc_dark_rider_of_acherus);
     new npc_ros_dark_rider();
-    new npc_dkc1_gothik();
+    RegisterCreatureAI(npc_dkc1_gothik);
     RegisterCreatureAI(npc_scarlet_ghoul);
     RegisterSpellScript(spell_gift_of_the_harvester);
     RegisterSpellScript(spell_lich_king_vo_blocker);
