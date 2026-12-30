@@ -20,7 +20,7 @@
 #include "Creature.h"
 #include "CreatureAI.h"
 #include "GameObject.h"
-#include "InstanceScript.h"
+#include "DungeonArchaeology.h"
 #include "Vehicle.h"
 #include "MoveSpline.h"
 #include "MotionMaster.h"
@@ -709,7 +709,7 @@ class instance_throne_of_the_tides : public InstanceMapScript
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override
         {
-            return new instance_throne_of_the_tides_InstanceMapScript(map);
+            return new DungeonArchaeology<instance_throne_of_the_tides_InstanceMapScript, 93073>(map);
         }
 };
 }

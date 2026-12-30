@@ -22,7 +22,7 @@
 #include "CreatureAI.h"
 #include "CreatureGroups.h"
 #include "GameObject.h"
-#include "InstanceScript.h"
+#include "DungeonArchaeology.h"
 #include "Map.h"
 #include "World.h"
 #include "TemporarySummon.h"
@@ -563,7 +563,7 @@ class instance_halls_of_origination : public InstanceMapScript
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override
         {
-            return new instance_halls_of_origination_InstanceMapScript(map);
+            return new DungeonArchaeology<instance_halls_of_origination_InstanceMapScript, 93077>(map);
         }
 };
 }

@@ -20,7 +20,7 @@
 #include "CreatureAI.h"
 #include "EventMap.h"
 #include "GameObject.h"
-#include "InstanceScript.h"
+#include "DungeonArchaeology.h"
 #include "lost_city_of_the_tolvir.h"
 #include "AreaBoundary.h"
 #include "Map.h"
@@ -379,7 +379,7 @@ class instance_lost_city_of_the_tolvir : public InstanceMapScript
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override
         {
-            return new instance_lost_city_of_the_tolvir_InstanceMapScript(map);
+            return new DungeonArchaeology<instance_lost_city_of_the_tolvir_InstanceMapScript, 93076>(map);
         }
 };
 }

@@ -19,7 +19,7 @@
 #include "AreaBoundary.h"
 #include "CreatureAI.h"
 #include "EventMap.h"
-#include "InstanceScript.h"
+#include "DungeonArchaeology.h"
 #include "Map.h"
 #include "MotionMaster.h"
 #include "Player.h"
@@ -285,7 +285,7 @@ class instance_vortex_pinnacle : public InstanceMapScript
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override
         {
-            return new instance_vortex_pinnacle_InstanceScript(map);
+            return new DungeonArchaeology<instance_vortex_pinnacle_InstanceScript, 93075>(map);
         }
 };
 }

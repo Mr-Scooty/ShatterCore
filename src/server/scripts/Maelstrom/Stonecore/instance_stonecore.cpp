@@ -20,7 +20,7 @@
 #include "CreatureAI.h"
 #include "CreatureGroups.h"
 #include "GameObject.h"
-#include "InstanceScript.h"
+#include "DungeonArchaeology.h"
 #include "Map.h"
 #include "EventMap.h"
 #include "stonecore.h"
@@ -348,7 +348,7 @@ class instance_stonecore : public InstanceMapScript
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override
         {
-            return new instance_stonecore_InstanceScript(map);
+            return new DungeonArchaeology<instance_stonecore_InstanceScript, 93074>(map);
         }
 };
 }

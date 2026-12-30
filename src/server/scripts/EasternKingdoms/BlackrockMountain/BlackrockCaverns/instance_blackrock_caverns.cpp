@@ -17,7 +17,7 @@
 
 #include "ScriptMgr.h"
 #include "blackrock_caverns.h"
-#include "InstanceScript.h"
+#include "DungeonArchaeology.h"
 #include "Creature.h"
 #include "CreatureAI.h"
 #include "Map.h"
@@ -188,7 +188,7 @@ class instance_blackrock_caverns : public InstanceMapScript
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override
         {
-            return new instance_blackrock_caverns_InstanceMapScript(map);
+            return new DungeonArchaeology<instance_blackrock_caverns_InstanceMapScript, 93080>(map);
         }
 };
 }
