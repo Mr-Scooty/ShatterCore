@@ -23,9 +23,9 @@
 #include "SpellScript.h"
 #include "Player.h"
 #include "InstanceScript.h"
-#include "MotionMaster.h"
 #include "CreatureAIImpl.h"
 #include "Map.h"
+#include "TemporarySummon.h"
 
 namespace ShadowfangKeep::CommanderSpringvale
 {
@@ -37,17 +37,16 @@ enum Spells
     SPELL_UNHOLY_POWER_HC                   = 93735,
     SPELL_SHIELD_OF_THE_PERFIDIOUS_DUMMY    = 93716,
     SPELL_SHIELD_OF_THE_PERFIDIOUS          = 93693,
-    SPELL_DESECRATION_DUMMY                 = 93688,
     SPELL_DESECRATION                       = 93687,
-    SPELL_DESECRATION_ARM_AURA              = 67803,
     SPELL_WORD_OF_SHAME                     = 93852,
+    SPELL_SEPARATION_ANXIETY                = 96272,
 
     // Wailing Guardsman
     SPELL_UNHOLY_EMPOWERMENT                = 93844,
     SPELL_SCREAMS_OF_THE_PAST               = 7074,
     SPELL_MORTAL_STRIKE                     = 91801,
 
-    //Tormented Officer
+    // Tormented Officer
     SPELL_FORSAKEN_ABILITY                  = 7054,
     SPELL_FORSAKEN_ABILITY_DAMAGE           = 7038,
     SPELL_FORSAKEN_ABILITY_ARMOR            = 7039,
@@ -69,10 +68,9 @@ enum Events
 {
     // Commander Springvale
     EVENT_MALEFIC_STRIKE = 1,
-    EVENT_SHIELD_OF_THE_PERFIDIOUS,
+    EVENT_SPEND_UNHOLY_POWER,
     EVENT_DESECRATION,
     EVENT_SUMMON_ADDS,
-    EVENT_WORD_OF_SHAME,
 
     // Wailing Guardsman
     EVENT_UNHOLY_EMPOWERMENT,
@@ -99,431 +97,316 @@ Position const SpawnPos[] =
     {-266.2257f, 2270.207f, 96.51828f, 0.0f} // Tormented Officer
 };
 
-class boss_commander_springvale : public CreatureScript
+struct boss_commander_springvale : public BossAI
 {
-public:
-    boss_commander_springvale() : CreatureScript("boss_commander_springvale") { }
+    explicit boss_commander_springvale(Creature* creature) : BossAI(creature, DATA_COMMANDER_SPRINGVALE) { }
 
-    struct boss_commander_springvaleAI : public BossAI
+    void Reset() override
     {
-        boss_commander_springvaleAI(Creature* creature) : BossAI(creature, DATA_COMMANDER_SPRINGVALE) { }
-
-        void Reset() override
+        _Reset();
+        if (IsHeroic())
         {
-            _Reset();
-            if (IsHeroic())
+            DoSummon(NPC_WAILING_GUARDSMAN, GuardsmanPos, 4000, TEMPSUMMON_CORPSE_TIMED_DESPAWN);
+            DoSummon(NPC_TORMENTED_OFFICER, OfficerPos, 4000, TEMPSUMMON_CORPSE_TIMED_DESPAWN);
+        }
+    }
+
+    void JustEngagedWith(Unit* who) override
+    {
+        BossAI::JustEngagedWith(who);
+        Talk(SAY_AGGRO);
+        instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
+        events.ScheduleEvent(EVENT_MALEFIC_STRIKE, 5s);
+        events.ScheduleEvent(EVENT_DESECRATION, 9500ms);
+        if (IsHeroic())
+        {
+            instance->DoUpdateWorldState(WORLD_STATE_ID_TO_THE_GROUND, 0);
+            summons.DoZoneInCombat();
+            events.ScheduleEvent(EVENT_SUMMON_ADDS, 40s);
+        }
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        Talk(SAY_DEATH);
+        _JustDied();
+        instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WORD_OF_SHAME);
+    }
+
+    void KilledUnit(Unit* target) override
+    {
+        if (target->GetTypeId() == TYPEID_PLAYER)
+            Talk(SAY_SLAY);
+    }
+
+    void EnterEvadeMode(EvadeReason /*why*/) override
+    {
+        _EnterEvadeMode();
+        summons.DespawnAll();
+        instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WORD_OF_SHAME);
+        _DespawnAtEvade();
+    }
+
+    void JustSummoned(Creature* summon) override
+    {
+        summons.Summon(summon);
+        switch (summon->GetEntry())
+        {
+            case NPC_TORMENTED_OFFICER:
+            case NPC_WAILING_GUARDSMAN:
+                if (me->IsEngaged())
+                    DoZoneInCombat(summon);
+                break;
+            case NPC_SHIELD_FOCUS:
+                // Keep the focus through the last half-second pulse of the three-second channel.
+                if (TempSummon* focus = summon->ToTempSummon())
+                {
+                    focus->SetTempSummonType(TEMPSUMMON_MANUAL_DESPAWN);
+                    focus->DespawnOrUnsummon(4s);
+                }
+                me->StopMoving();
+                me->SetFacingToObject(summon);
+                DoCast(summon, SPELL_SHIELD_OF_THE_PERFIDIOUS);
+                break;
+            default:
+                break;
+        }
+    }
+
+    // On heroic, leaving the hall enrages Springvale instead of resetting the encounter.
+    bool CanAIAttack(Unit const* target) const override
+    {
+        return IsHeroic() || BossAI::CanAIAttack(target);
+    }
+
+    bool CheckInRoom() override
+    {
+        if (!IsHeroic())
+            return BossAI::CheckInRoom();
+
+        if (!CheckBoundary() && !me->HasAura(SPELL_SEPARATION_ANXIETY))
+            DoCastSelf(SPELL_SEPARATION_ANXIETY, true);
+        return true;
+    }
+
+    void DoAction(int32 action) override
+    {
+        // Two simultaneous Empowerments can both hit at the stack cap.
+        if (action == ACTION_UNHOLY_POWER && !events.GetNextEventTime(EVENT_SPEND_UNHOLY_POWER))
+            events.ScheduleEvent(EVENT_SPEND_UNHOLY_POWER, 1s);
+    }
+
+    void SpendUnholyPower()
+    {
+        uint32 power = IsHeroic() ? SPELL_UNHOLY_POWER_HC : SPELL_UNHOLY_POWER;
+        if (me->GetAuraCount(power) < 3)
+            return;
+
+        me->RemoveAurasDueToSpell(power);
+        if (IsHeroic() && urand(0, 1))
+        {
+            if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true, true, -SPELL_WORD_OF_SHAME))
             {
-                DoSummon(NPC_WAILING_GUARDSMAN, GuardsmanPos, 4000, TEMPSUMMON_CORPSE_TIMED_DESPAWN);
-                DoSummon(NPC_TORMENTED_OFFICER, OfficerPos, 4000, TEMPSUMMON_CORPSE_TIMED_DESPAWN);
-            }
-            /*
-            else
-            {
-                // Fill this case with the path that Commander Springvale is walking in normal mode
-            }
-            */
-        }
-
-        void JustEngagedWith(Unit* who) override
-        {
-            BossAI::JustEngagedWith(who);
-            Talk(SAY_AGGRO);
-            instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
-            events.ScheduleEvent(EVENT_MALEFIC_STRIKE, Seconds(5));
-            events.ScheduleEvent(EVENT_DESECRATION, Seconds(9) + Milliseconds(500));
-            if (IsHeroic())
-                events.ScheduleEvent(EVENT_SUMMON_ADDS, Seconds(41));
-        }
-
-        void JustDied(Unit* /*killer*/) override
-        {
-            Talk(SAY_DEATH);
-            _JustDied();
-            instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WORD_OF_SHAME);
-        }
-
-        void KilledUnit(Unit* target) override
-        {
-            if (target->GetTypeId() == TYPEID_PLAYER)
-                Talk(SAY_SLAY);
-        }
-
-        void EnterEvadeMode(EvadeReason /*why*/) override
-        {
-            _EnterEvadeMode();
-            summons.DespawnAll();
-            instance->SetBossState(DATA_COMMANDER_SPRINGVALE, FAIL);
-            instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WORD_OF_SHAME);
-            _DespawnAtEvade();
-        }
-
-        void JustSummoned(Creature* summon) override
-        {
-            summons.Summon(summon);
-            switch (summon->GetEntry())
-            {
-                case NPC_TORMENTED_OFFICER:
-                case NPC_WAILING_GUARDSMAN:
-                    if (me->IsInCombat())
-                        summon->GetMotionMaster()->MovePoint(0, me->GetPositionX(), me->GetPositionY(), me->GetPositionZ(), true);
-                    break;
-                case NPC_SHIELD_FOCUS:
-                    me->StopMoving();
-                    me->SetFacingToObject(summon);
-                    DoCast(summon, SPELL_SHIELD_OF_THE_PERFIDIOUS);
-                    break;
-                default:
-                    break;
-            }
-        }
-
-        void DoAction(int32 action) override
-        {
-            switch (action)
-            {
-                case ACTION_UNHOLY_POWER:
-                    if (IsHeroic())
-                    {
-                        switch (urand(0, 1))
-                        {
-                            case 0:
-                                events.ScheduleEvent(EVENT_SHIELD_OF_THE_PERFIDIOUS, Seconds(1));
-                                break;
-                            case 1:
-                                events.ScheduleEvent(EVENT_WORD_OF_SHAME, Seconds(1));
-                                break;
-                            default:
-                                break;
-                        }
-                    }
-                    else
-                        events.ScheduleEvent(EVENT_SHIELD_OF_THE_PERFIDIOUS, Seconds(1));
-                    break;
-                default:
-                    break;
-            }
-        }
-
-        void UpdateAI(uint32 diff) override
-        {
-            if (!UpdateVictim())
+                DoCast(target, SPELL_WORD_OF_SHAME, true);
                 return;
+            }
+        }
 
-            events.Update(diff);
+        DoCastSelf(SPELL_SHIELD_OF_THE_PERFIDIOUS_DUMMY);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        events.Update(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        while (uint32 eventId = events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_MALEFIC_STRIKE:
+                    DoCastVictim(SPELL_MALEFIC_STRIKE);
+                    events.Repeat(5s, 6s);
+                    break;
+                case EVENT_SPEND_UNHOLY_POWER:
+                    SpendUnholyPower();
+                    break;
+                case EVENT_DESECRATION:
+                    DoCastSelf(SPELL_DESECRATION);
+                    events.Repeat(28s);
+                    break;
+                case EVENT_SUMMON_ADDS:
+                    Talk(SAY_ADDS);
+                    DoSummon(NPC_WAILING_GUARDSMAN, SpawnPos[0], 4000, TEMPSUMMON_CORPSE_TIMED_DESPAWN);
+                    DoSummon(NPC_TORMENTED_OFFICER, SpawnPos[1], 4000, TEMPSUMMON_CORPSE_TIMED_DESPAWN);
+                    events.Repeat(40s);
+                    break;
+                default:
+                    break;
+            }
 
             if (me->HasUnitState(UNIT_STATE_CASTING))
                 return;
-
-            while(uint32 eventId = events.ExecuteEvent())
-            {
-                switch (eventId)
-                {
-                    case EVENT_MALEFIC_STRIKE:
-                        if (!me->HasAura(SPELL_SHIELD_OF_THE_PERFIDIOUS))
-                            DoCastVictim(SPELL_MALEFIC_STRIKE);
-                        events.Repeat(Seconds(5), Seconds(6));
-                        break;
-                    case EVENT_SHIELD_OF_THE_PERFIDIOUS:
-                        me->RemoveAurasDueToSpell(SPELL_UNHOLY_POWER);
-                        me->RemoveAurasDueToSpell(SPELL_UNHOLY_POWER_HC);
-                        DoCast(SPELL_SHIELD_OF_THE_PERFIDIOUS_DUMMY);
-                        break;
-                    case EVENT_DESECRATION:
-                        if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
-                            DoCast(target, SPELL_DESECRATION);
-                        events.Repeat(Seconds(28));
-                        break;
-                    case EVENT_SUMMON_ADDS:
-                        Talk(SAY_ADDS);
-                        DoSummon(NPC_WAILING_GUARDSMAN, SpawnPos[0], 4000, TEMPSUMMON_CORPSE_TIMED_DESPAWN);
-                        DoSummon(NPC_TORMENTED_OFFICER, SpawnPos[1], 4000, TEMPSUMMON_CORPSE_TIMED_DESPAWN);
-                        events.Repeat(Seconds(41));
-                        break;
-                    case EVENT_WORD_OF_SHAME:
-                        me->RemoveAurasDueToSpell(SPELL_UNHOLY_POWER);
-                        me->RemoveAurasDueToSpell(SPELL_UNHOLY_POWER_HC);
-                        if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true, true, -SPELL_WORD_OF_SHAME))
-                            DoCast(target, SPELL_WORD_OF_SHAME, true);
-                        else
-                            events.ScheduleEvent(EVENT_SHIELD_OF_THE_PERFIDIOUS, Milliseconds(1));
-                        break;
-                    default:
-                        break;
-                }
-            }
-            DoMeleeAttackIfReady();
         }
-    };
 
-    CreatureAI* GetAI(Creature *creature) const override
-    {
-        return GetShadowfangKeepAI<boss_commander_springvaleAI>(creature);
+        DoMeleeAttackIfReady();
     }
 };
 
-class npc_wailing_guardsman : public CreatureScript
+// Both reinforcements engage with Springvale, even when the party pulls one of the guards first.
+struct npc_sfk_springvale_guard : public ScriptedAI
 {
-public:
-    npc_wailing_guardsman() :  CreatureScript("npc_wailing_guardsman") { }
+    explicit npc_sfk_springvale_guard(Creature* creature) : ScriptedAI(creature), _instance(creature->GetInstanceScript()) { }
 
-    struct npc_wailing_guardsmanAI : public ScriptedAI
+    void Reset() override
     {
-        npc_wailing_guardsmanAI(Creature* creature) : ScriptedAI(creature), _instance(creature->GetInstanceScript()) { }
+        _events.Reset();
+        _shielded = false;
+    }
 
-        void JustEngagedWith(Unit* who) override
+    void JustEngagedWith(Unit* who) override
+    {
+        if (Creature* springvale = _instance->GetCreature(DATA_COMMANDER_SPRINGVALE))
+            if (!springvale->IsEngaged())
+                springvale->EngageWithTarget(who);
+
+        if (me->GetEntry() == NPC_WAILING_GUARDSMAN)
         {
-            if (Creature* tormentedOfficer = me->FindNearestCreature(NPC_TORMENTED_OFFICER, 20.0f))
-                tormentedOfficer->AI()->AttackStart(who);
-            _events.ScheduleEvent(EVENT_MORTAL_STRIKE, Seconds(11));
-            _events.ScheduleEvent(EVENT_SCREAMS_OF_THE_PAST, Seconds(14));
-            _events.ScheduleEvent(EVENT_UNHOLY_EMPOWERMENT, Seconds(28), Seconds(30));
+            _events.ScheduleEvent(EVENT_MORTAL_STRIKE, 11s);
+            _events.ScheduleEvent(EVENT_SCREAMS_OF_THE_PAST, 14s);
         }
+        else
+            _events.ScheduleEvent(EVENT_FORSAKEN_ABILITY, 17s);
 
-        void UpdateAI(uint32 diff) override
+        _events.ScheduleEvent(EVENT_UNHOLY_EMPOWERMENT, 28s, 30s);
+    }
+
+    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
+    {
+        if (me->GetEntry() == NPC_TORMENTED_OFFICER && !_shielded && damage < me->GetHealth() && me->HealthBelowPctDamaged(20, damage))
         {
-            _events.Update(diff);
+            DoCastSelf(SPELL_SHIELD_WALL, true);
+            _shielded = true;
+        }
+    }
 
-            while (uint32 eventId = _events.ExecuteEvent())
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
             {
-                switch (eventId)
-                {
-                    case EVENT_MORTAL_STRIKE:
-                        DoCastVictim(SPELL_MORTAL_STRIKE);
-                        _events.Repeat(Seconds(12));
-                        break;
-                    case EVENT_SCREAMS_OF_THE_PAST:
-                        DoCastAOE(SPELL_SCREAMS_OF_THE_PAST);
-                        break;
-                    case EVENT_UNHOLY_EMPOWERMENT:
-                        if (Creature* springvale = _instance->GetCreature(DATA_COMMANDER_SPRINGVALE))
-                            DoCast(springvale, SPELL_UNHOLY_EMPOWERMENT);
-                        break;
-                    default:
-                        break;
-                }
+                case EVENT_MORTAL_STRIKE:
+                    DoCastVictim(SPELL_MORTAL_STRIKE);
+                    _events.Repeat(12s);
+                    break;
+                case EVENT_SCREAMS_OF_THE_PAST:
+                    DoCastAOE(SPELL_SCREAMS_OF_THE_PAST);
+                    _events.Repeat(14s);
+                    break;
+                case EVENT_FORSAKEN_ABILITY:
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 5.0f, true))
+                        DoCast(target, SPELL_FORSAKEN_ABILITY);
+                    _events.Repeat(30s);
+                    break;
+                case EVENT_UNHOLY_EMPOWERMENT:
+                    if (Creature* springvale = _instance->GetCreature(DATA_COMMANDER_SPRINGVALE))
+                        DoCast(springvale, SPELL_UNHOLY_EMPOWERMENT);
+                    _events.Repeat(28s, 30s);
+                    break;
+                default:
+                    break;
             }
-            DoMeleeAttackIfReady();
-        }
-    private:
-        InstanceScript* _instance;
-        EventMap _events;
-    };
 
-    CreatureAI* GetAI(Creature* creature) const override
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    InstanceScript* _instance;
+    EventMap _events;
+    bool _shielded = false;
+};
+
+struct npc_wailing_guardsman : public npc_sfk_springvale_guard
+{
+    using npc_sfk_springvale_guard::npc_sfk_springvale_guard;
+};
+
+struct npc_tormented_officer : public npc_sfk_springvale_guard
+{
+    using npc_sfk_springvale_guard::npc_sfk_springvale_guard;
+};
+
+class spell_sfk_forsaken_ability : public AuraScript
+{
+    bool Validate(SpellInfo const* /*spellInfo*/) override
     {
-        return GetShadowfangKeepAI<npc_wailing_guardsmanAI>(creature);
+        return ValidateSpellInfo({ SPELL_FORSAKEN_ABILITY_DAMAGE, SPELL_FORSAKEN_ABILITY_ARMOR,
+            SPELL_FORSAKEN_ABILITY_SPEED, SPELL_FORSAKEN_ABILITY_HEAL, SPELL_FORSAKEN_ABILITY_HEALTH });
+    }
+
+    void OnPeriodic(AuraEffect const* /*aurEff*/)
+    {
+        Unit* target = GetTarget();
+        target->CastSpell(target, RAND(SPELL_FORSAKEN_ABILITY_DAMAGE, SPELL_FORSAKEN_ABILITY_ARMOR,
+            SPELL_FORSAKEN_ABILITY_SPEED, SPELL_FORSAKEN_ABILITY_HEAL, SPELL_FORSAKEN_ABILITY_HEALTH), true);
+    }
+
+    void Register() override
+    {
+        OnEffectPeriodic.Register(&spell_sfk_forsaken_ability::OnPeriodic, EFFECT_0, SPELL_AURA_PERIODIC_DUMMY);
     }
 };
 
-class npc_tormented_officer : public CreatureScript
+class spell_sfk_unholy_power : public SpellScript
 {
-public:
-    npc_tormented_officer() :  CreatureScript("npc_tormented_officer") { }
-
-    struct npc_tormented_officerAI : public ScriptedAI
+    void HandleStacks()
     {
-        npc_tormented_officerAI(Creature* creature) : ScriptedAI(creature), _instance(creature->GetInstanceScript()) { }
-
-        void JustEngagedWith(Unit* who) override
-        {
-            if (Creature* wailingGuardsman = me->FindNearestCreature(NPC_WAILING_GUARDSMAN, 20.0f))
-                wailingGuardsman->AI()->AttackStart(who);
-            _shielded = false;
-            _events.ScheduleEvent(EVENT_UNHOLY_EMPOWERMENT, Seconds(28), Seconds(30));
-            _events.ScheduleEvent(EVENT_FORSAKEN_ABILITY, Seconds(17));
-        }
-
-        void DamageTaken(Unit* /*attacker*/, uint32& damage) override
-        {
-            if (me->HealthBelowPctDamaged(20, damage) && !_shielded)
-            {
-                DoCast(me, SPELL_SHIELD_WALL);
-                _shielded = true;
-            }
-        }
-
-        void UpdateAI(uint32 diff) override
-        {
-            _events.Update(diff);
-
-            while (uint32 eventId = _events.ExecuteEvent())
-            {
-                switch (eventId)
-                {
-                    case EVENT_FORSAKEN_ABILITY:
-                        if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 50.0f, true))
-                            DoCast(target, SPELL_FORSAKEN_ABILITY);
-                        break;
-                    case EVENT_UNHOLY_EMPOWERMENT:
-                        if (Creature* springvale = _instance->GetCreature(DATA_COMMANDER_SPRINGVALE))
-                            DoCast(springvale, SPELL_UNHOLY_EMPOWERMENT);
-                        break;
-                    default:
-                        break;
-                }
-            }
-            DoMeleeAttackIfReady();
-        }
-        private:
-            InstanceScript* _instance;
-            EventMap _events;
-            bool _shielded;
-    };
-
-    CreatureAI* GetAI(Creature* creature) const override
-    {
-        return GetShadowfangKeepAI<npc_tormented_officerAI>(creature);
-    }
-};
-
-class spell_sfk_forsaken_ability : public SpellScriptLoader
-{
-    public:
-        spell_sfk_forsaken_ability() : SpellScriptLoader("spell_sfk_forsaken_ability") { }
-
-        class spell_sfk_forsaken_ability_AuraScript : public AuraScript
-        {
-            bool Validate(SpellInfo const* /*spellInfo*/) override
-            {
-                return ValidateSpellInfo(
-                {
-                    SPELL_FORSAKEN_ABILITY_DAMAGE,
-                    SPELL_FORSAKEN_ABILITY_ARMOR,
-                    SPELL_FORSAKEN_ABILITY_SPEED,
-                    SPELL_FORSAKEN_ABILITY_HEAL,
-                    SPELL_FORSAKEN_ABILITY_HEALTH
-                });
-            }
-
-            void OnPeriodic(AuraEffect const* /*aurEff*/)
-            {
-                if (Unit* owner = GetOwner()->ToUnit())
-                {
-                    switch (RAND(0, 4))
-                    {
-                        case 0: // Damage
-                            owner->CastSpell(owner, SPELL_FORSAKEN_ABILITY_DAMAGE, true);
-                            break;
-                        case 1: // Armor
-                            owner->CastSpell(owner, SPELL_FORSAKEN_ABILITY_ARMOR, true);
-                            break;
-                        case 2: // Speed
-                            owner->CastSpell(owner, SPELL_FORSAKEN_ABILITY_SPEED, true);
-                            break;
-                        case 3: // Heal
-                            owner->CastSpell(owner, SPELL_FORSAKEN_ABILITY_HEAL, true);
-                            break;
-                        case 4: // Health
-                            owner->CastSpell(owner, SPELL_FORSAKEN_ABILITY_HEALTH, true);
-                            break;
-                    }
-                }
-            }
-
-            void Register() override
-            {
-                OnEffectPeriodic.Register(&spell_sfk_forsaken_ability_AuraScript::OnPeriodic, EFFECT_0, SPELL_AURA_PERIODIC_DUMMY);
-            }
-        };
-
-        AuraScript* GetAuraScript() const override
-        {
-            return new spell_sfk_forsaken_ability_AuraScript();
-        }
-};
-
-class spell_sfk_unholy_power : public SpellScriptLoader
-{
-public:
-    spell_sfk_unholy_power() : SpellScriptLoader("spell_sfk_unholy_power") { }
-
-    class spell_sfk_unholy_power_SpellScript : public SpellScript
-    {
-        bool Validate(SpellInfo const* /*spellInfo*/) override
-        {
-            return ValidateSpellInfo(
-            {
-                SPELL_UNHOLY_POWER_HC,
-                SPELL_UNHOLY_POWER
-            });
-        }
-
-        void HandleStacks()
-        {
-            if (Unit* target = GetHitUnit())
-            {
-                Aura* aura = nullptr;
-                aura = target->GetAura(SPELL_UNHOLY_POWER_HC);
-                if (!aura)
-                    target->GetAura(SPELL_UNHOLY_POWER);
-
-                if (aura)
+        if (Creature* target = GetHitCreature())
+            if (target->GetEntry() == BOSS_COMMANDER_SPRINGVALE && target->IsAIEnabled())
+                if (Aura const* aura = target->GetAura(GetSpellInfo()->Id))
                     if (aura->GetStackAmount() == 3)
-                        if (target->GetTypeId() == TYPEID_UNIT && target->IsAIEnabled())
-                            target->ToCreature()->AI()->DoAction(ACTION_UNHOLY_POWER);
-            }
-        }
+                        target->AI()->DoAction(ACTION_UNHOLY_POWER);
+    }
 
-        void Register() override
-        {
-            
-            AfterHit.Register(&spell_sfk_unholy_power_SpellScript::HandleStacks);
-        }
-    };
-
-    SpellScript* GetSpellScript() const override
+    void Register() override
     {
-        return new spell_sfk_unholy_power_SpellScript();
+        AfterHit.Register(&spell_sfk_unholy_power::HandleStacks);
     }
 };
 
-class spell_sfk_unholy_empowerment : public SpellScriptLoader
+// Empowerment already triggers Unholy Power. Only a successful hit fails To the Ground!
+class spell_sfk_unholy_empowerment : public SpellScript
 {
-public:
-    spell_sfk_unholy_empowerment() : SpellScriptLoader("spell_sfk_unholy_empowerment") { }
-
-    class spell_sfk_unholy_empowerment_SpellScript : public SpellScript
+    void HandleEmpowerment()
     {
-        bool Validate(SpellInfo const* /*spellInfo*/) override
-        {
-            return ValidateSpellInfo(
-            {
-                SPELL_UNHOLY_POWER_HC,
-                SPELL_UNHOLY_POWER
-            });
-
-            return true;
-        }
-
-        void HandleStacks()
-        {
-            if (Creature* target = GetHitCreature())
-            {
-                Aura* aura = nullptr;
-                aura = target->GetAura(SPELL_UNHOLY_POWER_HC);
-                if (!aura)
-                    target->GetAura(SPELL_UNHOLY_POWER);
-
-                if (aura && aura->GetStackAmount() == 3 && target->IsAIEnabled())
-                    target->ToCreature()->AI()->DoAction(ACTION_UNHOLY_POWER);
-
+        if (Creature* target = GetHitCreature())
+            if (target->GetEntry() == BOSS_COMMANDER_SPRINGVALE && target->GetMap()->IsHeroic())
                 if (InstanceScript* instance = target->GetInstanceScript())
-                    if (!instance->instance->GetWorldStateValue(WORLD_STATE_ID_TO_THE_GROUND))
+                    if (instance->GetBossState(DATA_COMMANDER_SPRINGVALE) == IN_PROGRESS)
                         instance->DoUpdateWorldState(WORLD_STATE_ID_TO_THE_GROUND, 1);
-            }
-        }
+    }
 
-        void Register() override
-        {
-            AfterHit.Register(&spell_sfk_unholy_empowerment_SpellScript::HandleStacks);
-        }
-    };
-
-    SpellScript* GetSpellScript() const override
+    void Register() override
     {
-        return new spell_sfk_unholy_empowerment_SpellScript();
+        AfterHit.Register(&spell_sfk_unholy_empowerment::HandleEmpowerment);
     }
 };
 }
@@ -532,10 +415,10 @@ void AddSC_boss_commander_springvale()
 {
     using namespace ShadowfangKeep;
     using namespace ShadowfangKeep::CommanderSpringvale;
-    new boss_commander_springvale();
-    new npc_wailing_guardsman();
-    new npc_tormented_officer();
-    new spell_sfk_forsaken_ability();
-    new spell_sfk_unholy_power();
-    new spell_sfk_unholy_empowerment();
+    RegisterShadowfangKeepCreatureAI(boss_commander_springvale);
+    RegisterShadowfangKeepCreatureAI(npc_wailing_guardsman);
+    RegisterShadowfangKeepCreatureAI(npc_tormented_officer);
+    RegisterSpellScript(spell_sfk_forsaken_ability);
+    RegisterSpellScript(spell_sfk_unholy_power);
+    RegisterSpellScript(spell_sfk_unholy_empowerment);
 }
