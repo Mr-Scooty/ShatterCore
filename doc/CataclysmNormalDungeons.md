@@ -23,7 +23,7 @@ At level 82 or above, turn in **Into the Stonecore** (28866) to Earthwarden Yrsa
 - **Corborus** should break through the wall, burrow and charge across the room. Check that the bots dodge the barrage and turn to the borers while he is underground.
 - **Slabhide** should take flight, drop rocks and land. Check that bots leave rock shadows and lava. Check the shortcut after the kill.
 - **Ozruk** should cast Ground Slam and Shatter. Bots should back out before the spikes explode. The tank should move back in after each explosion without resetting the boss. Watch for dispels of Elementium Bulwark and Enrage from classes that have them. In the tunnel, bots can jump Quake and target sentries.
-- **High Priestess Azil** should lift her victim with Force Grip unless interrupted. Watch for three shard throws during the shield phase. Check credit for Azil and all 101 followers.
+- **High Priestess Azil** should lift her victim with Force Grip unless interrupted. During Energy Shield, watch for three shard throws. The bots should gather the waves at the tank and use area attacks. Keep clear of Gravity Wells and shard impacts while helping kill the followers. Check credit for Azil and all 101 followers.
 
 ## The Vortex Pinnacle
 
@@ -59,7 +59,7 @@ Turn in **Return to the Lost City** (28870) if you brought it from King Phaoris.
 Take **Soften them Up** (28852), **Kill the Courier** (28853) and **Closing a Dark Chapter** (28854) at the entrance. For the bombing run, break the nets and board a freed red drake. The bots should join, bomb packs and land with you. Check shared credit for 30 troggs and 15 Twilight troops. Skipping the flight should still allow the four encounters.
 
 - **General Umbriss** should aim Blitz and Ground Siege. Dodge both, heal the victim of Bleeding Wound above 90% and check that the bleed stops. Try baiting Blitz to the edge of the landing. The boss should return to the tank without healing. Watch for three Trogg Dwellers per wave and up to one living Malignant Trogg. Leave a controlled Malignant Trogg alone. The bots should switch back to the boss during Frenzy.
-- **Forgemaster Throngus** uses three weapons in random order. Check flanking during shield, kiting during mace and avoidance of falling rocks.
+- **Forgemaster Throngus** uses three weapons in random order. When the shield overlaps Cave In, watch the attackers move around the rocks to his back. During the mace phase the tank should kite him. Impaling Slam should carry only its victim. Check that every other party member can still move out of Cave In.
 - **Drahga Shadowburner** should mount Valiona at 30%. Kite the fixated spirit. Switch to Valiona, avoid her breath and leave the purple pools. When she retreats, finish Drahga and loot the missive.
 - **Erudax** should create a safe eye for Shadow Gale. Attack him from inside the eye while he takes double damage. Afterward, slow and kill the single Faceless Corruptor before it reaches the eggs. Interrupt its heal if it survives.
 
