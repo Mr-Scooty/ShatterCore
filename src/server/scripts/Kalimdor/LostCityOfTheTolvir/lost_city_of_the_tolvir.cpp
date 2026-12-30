@@ -36,8 +36,7 @@ enum Texts
 
 enum Events
 {
-    EVENT_SMOKE_BOMB = 1,
-    EVENT_FERAL_SPIRIT_LINK,
+    EVENT_FERAL_SPIRIT_LINK = 1,
     EVENT_PARALYTIC_VENOM
 };
 
@@ -48,12 +47,6 @@ enum Spells
     SPELL_FERAL_SPIRIT_LINK             = 84237,
     SPELL_PARALYTIC_VENOM               = 84125
 };
-
-template<class AI>
-AI* GetNormalAI(Creature* creature)
-{
-    return creature->GetMap()->IsHeroic() ? nullptr : GetLostCityOfTheTolvirAI<AI>(creature);
-}
 
 struct npc_lct_oathsworn_tamer : public ScriptedAI
 {
@@ -94,7 +87,7 @@ class spell_lct_feral_spirit_link : public SpellScript
     void FilterTargets(std::list<WorldObject*>& targets)
     {
         Creature* caster = GetCaster()->ToCreature();
-        if (!caster || caster->GetMap()->IsHeroic())
+        if (!caster)
             return;
 
         uint32 entry = GetSpellInfo()->Id == SPELL_FERAL_SPIRIT_LINK ? 45096 : 45097;
@@ -144,79 +137,42 @@ private:
     EventMap _events;
 };
 
-class npc_lct_augh : public CreatureScript
+// Augh's first appearance in the street, separate from the boss after Lockmaw.
+struct npc_lct_augh : public ScriptedAI
 {
-    public:
-        npc_lct_augh() : CreatureScript("npc_lct_augh") { }
+    explicit npc_lct_augh(Creature* creature) : ScriptedAI(creature) { }
 
-        struct npc_lct_aughAI : public ScriptedAI
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        Talk(SAY_AGGRO);
+    }
+
+    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
+    {
+        if (_escaping)
         {
-            npc_lct_aughAI(Creature* creature) : ScriptedAI(creature)
-            {
-                Initialize();
-            }
-
-            void Initialize()
-            {
-                _finishedPreFight = false;
-            }
-
-            void JustEngagedWith(Unit* /*who*/) override
-            {
-                Talk(SAY_AGGRO);
-            }
-
-            void DamageTaken(Unit* /*attacker*/, uint32& damage) override
-            {
-                if (me->HealthBelowPctDamaged(50, damage) && !_finishedPreFight)
-                {
-                    me->AttackStop();
-                    me->SetReactState(REACT_PASSIVE);
-                    me->RemoveAllAuras();
-                    DoCastSelf(SPELL_SMOKE_BOMB, true);
-                    Talk(SAY_SMOKE_BOMB);
-                    _events.ScheduleEvent(EVENT_SMOKE_BOMB, Milliseconds(800));
-                    _finishedPreFight = true;
-                }
-
-                // Do not allow Augh to die
-                if (damage > me->GetHealth())
-                    damage = me->GetHealth() - 1;
-            }
-
-            void UpdateAI(uint32 diff) override
-            {
-                if (!UpdateVictim() && !_finishedPreFight)
-                    return;
-
-                _events.Update(diff);
-
-                while (uint32 eventId = _events.ExecuteEvent())
-                {
-                    switch (eventId)
-                    {
-                        case EVENT_SMOKE_BOMB:
-                            DoCastSelf(SPELL_SMOKE_BOMB);
-                            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
-                            me->DespawnOrUnsummon(Seconds(1) + Milliseconds(200));
-                            break;
-                        default:
-                            break;
-                    }
-                }
-
-                DoMeleeAttackIfReady();
-            }
-
-        private:
-            EventMap _events;
-            bool _finishedPreFight;
-        };
-
-        CreatureAI* GetAI(Creature* creature) const
-        {
-            return GetLostCityOfTheTolvirAI<npc_lct_aughAI>(creature);
+            damage = 0;
+            return;
         }
+
+        uint32 threshold = me->CountPctFromMaxHealth(50);
+        if (int64(me->GetHealth()) - damage > threshold)
+            return;
+
+        damage = me->GetHealth() > threshold ? me->GetHealth() - threshold : 0;
+        _escaping = true;
+        me->SetReactState(REACT_PASSIVE);
+        me->AttackStop();
+        me->StopMoving();
+        me->RemoveAllAuras();
+        DoCastSelf(SPELL_SMOKE_BOMB, true);
+        Talk(SAY_SMOKE_BOMB);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->DespawnOrUnsummon(2s);
+    }
+
+private:
+    bool _escaping = false;
 };
 
 struct npc_lct_wind_tunnel_landing_zone : public ScriptedAI
@@ -324,10 +280,10 @@ struct npc_lct_wind_tunnel : public ScriptedAI
 void AddSC_lost_city_of_the_tolvir()
 {
     using namespace LostCityOfTheTolvir;
-    RegisterCreatureAIWithFactory(npc_lct_oathsworn_tamer, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_lct_bonesnapper_scorpid, GetNormalAI);
+    RegisterLostCityOfTheTolvirAI(npc_lct_oathsworn_tamer);
+    RegisterLostCityOfTheTolvirAI(npc_lct_bonesnapper_scorpid);
     RegisterSpellScript(spell_lct_feral_spirit_link);
-    new npc_lct_augh();
+    RegisterLostCityOfTheTolvirAI(npc_lct_augh);
     RegisterCreatureAI(npc_lct_wind_tunnel_landing_zone);
     RegisterCreatureAI(npc_lct_wind_tunnel);
 }
