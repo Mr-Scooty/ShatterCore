@@ -22,16 +22,18 @@
 #include "ScriptedCreature.h"
 #include "SmartAI.h"
 #include "SpellInfo.h"
+#include "Vehicle.h"
 
 namespace Mulgore
 {
-enum EagleSpirit
+enum SpiritJourney
 {
-    SPELL_EJECT_ALL_PASSENGERS = 50630,
-    SPELL_SPIRIT_FORM          = 69324
+    NPC_EAGLE_SPIRIT = 36790,
+    SPELL_SPIRIT_FORM = 69324,
+    POINT_ARRIVAL = 1
 };
 
-Position const EagleSpiritflightPath[] =
+Position const EagleSpiritFlightPath[] =
 {
     { -2884.155f, -71.08681f, 242.0678f },
     { -2720.592f, -111.0035f, 242.5955f },
@@ -41,25 +43,96 @@ Position const EagleSpiritflightPath[] =
     { -2465.321f, -502.4896f, 190.7347f },
     { -2343.872f, -401.8281f, -8.320873f }
 };
-uint32 const EagleSpiritflightPathSize = std::extent<decltype(EagleSpiritflightPath)>::value;
 
-struct npc_mulgore_eagle_spirit : public ScriptedAI
+// The wolf follows the ground across the bridge out of Bloodhoof Village,
+// then turns north along the eastern side of the bluffs to Camp Sungraze.
+Position const WolfSpiritPath[] =
 {
-    npc_mulgore_eagle_spirit(Creature* creature) : ScriptedAI(creature) { }
+    { -2220.0f, -405.0f, -8.93f },
+    { -2196.0f, -405.0f, -5.27f },
+    { -2169.0f, -378.0f, -3.44f },
+    { -2136.0f, -378.0f, -3.37f },
+    { -2109.0f, -405.0f, -8.33f },
+    { -2103.0f, -411.0f, -8.59f },
+    { -2100.0f, -414.0f, -7.31f },
+    { -2088.0f, -402.0f, -9.45f },
+    { -2079.0f, -391.0f, -10.16f },
+    { -2070.0f, -379.0f, -9.98f },
+    { -2065.0f, -371.0f, -9.39f },
+    { -2061.0f, -363.0f, -8.37f },
+    { -2055.0f, -363.0f, -7.59f },
+    { -2052.0f, -363.0f, -8.57f },
+    { -2046.0f, -363.0f, -6.71f },
+    { -2037.0f, -363.0f, -6.78f },
+    { -2019.0f, -363.0f, -4.06f },
+    { -1989.0f, -363.0f, -2.50f },
+    { -1947.0f, -405.0f, -3.75f },
+    { -1917.0f, -405.0f, -1.74f },
+    { -1881.0f, -405.0f, -6.71f },
+    { -1857.0f, -405.0f, -8.62f },
+    { -1833.0f, -405.0f, -8.38f },
+    { -1800.0f, -405.0f, -11.40f },
+    { -1773.0f, -405.0f, -11.30f },
+    { -1746.0f, -405.0f, -16.39f },
+    { -1695.0f, -405.0f, -20.08f },
+    { -1671.0f, -405.0f, -26.35f },
+    { -1653.0f, -405.0f, -26.70f },
+    { -1599.0f, -459.0f, -35.56f },
+    { -1578.0f, -459.0f, -41.07f },
+    { -1518.0f, -459.0f, -48.46f },
+    { -1467.0f, -459.0f, -52.24f },
+    { -1422.0f, -459.0f, -53.02f },
+    { -1383.0f, -459.0f, -56.57f },
+    { -1368.0f, -459.0f, -56.85f },
+    { -1335.0f, -492.0f, -59.05f },
+    { -1326.0f, -492.0f, -59.47f },
+    { -1245.0f, -492.0f, -57.50f },
+    { -1197.0f, -492.0f, -49.34f },
+    { -1143.0f, -492.0f, -49.23f },
+    { -1134.0f, -492.0f, -48.62f },
+    { -1122.0f, -492.0f, -45.50f },
+    { -1110.0f, -492.0f, -47.33f },
+    { -1059.0f, -492.0f, -47.85f },
+    { -990.0f, -492.0f, -53.14f },
+    { -972.0f, -492.0f, -53.21f },
+    { -948.0f, -492.0f, -50.23f },
+    { -909.0f, -492.0f, -38.45f },
+    { -885.0f, -492.0f, -33.97f },
+    { -834.0f, -492.0f, -29.18f },
+    { -810.0f, -492.0f, -32.10f }
+};
 
-    void PassengerBoarded(Unit* /*who*/, int8 /*seatId*/, bool apply) override
+struct npc_mulgore_spirit_guide : ScriptedAI
+{
+    explicit npc_mulgore_spirit_guide(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        me->SetImmuneToAll(true);
+        me->SetReactState(REACT_PASSIVE);
+        me->DespawnOrUnsummon(110s);
+    }
+
+    void PassengerBoarded(Unit* /*passenger*/, int8 /*seatId*/, bool apply) override
     {
         if (!apply)
+        {
+            me->DespawnOrUnsummon(500ms);
             return;
+        }
 
-        DoCastSelf(SPELL_SPIRIT_FORM);
-        me->GetMotionMaster()->MoveSmoothPath(EagleSpiritflightPathSize, EagleSpiritflightPath, EagleSpiritflightPathSize, false, true);
+        DoCastSelf(SPELL_SPIRIT_FORM, true);
+        if (me->GetEntry() == NPC_EAGLE_SPIRIT)
+            me->GetMotionMaster()->MoveSmoothPath(POINT_ARRIVAL, EagleSpiritFlightPath, std::size(EagleSpiritFlightPath), false, true, 28.f);
+        else
+            me->GetMotionMaster()->MoveSmoothPath(POINT_ARRIVAL, WolfSpiritPath, std::size(WolfSpiritPath), false, false, 22.f);
     }
 
     void MovementInform(uint32 type, uint32 pointId) override
     {
-        if (type == EFFECT_MOTION_TYPE && pointId == EagleSpiritflightPathSize)
-            DoCast(SPELL_EJECT_ALL_PASSENGERS);
+        if (type == EFFECT_MOTION_TYPE && pointId == POINT_ARRIVAL)
+            if (Vehicle* vehicle = me->GetVehicleKit())
+                vehicle->RemoveAllPassengers();
     }
 };
 
@@ -327,7 +400,7 @@ private:
 void AddSC_mulgore()
 {
     using namespace Mulgore;
-    RegisterCreatureAI(npc_mulgore_eagle_spirit);
+    RegisterCreatureAI(npc_mulgore_spirit_guide);
     RegisterCreatureAI(npc_mulgore_captured_brave);
     RegisterCreatureAI(npc_mulgore_chief_squealer_thornmantle);
     RegisterCreatureAI(npc_mulgore_wounded_brave);
