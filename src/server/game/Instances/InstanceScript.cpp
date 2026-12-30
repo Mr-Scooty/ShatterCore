@@ -42,6 +42,7 @@
 #include "World.h"
 #include "WorldSession.h"
 #include "WorldStateMgr.h"
+#include <algorithm>
 #include <cstdarg>
 #include <sstream>
 
@@ -721,11 +722,19 @@ void InstanceScript::UpdateEncounterState(EncounterCreditType type, uint32 credi
         // Encounter is marked as final encounter of the dungeon
         if (encounter->lastEncounterDungeon)
         {
-            isFinalEncounter = true;
-            dungeonId = encounter->lastEncounterDungeon;
+            uint32 finalDungeon = encounter->lastEncounterDungeon;
+            if (instance->GetDifficulty() != sLFGDungeonStore.LookupEntry(finalDungeon)->DifficultyID)
+            {
+                finalDungeon = sLFGMgr->GetDungeonIdForDifficulty(finalDungeon, instance->GetDifficulty());
+                // A shared encounter can end normal mode while heroic has its own
+                // final encounter (Cookie and Vanessa). Keep the kill bit above.
+                if (!finalDungeon || std::any_of(encounters->begin(), encounters->end(), [finalDungeon](DungeonEncounter const* other)
+                    { return other->lastEncounterDungeon == finalDungeon; }))
+                    continue;
+            }
 
-            if (instance->GetDifficulty() != sLFGDungeonStore.LookupEntry(encounter->lastEncounterDungeon)->DifficultyID)
-                dungeonId = sLFGMgr->GetDungeonIdForDifficulty(encounter->lastEncounterDungeon, instance->GetDifficulty());
+            isFinalEncounter = true;
+            dungeonId = finalDungeon;
 
             TC_LOG_DEBUG("lfg", "UpdateEncounterState: Instance %s (instanceId %u) completed encounter %s. Credit Dungeon: %u", instance->GetMapName(), instance->GetInstanceId(), encounter->dbcEntry->Name, dungeonId);
             break;
