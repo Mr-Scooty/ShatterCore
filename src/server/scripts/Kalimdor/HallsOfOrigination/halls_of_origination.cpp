@@ -279,7 +279,7 @@ struct npc_hoo_brann_bronzebeard : public CreatureAI
 
     void JustAppeared() override
     {
-        if (!me->GetMap()->IsHeroic() && _instance->GetBossState(DATA_ANRAPHET) == DONE)
+        if (_instance->GetBossState(DATA_ANRAPHET) == DONE)
         {
             me->SetHomePosition(BrannControlRoomPos);
             me->NearTeleportTo(BrannControlRoomPos);
@@ -289,7 +289,7 @@ struct npc_hoo_brann_bronzebeard : public CreatureAI
     bool GossipHello(Player* player) override
     {
         // A player who missed the outro can still reach the opened control room.
-        if (!me->GetMap()->IsHeroic() && _instance->GetBossState(DATA_ANRAPHET) == DONE &&
+        if (_instance->GetBossState(DATA_ANRAPHET) == DONE &&
             player->GetQuestStatus(QUEST_PENETRATING_THEIR_DEFENSES) == QUEST_STATUS_INCOMPLETE &&
             player->IsWithinDist3d(&BrannControlRoomPos, 10.0f))
             player->KilledMonsterCredit(NPC_BRANN_BRONZEBEARD_0);
@@ -700,16 +700,16 @@ struct npc_hoo_water_warden : public npc_hoo_vaults_of_light_warden
 
     void JustDied(Unit* killer) override
     {
-        if (!IsHeroic() && _instance)
-            _instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BUBBLE_BOUND_PERIODIC);
+        if (_instance)
+            _instance->DoRemoveAurasDueToSpellOnPlayers(sSpellMgr->GetSpellIdForDifficulty(SPELL_BUBBLE_BOUND_PERIODIC, me));
 
         npc_hoo_vaults_of_light_warden::JustDied(killer);
     }
 
     void EnterEvadeMode(EvadeReason why) override
     {
-        if (!IsHeroic() && _instance)
-            _instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BUBBLE_BOUND_PERIODIC);
+        if (_instance)
+            _instance->DoRemoveAurasDueToSpellOnPlayers(sSpellMgr->GetSpellIdForDifficulty(SPELL_BUBBLE_BOUND_PERIODIC, me));
 
         npc_hoo_vaults_of_light_warden::EnterEvadeMode(why);
     }
@@ -789,7 +789,7 @@ struct npc_hoo_aqua_bubble : public NullCreatureAI
 
     void UpdateAI(uint32 diff) override
     {
-        if (me->GetMap()->IsHeroic() || !me->IsSummon())
+        if (!me->IsSummon())
             return;
 
         _check -= Milliseconds(diff);
@@ -800,7 +800,7 @@ struct npc_hoo_aqua_bubble : public NullCreatureAI
         // Bubble Bound is cast by the player. Their bubble can outlive the
         // warden, or be out of the two-yard cleanup spell's range.
         Unit* prisoner = me->ToTempSummon()->GetSummoner();
-        if (!prisoner || !prisoner->HasAura(SPELL_BUBBLE_BOUND_PERIODIC))
+        if (!prisoner || !prisoner->HasAura(sSpellMgr->GetSpellIdForDifficulty(SPELL_BUBBLE_BOUND_PERIODIC, me)))
             me->DespawnOrUnsummon();
     }
 
@@ -826,15 +826,12 @@ struct go_hoo_the_makers_lift_controller : public GameObjectAI
 
         if (InstanceScript* instance = player->GetInstanceScript())
         {
-            if (!me->GetMap()->IsHeroic())
-            {
-                if (action > 2 || (action && instance->GetBossState(DATA_ANRAPHET) != DONE))
-                    return true;
-                if (action == 2)
-                    for (uint32 boss = DATA_ISISET; boss <= DATA_RAJH; ++boss)
-                        if (instance->GetBossState(boss) != DONE)
-                            return true;
-            }
+            if (action > 2 || (action && instance->GetBossState(DATA_ANRAPHET) != DONE))
+                return true;
+            if (action == 2)
+                for (uint32 boss = DATA_ISISET; boss <= DATA_RAJH; ++boss)
+                    if (instance->GetBossState(boss) != DONE)
+                        return true;
 
             if (GameObject* elevator = instance->GetGameObject(DATA_LIFT_OF_THE_MAKERS))
                 elevator->SetGoState(GOState(GO_STATE_TRANSPORT_ACTIVE + action));
@@ -969,7 +966,7 @@ class spell_hoo_bubble_bound: public SpellScript
         targets.remove_if([](WorldObject const* target)
         {
             Unit const* unit = target->ToUnit();
-            return !unit || (!unit->GetMap()->IsHeroic() && !unit->IsPlayer()) ||
+            return !unit || !unit->IsPlayer() ||
                 unit->HasAura(sSpellMgr->GetSpellIdForDifficulty(SPELL_BUBBLE_BOUND_PERIODIC, unit));
         });
     }
