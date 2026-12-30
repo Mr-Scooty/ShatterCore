@@ -60,9 +60,6 @@ enum VPTrashSpells
     SPELL_HOWLING_GALE_VISUAL_WEAK      = 85137,
     SPELL_HOWLING_GALE_KNOCKBACK_WEAK   = 85085,
 
-    // Slipstream Landing Zone
-    SPELL_GENERIC_EJECT_ALL_PASSENGERS  = 79737, // Generic Eject All Passengers - Always Allow
-
     // Grounding Field
     SPELL_PRISM_BEAMS                   = 87724,
     SPELL_GROUNDING_FIELD               = 87725,
@@ -89,10 +86,7 @@ enum VPTrashEvents
     EVENT_CAST_PRISM_BEAMS,
 
     // Skyfall Star
-    EVENT_FLY_RANDOM,
-
-    // Slipstream Landing Zone
-    EVENT_EJECT_ALL_PASSENGERS
+    EVENT_FLY_RANDOM
 };
 
 enum VPTrashPoints
@@ -165,8 +159,8 @@ struct npc_slipstream : public NullCreatureAI
         if (!clicker)
             return;
 
-        if (!me->GetMap()->IsHeroic() && (!clicker->IsPlayer() || !clicker->IsAlive() || clicker->GetVehicle() ||
-            !me->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK)))
+        if (!clicker->IsPlayer() || !clicker->IsAlive() || clicker->GetVehicle() ||
+            !me->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK))
             return;
 
         if (_instance->GetGuidData(DATA_SLIPSTREAM_ERTAN_1) == _guid || _instance->GetGuidData(DATA_SLIPSTREAM_ALTAIRUS_1) == _guid)
@@ -192,7 +186,7 @@ struct npc_slipstream : public NullCreatureAI
         for (AuraEffect const* effect : me->GetAuraEffectsByType(SPELL_AURA_CONTROL_VEHICLE))
         {
             // A busy slipstream can hold the entire party at once.
-            if (!me->GetMap()->IsHeroic() && effect->GetCasterGUID() != who->GetGUID())
+            if (effect->GetCasterGUID() != who->GetGUID())
                 continue;
 
             switch (effect->GetSpellInfo()->Id)
@@ -236,36 +230,14 @@ struct npc_slipstream_landing_zone : public ScriptedAI
         if (!apply || !who)
             return;
 
-        if (me->GetMap()->IsHeroic())
-            _events.ScheduleEvent(EVENT_EJECT_ALL_PASSENGERS, 1s + 500ms);
-        else
-            who->m_Events.AddEventAtOffset([who, landing = me->GetGUID()]
-            {
-                if (Unit* vehicle = who->GetVehicleBase())
-                    if (vehicle->GetGUID() == landing)
-                        who->ExitVehicle();
-            }, 1s + 500ms);
-    }
-
-    void UpdateAI(uint32 diff) override
-    {
-        _events.Update(diff);
-
-        while (uint32 eventId = _events.ExecuteEvent())
+        // Each passenger has their own landing delay, even on a full stream.
+        who->m_Events.AddEventAtOffset([who, landing = me->GetGUID()]
         {
-            switch (eventId)
-            {
-                case EVENT_EJECT_ALL_PASSENGERS:
-                    DoCast(me, SPELL_GENERIC_EJECT_ALL_PASSENGERS);
-                    break;
-                default:
-                    break;
-            }
-        }
+            if (Unit* vehicle = who->GetVehicleBase())
+                if (vehicle->GetGUID() == landing)
+                    who->ExitVehicle();
+        }, 1s + 500ms);
     }
-
-private:
-    EventMap _events;
 };
 
 // 45919 - Young Storm Dragon
@@ -507,7 +479,8 @@ class spell_vp_lurk_search_periodic : public AuraScript
         if (!target->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNK_29))
         {
             target->CastSpell(target, SPELL_LURK_SEARCH_FACING_PLAYERS, true);
-            target->CastSpell(target, SPELL_LURK_SEARCH_SELECT_TARGET, true);
+            if (!target->HasAura(SPELL_FEIGN_DEATH))
+                target->CastSpell(target, SPELL_LURK_SEARCH_SELECT_TARGET, true);
         }
         else
             target->CastSpell(target, SPELL_LURK_SEARCH_DEATH_CHECK, true);
@@ -537,9 +510,7 @@ class spell_vp_lurk_search : public SpellScript
 
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (targets.empty())
-            return;
-
+        targets.remove_if([](WorldObject const* target) { return !target->IsPlayer(); });
         Unit* caster = GetCaster();
 
         switch (GetSpellInfo()->Id)
@@ -551,7 +522,10 @@ class spell_vp_lurk_search : public SpellScript
                 });
 
                 if (!caster->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNK_29) && !targets.empty())
-                    caster->CastSpell(caster, SPELL_FEIGN_DEATH);
+                {
+                    caster->InterruptNonMeleeSpells(false);
+                    caster->CastSpell(caster, SPELL_FEIGN_DEATH, true);
+                }
                 break;
             case SPELL_LURK_SEARCH_DEATH_CHECK:
                 targets.remove_if([caster](WorldObject const* target)->bool
@@ -560,7 +534,7 @@ class spell_vp_lurk_search : public SpellScript
                 });
 
                 if (caster->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_UNK_29) && targets.empty() && !caster->HasAura(SPELL_LURK_RESSURECT, caster->GetGUID()))
-                    caster->CastSpell(caster, SPELL_LURK_RESSURECT);
+                    caster->CastSpell(caster, SPELL_LURK_RESSURECT, true);
                 break;
             case SPELL_LURK_SEARCH_SELECT_TARGET:
             {
@@ -776,7 +750,7 @@ class spell_slipstream : public SpellScript
     }
 };
 
-// 87765 - Lightning Lash
+// 87765, 92778 - Lightning Lash
 // The channel searches again on each pulse. Its dummy effect contains
 // the spell for one bolt, not a damage amount for every target in range.
 class spell_vp_lightning_lash : public SpellScript
@@ -921,8 +895,7 @@ public:
 
     bool OnTrigger(Player* player, AreaTriggerEntry const* /*areaTrigger*/)
     {
-        if (player->HasAura(SPELL_SLIPSTREAM_DUMMY) ||
-            (!player->GetMap()->IsHeroic() && (player->GetVehicle() || player->HasAura(SPELL_CATCH_FALL_SUMMON))))
+        if (player->HasAura(SPELL_SLIPSTREAM_DUMMY) || player->GetVehicle() || player->HasAura(SPELL_CATCH_FALL_SUMMON))
             return false;
 
         player->CastSpell(player, SPELL_CATCH_FALL_SUMMON, true);
