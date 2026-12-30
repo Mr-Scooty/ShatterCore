@@ -430,13 +430,13 @@ bool Player::Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo
         return false;
     }
 
+    // Split starting maps such as the Scarlet Enclave select their instance by team.
+    SetFactionForRace(createInfo->Race);
     SetMap(sMapMgr->CreateMap(info->mapId, this));
 
     uint8 powertype = cEntry->DisplayPower;
 
     SetObjectScale(1.0f);
-
-    SetFactionForRace(createInfo->Race);
 
     if (!IsValidGender(createInfo->Gender))
     {
