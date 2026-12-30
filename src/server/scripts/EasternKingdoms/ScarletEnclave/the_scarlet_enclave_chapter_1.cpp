@@ -20,6 +20,7 @@
 #include "CreatureAIImpl.h"
 #include "GameObject.h"
 #include "GameObjectAI.h"
+#include "Item.h"
 #include "Log.h"
 #include "MotionMaster.h"
 #include "MoveSplineInit.h"
@@ -40,6 +41,31 @@
 
 namespace TheScarletEnclave::Chapter1
 {
+// 12842 - Runeforging: Preparation For Battle
+class spell_q12842_runeforging : public SpellScript
+{
+    bool Validate(SpellInfo const* info) override
+    {
+        return info->Effects[EFFECT_0].Effect == SPELL_EFFECT_ENCHANT_ITEM && ValidateSpellInfo({ 54586 });
+    }
+
+    void HandleRune()
+    {
+        Item* weapon = GetHitItem();
+        Player* player = GetCaster()->ToPlayer();
+        if (!weapon || !player || weapon->GetOwnerGUID() != player->GetGUID() || player->GetQuestStatus(12842) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        if (weapon->GetEnchantmentId(PERM_ENCHANTMENT_SLOT) == uint32(GetSpellInfo()->Effects[EFFECT_0].MiscValue))
+            player->CastSpell(player, 54586, true);
+    }
+
+    void Register() override
+    {
+        AfterHit.Register(&spell_q12842_runeforging::HandleRune);
+    }
+};
+
 #define GCD_CAST    1
 
 enum UnworthyInitiate
@@ -166,6 +192,9 @@ public:
 
         void EventStart(Creature* anchor, Player* target)
         {
+            if (phase != PHASE_CHAINED || !me->IsAlive() || target->GetQuestStatus(12848) != QUEST_STATUS_INCOMPLETE)
+                return;
+
             wait_timer = 5000;
             phase = PHASE_TO_EQUIP;
 
@@ -398,18 +427,21 @@ struct npc_eye_of_acherus : public ScriptedAI
 
     void OnCharmed(bool /*isNew*/)  override
     {
-        bool const charmed = me->IsCharmed();
-        if (!charmed)
+        Unit* owner = me->GetCharmerOrOwner();
+        if (!owner)
+            return;
+
+        if (!me->IsCharmed())
         {
-            me->GetCharmerOrOwner()->RemoveAurasDueToSpell(SPELL_THE_EYE_OF_ACHERUS);
-            me->GetCharmerOrOwner()->RemoveAurasDueToSpell(SPELL_EYE_OF_ACHERUS_FLIGHT_BOOST);
+            owner->RemoveAurasDueToSpell(SPELL_THE_EYE_OF_ACHERUS);
+            owner->RemoveAurasDueToSpell(SPELL_EYE_OF_ACHERUS_FLIGHT_BOOST);
         }
         else
         {
-            if (Player* owner = me->GetCharmerOrOwner()->ToPlayer())
+            if (Player* player = owner->ToPlayer())
             {
                 me->GetCharmInfo()->InitPossessCreateSpells();
-                owner->SendAutoRepeatCancel(me);
+                player->SendAutoRepeatCancel(me);
             }
             me->SetControlled(true, UNIT_STATE_ROOT); // Todo: remove me after root serverside spell has its effect
         }
@@ -1105,6 +1137,7 @@ class spell_lich_king_whisper : public SpellScript
 void AddSC_the_scarlet_enclave_chapter_1()
 {
     using namespace TheScarletEnclave::Chapter1;
+    RegisterSpellScript(spell_q12842_runeforging);
     new npc_unworthy_initiate();
     new npc_unworthy_initiate_anchor();
     new go_acherus_soul_prison();
