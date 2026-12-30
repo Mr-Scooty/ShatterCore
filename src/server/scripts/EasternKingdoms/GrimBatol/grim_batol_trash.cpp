@@ -742,6 +742,8 @@ struct npc_gb_ascended : public ScriptedAI
         if (summon->GetEntry() == NPC_FISSURE)
         {
             _summons.Summon(summon);
+            if (IsHeroic())
+                summon->SetLevel(me->getLevel());
             summon->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
             summon->CastSpell(summon, SPELL_FISSURE, true);
         }

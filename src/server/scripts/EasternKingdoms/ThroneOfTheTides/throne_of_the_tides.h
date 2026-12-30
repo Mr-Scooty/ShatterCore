@@ -106,6 +106,7 @@ enum TotTCreatureIds
 
     // Generic Creatures
     NPC_GEYSER_DUMMY                        = 48983,
+    NPC_NOXIOUS_MIRE                        = 41201,
     NPC_GILGOBLIN_HUNTER                    = 40935,
     NPC_FACELESS_WATCHER                    = 40936,
     NPC_GILGOBLIN_AQUAMAGE                  = 40943,

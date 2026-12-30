@@ -494,6 +494,13 @@ class npc_azil_gravity_well : public CreatureScript
                     me->DespawnOrUnsummon(Seconds(20));
             }
 
+            void IsSummonedBy(Unit* summoner) override
+            {
+                // The shared level 82 trigger casts on both players and followers.
+                if (IsHeroic() && summoner)
+                    me->SetLevel(summoner->getLevel());
+            }
+
             void KilledUnit(Unit* /*victim*/) override
             {
                 if (!IsHeroic())

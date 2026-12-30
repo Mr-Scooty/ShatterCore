@@ -68,6 +68,7 @@ enum GBCreatureIds
     // Forgemaster Throngus Encounter
     NPC_CAVE_IN_STALKER                 = 40228,
     NPC_FIXATE_STALKER                  = 40255,
+    NPC_FIRE_PATCH                      = 48711,
 
     // Drahga Shadowburner Encounter
     NPC_INVOCATION_OF_FLAME_STALKER     = 40355,
