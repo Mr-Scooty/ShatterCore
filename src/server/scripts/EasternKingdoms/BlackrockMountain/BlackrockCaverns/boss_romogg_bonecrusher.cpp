@@ -24,6 +24,7 @@
 #include "SpellScript.h"
 #include "Map.h"
 #include "SpellInfo.h"
+#include "SpellMgr.h"
 
 namespace BlackrockCaverns::RomoggBonecrusher
 {
@@ -54,9 +55,7 @@ enum Spells
 enum Events
 {
     // Rom'Ogg Bonecrusher
-    EVENT_CHAINS_OF_WOE = 1,
-    EVENT_QUAKE,
-    EVENT_SKULLCRACKER,
+    EVENT_QUAKE = 1,
     EVENT_WOUNDING_STRIKE
 };
 
@@ -128,20 +127,15 @@ struct boss_romogg_bonecrusher : public BossAI
         Talk(SAY_EMOTE_CALL_FOR_HELP);
         DoCast(me, SPELL_CALL_FOR_HELP);
 
-        if (IsHeroic())
-            events.ScheduleEvent(EVENT_CHAINS_OF_WOE, 30s);
         events.ScheduleEvent(EVENT_WOUNDING_STRIKE, 16s);
-        events.ScheduleEvent(EVENT_QUAKE, IsHeroic() ? 24s : 19s);
+        events.ScheduleEvent(EVENT_QUAKE, 19s);
     }
 
     void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason reason) override
     {
-        if (IsHeroic())
-            return;
-
         if (spell->Id == SPELL_CHAINS_OF_WOE && reason == SPELL_FINISHED_SUCCESSFUL_CAST)
             _skullcrackerPending = true;
-        else if (spell->Id == SPELL_CHAINS_OF_WOE || spell->Id == SPELL_THE_SKULLCRACKER)
+        else if (spell->Id == SPELL_CHAINS_OF_WOE || spell->Id == sSpellMgr->GetSpellIdForDifficulty(SPELL_THE_SKULLCRACKER, me))
             me->SetReactState(REACT_AGGRESSIVE);
     }
 
@@ -183,8 +177,8 @@ struct boss_romogg_bonecrusher : public BossAI
         if (me->HasUnitState(UNIT_STATE_CASTING))
             return;
 
-        // On normal the two pulls are health driven. Finish the current
-        // combination before processing another threshold or an overdue Quake.
+        // Complete each Chains + Skullcracker before processing a second
+        // health threshold or an overdue Quake.
         if (_skullcrackerPending)
         {
             _skullcrackerPending = false;
@@ -194,7 +188,7 @@ struct boss_romogg_bonecrusher : public BossAI
             return;
         }
 
-        if (!IsHeroic() && _nextChainsPct && me->GetHealth() <= me->CountPctFromMaxHealth(_nextChainsPct))
+        if (_nextChainsPct && me->GetHealth() <= me->CountPctFromMaxHealth(_nextChainsPct))
         {
             if (DoCastSelf(SPELL_CHAINS_OF_WOE) == SPELL_CAST_OK)
             {
@@ -210,22 +204,9 @@ struct boss_romogg_bonecrusher : public BossAI
         {
             switch (eventId)
             {
-                case EVENT_CHAINS_OF_WOE:
-                    Talk(SAY_CHAINS_OF_WOE);
-                    me->AttackStop();
-                    me->SetReactState(REACT_PASSIVE);
-                    DoCast(me, SPELL_CHAINS_OF_WOE);
-                    events.ScheduleEvent(EVENT_SKULLCRACKER, 3s);
-                    events.Repeat(35s);
-                    break;
-                case EVENT_SKULLCRACKER:
-                    Talk(SAY_ANNOUNCE_SKULLCRACKER);
-                    DoCast(me, SPELL_THE_SKULLCRACKER);
-                    me->SetReactState(REACT_AGGRESSIVE);
-                    break;
                 case EVENT_QUAKE:
                     DoCast(me, SPELL_QUAKE);
-                    events.Repeat(IsHeroic() ? 24s : 19s);
+                    events.Repeat(19s);
                     break;
                 case EVENT_WOUNDING_STRIKE:
                     DoCastVictim(SPELL_WOUNDING_STRIKE);
@@ -235,7 +216,7 @@ struct boss_romogg_bonecrusher : public BossAI
                     break;
             }
 
-            if (!IsHeroic() && me->HasUnitState(UNIT_STATE_CASTING))
+            if (me->HasUnitState(UNIT_STATE_CASTING))
                 return;
         }
 
@@ -320,8 +301,7 @@ class spell_romogg_chains_of_woe_teleport_dest : public SpellScript
 
         // The radius target only carries coordinates. Mark this as an
         // in-map teleport so the pull preserves combat and threat.
-        if (!caster->GetMap()->IsHeroic())
-            dest._position.m_mapId = caster->GetMapId();
+        dest._position.m_mapId = caster->GetMapId();
     }
 
     void Register() override

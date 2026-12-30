@@ -110,7 +110,7 @@ struct boss_beauty : public BossAI
 
     void SummonedCreatureDies(Creature* summon, Unit* killer) override
     {
-        if (IsHeroic() || summon->GetEntry() != NPC_RUNTY || !me->IsAlive())
+        if (summon->GetEntry() != NPC_RUNTY || !me->IsAlive())
             return;
 
         if (!me->IsEngaged() && killer)
@@ -171,6 +171,9 @@ struct boss_beauty : public BossAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
 
         DoMeleeAttackIfReady();
@@ -225,7 +228,7 @@ struct npc_beauty_puppy : public ScriptedAI
                     break;
             }
 
-            if (!IsHeroic() && me->HasUnitState(UNIT_STATE_CASTING))
+            if (me->HasUnitState(UNIT_STATE_CASTING))
                 return;
         }
 
