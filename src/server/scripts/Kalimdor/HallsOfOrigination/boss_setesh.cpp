@@ -416,13 +416,7 @@ struct npc_setesh_void_add : public ScriptedAI
                 _events.Repeat(22s, 26s);
                 break;
             case EVENT_ANTI_MAGIC_PRISON:
-                if (IsHeroic())
-                {
-                    DoCastVictim(SPELL_ANTI_MAGIC_PRISON);
-                    _events.Repeat(14s, 18s);
-                }
-                else
-                    _events.Repeat(DoCastVictim(SPELL_ANTI_MAGIC_PRISON) == SPELL_CAST_OK ? 30s : 2s);
+                _events.Repeat(DoCastVictim(SPELL_ANTI_MAGIC_PRISON) == SPELL_CAST_OK ? 30s : 2s);
                 break;
         }
 
