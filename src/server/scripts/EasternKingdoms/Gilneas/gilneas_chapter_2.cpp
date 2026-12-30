@@ -630,34 +630,13 @@ class spell_gilneas_worgen_intro_completion : public SpellScript
 enum GaspingForBreath
 {
     NPC_DROWNING_WATCHMAN        = 36440,
-    NPC_DROWNING_WATCHMAN_CREDIT = 36450,  
+    NPC_DROWNING_WATCHMAN_CREDIT = 36450,
+    QUEST_GASPING_FOR_BREATH = 14395,
     SPELL_RESCUE_DROWNING_WATCHMAN = 68735,
     SPELL_SAVE_DROWNING_MILITIA_EFFECT = 68737,
     SPELL_DROWNING_MILITIA_DUMMY     = 68739,
     SPELL_DROWNING_VEHICLE_EXIT_DUMMY= 68741
 };
-
-class spell_gilneas_rescue_drowning_watchman : public SpellScript
-{
-    void HandleDummy(SpellEffIndex /*effIndex*/)
-    {
-        if (Player* player = GetCaster()->ToPlayer())
-        {
-            if (Unit* watchman = GetHitUnit())
-            {
-                if (watchman->GetEntry() == NPC_DROWNING_WATCHMAN)
-                    watchman->EnterVehicle(player, 0);
-            }
-        }
-    }
-
-    void Register() override
-    {
-        // Bind HandleDummy to effect 1 of spell (SPELL_EFFECT_DUMMY)
-        OnEffectHitTarget.Register(&spell_gilneas_rescue_drowning_watchman::HandleDummy, EFFECT_1, SPELL_EFFECT_DUMMY);
-    }
-};
-
 
 // 68737 Save Drowning Militia Effect
 class spell_gilneas_save_drowning_milita_effect : public SpellScript
@@ -676,7 +655,7 @@ class spell_gilneas_save_drowning_milita_effect : public SpellScript
     }
 };
 
-// 68737 Drowning Vehicle Exit Dummy
+// 68741 Drowning Vehicle Exit Dummy
 class spell_gilneas_drowning_vehicle_exit_dummy : public SpellScript
 {
     void HandleScript(SpellEffIndex effIndex)
@@ -707,905 +686,262 @@ public:
 
     bool OnTrigger(Player* player, AreaTriggerEntry const* /*areaTrigger*/) override
     {
+        if (player->GetQuestStatus(QUEST_GASPING_FOR_BREATH) != QUEST_STATUS_INCOMPLETE || !player->HasAura(SPELL_RESCUE_DROWNING_WATCHMAN))
+            return false;
+
         if (Vehicle* vehicle = player->GetVehicleKit())
-            if (Unit* passenger = vehicle->GetPassenger(SEAT_0))
+            if (Unit* passenger = vehicle->GetPassenger(SEAT_0); passenger && passenger->GetEntry() == NPC_DROWNING_WATCHMAN)
             {
-                player->CastSpell(passenger, SPELL_DROWNING_MILITIA_DUMMY);
-                player->CastSpell(passenger, SPELL_DROWNING_VEHICLE_EXIT_DUMMY);
-                player->CastSpell(nullptr, SPELL_SAVE_DROWNING_MILITIA_EFFECT);
+                player->CastSpell(passenger, SPELL_DROWNING_MILITIA_DUMMY, true);
+                player->CastSpell(passenger, SPELL_DROWNING_VEHICLE_EXIT_DUMMY, true);
+                player->CastSpell(player, SPELL_SAVE_DROWNING_MILITIA_EFFECT, true);
             }
 
         return true;
     }
 };
 
-enum MountainHorse
+enum GrandmasCat
 {
-    SPELL_ROUND_UP_HORSE  = 68903,
-    SPELL_ROPE_CHANNEL    = 68940,
-    SPELL_ROPE_IN_HORSE   = 68908,  
-    SPELL_MOUNTAIN_HORSE_CREDIT = 68917,
-    NPC_MOUNTAIN_HORSE    = 36540,
-    NPC_MOUNTAIN_HORSE_FOLLOWER = 36555,
-    NPC_MOUNTAIN_HORSE_RESCUED = 36560,  
-    QUEST_THE_HUNGRY_ETTIN = 14416,       
-    NPC_LORNA_CROWLEY     = 36457,
-    NPC_LORNA_HORSE_TRIGGER = 800100, 
-    REQUIRED_HORSE_COUNT   = 5
+    QUEST_GRANDMAS_CAT      = 14401,
+    NPC_LUCIUS_THE_CRUEL    = 36461,
+    NPC_GRANDMA_WAHL        = 36458,
+    NPC_GRANDMA_WORGEN      = 36462,
+    SPELL_INTERACT_CHANCE   = 68743,
+
+    SAY_LUCIUS_BAIT         = 0,
+    SAY_GRANDMA_KITTY       = 0,
+
+    EVENT_LUCIUS_ATTACK     = 1,
+    EVENT_GRANDMA_INTERVENE = 2
 };
 
-const float LORNA_CREDIT_RADIUS = 10.0f;
+Position const LuciusSpawn = { -2111.53f, 2329.95f, 7.39035f, 0.220381f };
 
-struct npc_mountain_horse : public ScriptedAI
+struct npc_gilneas_chance : public PassiveAI
 {
-    npc_mountain_horse(Creature* creature) : ScriptedAI(creature) 
-    { 
-        if (!me->GetVehicleKit())
-            me->CreateVehicleKit(36540, 36540); 
-        _checkTimer = 500;
-        _currentRider = ObjectGuid::Empty;
-        _followerGUID = ObjectGuid::Empty;
-    }
+    npc_gilneas_chance(Creature* creature) : PassiveAI(creature) { }
 
-    void Reset() override 
+    void SpellHit(WorldObject* caster, SpellInfo const* spell) override
     {
-        if (!me->GetVehicleKit())
-            me->CreateVehicleKit(36540, 36540); 
-        _checkTimer = 500;
-        _currentRider = ObjectGuid::Empty;
-        _followerGUID = ObjectGuid::Empty;
-    }
-
-    void OnSpellClick(Unit* clicker, bool& result) override
-    {
-        if (!result)
+        Player* player = caster->ToPlayer();
+        if (spell->Id != SPELL_INTERACT_CHANCE || !player || player->GetQuestStatus(QUEST_GRANDMAS_CAT) != QUEST_STATUS_INCOMPLETE)
             return;
 
-        if (Player* player = clicker->ToPlayer())
+        std::list<Creature*> enemies;
+        me->GetCreatureListWithEntryInGrid(enemies, NPC_LUCIUS_THE_CRUEL, 80.0f);
+        for (Creature* enemy : enemies)
+            if (enemy->GetPrivateObjectOwner() == player->GetGUID())
+                return;
+
+        player->SummonCreature(NPC_LUCIUS_THE_CRUEL, LuciusSpawn, TEMPSUMMON_TIMED_DESPAWN_OUT_OF_COMBAT, 60s, 0, player->GetGUID());
+    }
+};
+
+struct npc_gilneas_lucius_the_cruel : public ScriptedAI
+{
+    npc_gilneas_lucius_the_cruel(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        me->SetReactState(REACT_PASSIVE);
+        _playerGUID = summoner->GetGUID();
+        Talk(SAY_LUCIUS_BAIT, summoner);
+        _events.ScheduleEvent(EVENT_LUCIUS_ATTACK, 3s);
+        _events.ScheduleEvent(EVENT_GRANDMA_INTERVENE, 7s);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
         {
-            if (me->GetVehicleKit())
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
+            if (!player || !player->IsAlive() || !me->IsWithinDistInMap(player, 65.0f) ||
+                player->GetQuestStatus(QUEST_GRANDMAS_CAT) != QUEST_STATUS_INCOMPLETE)
             {
-                me->SetFaction(player->GetFaction());
-                
-                player->CastSpell(player, SPELL_MOUNTAIN_HORSE_CREDIT, true);
-                
-                _currentRider = player->GetGUID();
-                
-                me->SetRespawnDelay(60);
-                me->SaveRespawnTime();
+                me->DespawnOrUnsummon();
+                return;
             }
+
+            switch (eventId)
+            {
+                case EVENT_LUCIUS_ATTACK:
+                    me->SetImmuneToPC(false);
+                    me->SetReactState(REACT_DEFENSIVE);
+                    AttackStart(player);
+                    break;
+                case EVENT_GRANDMA_INTERVENE:
+                    // Leave the questgiver in place for other players.
+                    if (Creature* grandma = me->FindNearestCreature(NPC_GRANDMA_WAHL, 60.0f))
+                    {
+                        grandma->AI()->Talk(SAY_GRANDMA_KITTY, player);
+                        if (Creature* worgen = player->SummonCreature(NPC_GRANDMA_WORGEN, *grandma, TEMPSUMMON_TIMED_DESPAWN_OUT_OF_COMBAT, 8s, 0, _playerGUID))
+                        {
+                            worgen->SetReactState(REACT_DEFENSIVE);
+                            worgen->AI()->AttackStart(me);
+                            // Grandma can deal most of the damage after the player tags Lucius.
+                            me->LowerPlayerDamageReq(me->GetMaxHealth());
+                        }
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        if (UpdateVictim())
+            DoMeleeAttackIfReady();
+    }
+
+private:
+    ObjectGuid _playerGUID;
+    EventMap _events;
+};
+
+enum MountainHorse
+{
+    QUEST_THE_HUNGRY_ETTIN      = 14416,
+    NPC_MOUNTAIN_HORSE          = 36540,
+    NPC_MOUNTAIN_HORSE_FOLLOWER = 36555,
+    NPC_MOUNTAIN_HORSE_RESCUED  = 36560,
+    NPC_LORNA_CROWLEY           = 36457,
+    SPELL_ROPE_CHANNEL          = 68940,
+    REQUIRED_HORSES             = 5
+};
+
+struct npc_mountain_horse : public VehicleAI
+{
+    npc_mountain_horse(Creature* creature) : VehicleAI(creature) { }
+
+    bool CanRoundUp(Creature* target) const
+    {
+        if (!target || target == me || target->GetEntry() != NPC_MOUNTAIN_HORSE || !target->IsAlive() ||
+            !target->GetVehicleKit() || target->GetVehicleKit()->IsVehicleInUse() || target->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE))
+            return false;
+
+        Player* rider = ObjectAccessor::GetPlayer(*me, _rider);
+        return rider && rider->GetVehicleBase() == me && rider->GetQuestStatus(QUEST_THE_HUNGRY_ETTIN) == QUEST_STATUS_INCOMPLETE &&
+            rider->GetReqKillOrCastCurrentCount(QUEST_THE_HUNGRY_ETTIN, NPC_MOUNTAIN_HORSE_RESCUED) + _followers.size() + 1 < REQUIRED_HORSES;
+    }
+
+    void RoundUp(Creature* target)
+    {
+        if (!CanRoundUp(target))
+            return;
+
+        if (Creature* follower = me->SummonCreature(NPC_MOUNTAIN_HORSE_FOLLOWER, *target, TEMPSUMMON_TIMED_DESPAWN, 5min, 0, _rider))
+        {
+            target->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+            target->DespawnOrUnsummon(100ms, 60s);
+
+            float angle = float(M_PI) + (float(_followers.size()) - 1.5f) * 0.5f;
+            _followers.push_back(follower->GetGUID());
+            follower->SetReactState(REACT_PASSIVE);
+            follower->CastSpell(me, SPELL_ROPE_CHANNEL, true);
+            follower->GetMotionMaster()->MoveFollow(me, 4.0f, angle, false, true);
         }
     }
 
     void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
     {
-        if (!passenger)
+        Player* rider = passenger->ToPlayer();
+        if (!rider)
             return;
 
-        if (passenger->GetTypeId() == TYPEID_PLAYER)
+        if (apply)
         {
-            if (Player* player = passenger->ToPlayer())
-            {
-                if (apply)
-                {
-                    if (!player->HasAura(SPELL_MOUNTAIN_HORSE_CREDIT))
-                        player->CastSpell(player, SPELL_MOUNTAIN_HORSE_CREDIT, true);
-                    
-                    _currentRider = player->GetGUID();
-                    
-                    me->SetFaction(player->GetFaction());
-                    
-                    if (player->GetPetGUID().IsEmpty() && !me->IsPet())
-                    {
-                        me->SetOwnerGUID(player->GetGUID());
-                        
-                        if (!me->GetVehicleKit())
-                            me->CreateVehicleKit(36540, 36540);
-                    }
-
-                    // Spawn an invisible horse follower
-                    // Check if player already has horse followers
-                    std::list<Creature*> followerList;
-                    player->GetCreatureListWithEntryInGrid(followerList, NPC_MOUNTAIN_HORSE_FOLLOWER, 100.0f);
-                    
-                    // Only spawn a new follower if the player doesn't already have one
-                    if (followerList.empty())
-                    {
-                        // Create an invisible follower at the horse's position
-                        if (Creature* follower = player->SummonCreature(NPC_MOUNTAIN_HORSE_FOLLOWER, 
-                                                                       me->GetPositionX(), 
-                                                                       me->GetPositionY(), 
-                                                                       me->GetPositionZ(), 
-                                                                       me->GetOrientation(), 
-                                                                       TEMPSUMMON_TIMED_DESPAWN, 1200000)) 
-                        {
-                            // Make it completely invisible (stealth display ID)
-                            follower->SetDisplayId(11686);  // Completely invisible bunny model
-                            follower->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_NON_ATTACKABLE);
-                            
-                            // Set AI flags in correct order
-                            if (follower->AI())
-                            {
-                                // Set the flag to prevent rope display FIRST
-                                follower->AI()->SetData(1, 1);
-                                // Then set the GUID
-                                follower->AI()->SetGUID(player->GetGUID());
-                            }
-                                
-                            // Store the follower's GUID for later cleanup
-                            _followerGUID = follower->GetGUID();
-                        }
-                    }
-                }
-                else if (!apply)
-                {
-                    if (me->FindNearestCreature(NPC_LORNA_CROWLEY, LORNA_CREDIT_RADIUS))
-                    {
-                        if (player->GetQuestStatus(QUEST_THE_HUNGRY_ETTIN) == QUEST_STATUS_INCOMPLETE)
-                        {
-                            player->KilledMonsterCredit(NPC_MOUNTAIN_HORSE_RESCUED);
-                            
-                            uint16 questSlot = player->FindQuestSlot(QUEST_THE_HUNGRY_ETTIN);
-                            if (questSlot != MAX_QUEST_LOG_SIZE)
-                            {
-                                uint16 kills = player->GetQuestSlotCounter(questSlot, 0);
-                                if (kills >= REQUIRED_HORSE_COUNT)
-                                    player->CompleteQuest(QUEST_THE_HUNGRY_ETTIN);
-                            }
-                        }
-                        
-                        me->SetRespawnDelay(60); 
-                        me->SaveRespawnTime();
-                        me->DespawnOrUnsummon(500); 
-                    }
-                    
-                    if (!_followerGUID.IsEmpty())
-                    {
-                        if (Creature* follower = ObjectAccessor::GetCreature(*me, _followerGUID))
-                            follower->DespawnOrUnsummon();
-                        _followerGUID = ObjectGuid::Empty;
-                    }
-                    
-                    _currentRider = ObjectGuid::Empty;
-                    
-                    player->RemoveAurasDueToSpell(SPELL_MOUNTAIN_HORSE_CREDIT);
-                }
-            }
+            _rider = rider->GetGUID();
+            return;
         }
+
+        if (_rider != rider->GetGUID())
+            return;
+
+        _rider.Clear();
+        // The ridden horse counts as one. Only this rider's ropes count toward the rest.
+        Creature* lorna = me->FindNearestCreature(NPC_LORNA_CROWLEY, 12.0f);
+        bool delivered = lorna && rider->GetQuestStatus(QUEST_THE_HUNGRY_ETTIN) == QUEST_STATUS_INCOMPLETE;
+        if (delivered)
+            rider->KilledMonsterCredit(NPC_MOUNTAIN_HORSE_RESCUED);
+
+        for (ObjectGuid guid : _followers)
+            if (Creature* follower = ObjectAccessor::GetCreature(*me, guid))
+            {
+                if (delivered && follower->IsAlive() && follower->IsWithinDistInMap(lorna, 25.0f))
+                    rider->KilledMonsterCredit(NPC_MOUNTAIN_HORSE_RESCUED);
+                follower->DespawnOrUnsummon();
+            }
+
+        _followers.clear();
+        if (delivered)
+            me->DespawnOrUnsummon(500ms, 60s);
     }
 
     void UpdateAI(uint32 diff) override
     {
-        if (_checkTimer <= diff)
-        {
-            if (!me->GetVehicleKit())
-                me->CreateVehicleKit(36540, 36540);
-            
-            Player* rider = nullptr;
-            if (!_currentRider.IsEmpty())
-                rider = ObjectAccessor::GetPlayer(*me, _currentRider);
-                
-            if (rider)
-            {
-                if (!rider->HasAura(SPELL_MOUNTAIN_HORSE_CREDIT))
-                    rider->CastSpell(rider, SPELL_MOUNTAIN_HORSE_CREDIT, true);
-                
-                bool nearLorna = false;
+        VehicleAI::UpdateAI(diff);
+        if (_rider.IsEmpty())
+            return;
 
-                if (me->FindNearestCreature(NPC_LORNA_CROWLEY, LORNA_CREDIT_RADIUS))
-                    nearLorna = true;
-                
-                if (!nearLorna)
-                {
-                    float lornaX = -2059.699951f;
-                    float lornaY = 2254.169922f;
-                    float lornaZ = 22.573099f;
-                    
-                    float distToLorna = me->GetDistance(lornaX, lornaY, lornaZ);
-                    if (distToLorna < 10.0f)
-                        nearLorna = true;
-                }
-                
-                if (nearLorna)
-                {
-                    if (rider->GetQuestStatus(QUEST_THE_HUNGRY_ETTIN) == QUEST_STATUS_INCOMPLETE)
-                    {
-                        rider->KilledMonsterCredit(NPC_MOUNTAIN_HORSE_RESCUED);
-                        
-                        uint16 questSlot = rider->FindQuestSlot(QUEST_THE_HUNGRY_ETTIN);
-                        if (questSlot != MAX_QUEST_LOG_SIZE)
-                        {
-                            uint16 kills = rider->GetQuestSlotCounter(questSlot, 0);
-                            if (kills >= REQUIRED_HORSE_COUNT)
-                                rider->CompleteQuest(QUEST_THE_HUNGRY_ETTIN);
-                        }
-                    }
-                    
-                    if (Vehicle* vehicle = me->GetVehicleKit())
-                        if (vehicle->GetPassenger(0))
-                            vehicle->RemovePassenger(vehicle->GetPassenger(0));
-                    
-                    rider->ExitVehicle();
-                    
-                    rider->RemoveAurasByType(SPELL_AURA_CONTROL_VEHICLE);
-                    
-                    if (rider->IsMounted())
-                    {
-                        rider->Dismount();
-                        rider->RemoveAurasByType(SPELL_AURA_MOUNTED);
-                    }
-                    
-                    rider->RemoveAurasDueToSpell(SPELL_MOUNTAIN_HORSE_CREDIT);
-                    
-                    _currentRider = ObjectGuid::Empty;
-                    
-                    me->SetRespawnDelay(60);
-                    me->SaveRespawnTime();
-                    me->DespawnOrUnsummon(500); 
-                    return;
-                }
-            }
-            
-            if (Vehicle* vehicle = me->GetVehicleKit())
-            {
-                if (Unit* passenger = vehicle->GetPassenger(0))
-                {
-                    if (Player* player = passenger->ToPlayer())
-                    {
-                        _currentRider = player->GetGUID();
-                        
-                        if (!player->HasAura(SPELL_MOUNTAIN_HORSE_CREDIT))
-                            player->CastSpell(player, SPELL_MOUNTAIN_HORSE_CREDIT, true);
-                    }
-                }
-            }
-            
-            _checkTimer = 500;
-        }
-        else
+        if (_checkTimer > diff)
         {
             _checkTimer -= diff;
-        }
-    }
-
-    void SpellHit(WorldObject* caster, SpellInfo const* spell) override
-    {
-        if (spell->Id == SPELL_ROUND_UP_HORSE)
-        {
-            if (Player* player = caster->ToPlayer())
-            {
-                std::list<Creature*> followerList;
-                player->GetCreatureListWithEntryInGrid(followerList, NPC_MOUNTAIN_HORSE_FOLLOWER, 100.0f);
-                
-                if (followerList.empty())
-                {
-                    if (Creature* follower = player->SummonCreature(NPC_MOUNTAIN_HORSE_FOLLOWER, 
-                                                                   me->GetPositionX(), 
-                                                                   me->GetPositionY(), 
-                                                                   me->GetPositionZ(), 
-                                                                   me->GetOrientation(), 
-                                                                   TEMPSUMMON_TIMED_DESPAWN, 1200000)) 
-                    {
-                        // Make it completely invisible (stealth display ID)
-                        follower->SetDisplayId(11686);  // Completely invisible bunny model
-                        follower->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_NON_ATTACKABLE);
-                        
-                        if (follower->AI())
-                        {
-                            // Set the flag to prevent rope display FIRST
-                            follower->AI()->SetData(1, 1);
-                            // Then set the GUID
-                            follower->AI()->SetGUID(player->GetGUID());
-                        }
-                    }
-                }
-                
-                me->SetRespawnDelay(60); 
-                me->SaveRespawnTime();
-                me->RemoveFromWorld();
-            }
-        }
-    }
-
-    void JustSummoned(Creature* summon) override
-    {
-        if (summon->GetEntry() == NPC_MOUNTAIN_HORSE)
-        {
-            if (!summon->GetVehicleKit())
-                summon->CreateVehicleKit(36540, 36540);
-        }
-    }
-
-private:
-    uint32 _checkTimer;
-    ObjectGuid _currentRider;  
-    ObjectGuid _followerGUID; 
-};
-
-struct npc_mountain_horse_follower : public ScriptedAI
-{
-    npc_mountain_horse_follower(Creature* creature) : ScriptedAI(creature)
-    {
-        Initialize();
-    }
-
-    void Initialize()
-    {
-        _playerGUID.Clear();
-        _followUpdateTimer = 0;
-        _pathfindingTimer = 0;
-        _lastZ = 0.0f;
-        _stuckCount = 0;
-        _questCreditCheckTimer = 2000; 
-        _dismountCheckTimer = 1000;    
-        _noRopeDisplay = false;  
-    }
-
-    void Reset() override
-    {
-        Initialize();
-    }
-
-    void SetData(uint32 id, uint32 value) override
-    {
-        if (id == 1) // 1 = flag for no rope display
-        {
-            _noRopeDisplay = value != 0; 
-            
-            // Immediately remove any existing rope auras
-            if (_noRopeDisplay)
-            {
-                me->RemoveAurasDueToSpell(SPELL_ROPE_CHANNEL);
-                
-                // Also ensure any attempt to reapply the aura is interrupted
-                if (me->HasUnitState(UNIT_STATE_CASTING))
-                    me->InterruptNonMeleeSpells(false);
-            }
-        }
-    }
-
-    uint32 GetData(uint32 id) const override
-    {
-        if (id == 1) 
-            return _noRopeDisplay ? 1 : 0;
-        
-        return 0;
-    }
-
-    void IsSummonedBy(Unit* summoner) override
-    {
-        if (Player* player = summoner->ToPlayer())
-        {
-            _playerGUID = player->GetGUID();
-            
-            // Skip rope visualization completely if the flag is set
-            if (!_noRopeDisplay)
-                DoCast(player, SPELL_ROPE_CHANNEL, true);
-            
-            _lastZ = me->GetPositionZ();
-
-            SetupFollow(player);
-            
-            _followUpdateTimer = 1000; 
-            _pathfindingTimer = 500;  
-        }
-    }
-    
-    void SetGUID(ObjectGuid const& guid, int32 /*id*/) override
-    {
-        _playerGUID = guid;
-        
-        if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID))
-        {
-            // Skip rope visualization completely if the flag is set
-            if (!_noRopeDisplay)
-                DoCast(player, SPELL_ROPE_CHANNEL, true);
-            
-            _lastZ = me->GetPositionZ();
-
-            SetupFollow(player);
-            
-            _followUpdateTimer = 1000; 
-            _pathfindingTimer = 500;   
-        }
-    }
-
-    void SetupFollow(Unit* target)
-    {
-        if (!target)
             return;
-
-        me->GetMotionMaster()->Clear();
-        me->GetMotionMaster()->MoveFollow(target, 3.0f, DEFAULT_FOLLOW_ANGLE, MOTION_SLOT_ACTIVE, 0, true);
-        
-        if (target->IsMounted() || target->GetVehicle())
-        {
-            if (Unit* vehicle = target->GetVehicleBase())
-                me->SetSpeedRate(MOVE_RUN, vehicle->GetSpeedRate(MOVE_RUN) * 1.1f);
         }
-        else
-        {
-            me->SetSpeedRate(MOVE_RUN, target->GetSpeedRate(MOVE_RUN) * 1.1f);
-        }
-    }
 
-    void UpdateAI(uint32 diff) override
-    {
-        if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID))
-        {
-            Unit* followTarget = player;
-            if (player->IsMounted() || player->GetVehicle())
-            {
-                if (Unit* vehicle = player->GetVehicleBase())
-                {
-                    followTarget = vehicle;
-                    me->SetSpeedRate(MOVE_RUN, vehicle->GetSpeedRate(MOVE_RUN) * 1.1f);
-                }
-            }
-
-            float maxDistance = 25.0f;
-
-            if (me->GetDistance(followTarget) > maxDistance)
-            {
-                float x = followTarget->GetPositionX() - 3.0f * cos(followTarget->GetOrientation());
-                float y = followTarget->GetPositionY() - 3.0f * sin(followTarget->GetOrientation());
-                float z = followTarget->GetPositionZ();
-                
-                me->NearTeleportTo(x, y, z, me->GetOrientation());
-                
-                me->GetMotionMaster()->Clear();
-                me->GetMotionMaster()->MoveFollow(followTarget, 3.0f, DEFAULT_FOLLOW_ANGLE, MOTION_SLOT_ACTIVE, 0, true);
-            }
-
-            if (_pathfindingTimer <= diff)
-            {
-                float currentZ = me->GetPositionZ();
-                if (fabs(currentZ - _lastZ) < 0.2f && me->GetDistance(followTarget) > 10.0f)
-                {
-                    _stuckCount++;
-                    if (_stuckCount >= 5) 
-                    {
-                        float x = followTarget->GetPositionX() - 3.0f * cos(followTarget->GetOrientation());
-                        float y = followTarget->GetPositionY() - 3.0f * sin(followTarget->GetOrientation());
-                        float z = followTarget->GetPositionZ();
-                        
-                        me->NearTeleportTo(x, y, z, me->GetOrientation());
-                        
-                        _stuckCount = 0;
-                    }
-                }
-                else
-                {
-                    _stuckCount = 0;
-                }
-                
-                _lastZ = currentZ;
-                
-                _pathfindingTimer = 500; 
-            }
-            else
-            {
-                _pathfindingTimer -= diff;
-            }
-            
-            if (_followUpdateTimer <= diff)
-            {
-                me->GetMotionMaster()->Clear();
-                me->GetMotionMaster()->MoveFollow(followTarget, 3.0f, DEFAULT_FOLLOW_ANGLE, MOTION_SLOT_ACTIVE, 0, true);
-                
-                // For normal followers with rope visuals, make sure the rope stays connected
-                if (!_noRopeDisplay && !me->HasAura(SPELL_ROPE_CHANNEL))
-                {
-                    DoCast(player, SPELL_ROPE_CHANNEL, true);
-                }
-                else if (_noRopeDisplay && me->HasAura(SPELL_ROPE_CHANNEL))
-                {
-                    // If we should not display the rope but it's showing, remove it
-                    me->RemoveAurasDueToSpell(SPELL_ROPE_CHANNEL);
-                }
-                
-                _followUpdateTimer = 1000;
-            }
-            else
-            {
-                _followUpdateTimer -= diff;
-            }
-
-            // Check for dismount near Lorna Crowley's position
-            if (_dismountCheckTimer <= diff)
-            {
-                float lornaX = -2059.699951f;
-                float lornaY = 2254.169922f;
-                float lornaZ = 22.573099f;
-            
-                float distToLorna = player->GetDistance(lornaX, lornaY, lornaZ);
-                
-                if (distToLorna < 8.0f)
-                {
-                    if (player->GetVehicle() || player->GetVehicleBase())
-                    {
-                        if (Unit* vehicleBase = player->GetVehicleBase())
-                        {
-                            if (vehicleBase->GetEntry() == NPC_MOUNTAIN_HORSE)
-                            {
-                                vehicleBase->ToCreature()->SetRespawnDelay(60);
-                                vehicleBase->ToCreature()->SaveRespawnTime();
-                                vehicleBase->ToCreature()->RemoveFromWorld();
-                            }
-                        }
-                        
-                        player->ExitVehicle();
-                    }
-                    
-                    if (player->IsMounted())
-                    {
-                        player->Dismount();
-                        player->RemoveAurasByType(SPELL_AURA_MOUNTED);
-                    }
-                    
-                    player->RemoveAurasByType(SPELL_AURA_CONTROL_VEHICLE);
-                    
-                    if (player->GetQuestStatus(QUEST_THE_HUNGRY_ETTIN) == QUEST_STATUS_INCOMPLETE)
-                    {
-                        player->KilledMonsterCredit(NPC_MOUNTAIN_HORSE_FOLLOWER);
-                        
-                        uint16 questSlot = player->FindQuestSlot(QUEST_THE_HUNGRY_ETTIN);
-                        if (questSlot != MAX_QUEST_LOG_SIZE)
-                        {
-                            uint16 kills = player->GetQuestSlotCounter(questSlot, 0);
-                            if (kills >= REQUIRED_HORSE_COUNT)
-                                player->CompleteQuest(QUEST_THE_HUNGRY_ETTIN);
-                        }
-                    }
-                }
-                
-                _dismountCheckTimer = 1000; 
-            }
-            else
-            {
-                _dismountCheckTimer -= diff;
-            }
-
-            if (_questCreditCheckTimer <= diff)
-            {
-                if (player->GetQuestStatus(QUEST_THE_HUNGRY_ETTIN) == QUEST_STATUS_INCOMPLETE)
-                {
-                    if (player->FindNearestCreature(NPC_LORNA_CROWLEY, LORNA_CREDIT_RADIUS))
-                    {
-                        player->KilledMonsterCredit(NPC_MOUNTAIN_HORSE_RESCUED);
-                        
-                        uint16 questSlot = player->FindQuestSlot(QUEST_THE_HUNGRY_ETTIN);
-                        if (questSlot != MAX_QUEST_LOG_SIZE)
-                        {
-                            uint16 kills = player->GetQuestSlotCounter(questSlot, 0);
-                            if (kills >= REQUIRED_HORSE_COUNT)
-                                player->CompleteQuest(QUEST_THE_HUNGRY_ETTIN);
-                        }
-                            
-                        me->RemoveAurasDueToSpell(SPELL_ROPE_CHANNEL);
-                        me->DespawnOrUnsummon(1000);
-                    }
-                }
-                
-                _questCreditCheckTimer = 2000;
-            }
-            else
-            {
-                _questCreditCheckTimer -= diff;
-            }
-        }
-        else
-        {
-            me->DespawnOrUnsummon();
-        }
-    }
-
-    void SpellHit(WorldObject* /*caster*/, SpellInfo const* spell) override
-    {
-        // Prevent rope channel spell from being applied if _noRopeDisplay is set
-        if (spell->Id == SPELL_ROPE_CHANNEL && _noRopeDisplay)
-        {
-            me->RemoveAurasDueToSpell(SPELL_ROPE_CHANNEL);
-        }
+        _checkTimer = 500;
+        std::erase_if(_followers, [this](ObjectGuid guid) { return !ObjectAccessor::GetCreature(*me, guid); });
+        if (Player* player = ObjectAccessor::GetPlayer(*me, _rider))
+            if (player->GetQuestStatus(QUEST_THE_HUNGRY_ETTIN) != QUEST_STATUS_INCOMPLETE || me->FindNearestCreature(NPC_LORNA_CROWLEY, 12.0f))
+                player->ExitVehicle();
     }
 
 private:
-    ObjectGuid _playerGUID;
-    uint32 _followUpdateTimer;
-    uint32 _pathfindingTimer;
-    uint32 _questCreditCheckTimer;
-    uint32 _dismountCheckTimer;
-    float _lastZ;
-    uint8 _stuckCount;
-    bool _noRopeDisplay;
+    ObjectGuid _rider;
+    GuidVector _followers;
+    uint32 _checkTimer = 500;
 };
 
+// 68903 - Round Up Horse
 class spell_round_up_horse : public SpellScript
 {
+    npc_mountain_horse* GetMount() const
+    {
+        Unit* mount = GetCaster()->IsPlayer() ? GetCaster()->GetVehicleBase() : GetCaster();
+        if (mount && mount->GetEntry() == NPC_MOUNTAIN_HORSE)
+            return CAST_AI(npc_mountain_horse, mount->GetAI());
+        return nullptr;
+    }
+
+    SpellCastResult CheckTarget()
+    {
+        npc_mountain_horse* mount = GetMount();
+        Unit* target = GetExplTargetUnit();
+        if (!mount || !target || !mount->CanRoundUp(target->ToCreature()))
+            return SPELL_FAILED_BAD_TARGETS;
+        return SPELL_CAST_OK;
+    }
+
+    void HandleTrigger(SpellEffIndex effIndex)
+    {
+        // Replace 68908's untracked summon with a follower owned by this ride.
+        PreventHitDefaultEffect(effIndex);
+    }
+
     void HandleDummy(SpellEffIndex /*effIndex*/)
     {
-        if (Unit* caster = GetCaster())
-        {
-            if (Player* player = caster->ToPlayer())
-            {
-                if (Unit* target = GetHitUnit())
-                {
-                    if (target->GetEntry() == NPC_MOUNTAIN_HORSE)
-                    {
-                        std::list<Creature*> followerList;
-                        player->GetCreatureListWithEntryInGrid(followerList, NPC_MOUNTAIN_HORSE_FOLLOWER, 100.0f);
-                        
-                        if (!followerList.empty())
-                        {
-                            if (Creature* horse = target->ToCreature())
-                            {
-                                horse->SetRespawnDelay(60);
-                                horse->SaveRespawnTime();
-                                
-                                horse->RemoveFromWorld();
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        if (npc_mountain_horse* mount = GetMount())
+            mount->RoundUp(GetHitCreature());
     }
 
     void Register() override
     {
-        OnEffectHitTarget.Register(&spell_round_up_horse::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+        OnCheckCast.Register(&spell_round_up_horse::CheckTarget);
+        OnEffectLaunch.Register(&spell_round_up_horse::HandleTrigger, EFFECT_0, SPELL_EFFECT_TRIGGER_SPELL);
+        OnEffectLaunchTarget.Register(&spell_round_up_horse::HandleTrigger, EFFECT_0, SPELL_EFFECT_TRIGGER_SPELL);
+        OnEffectHitTarget.Register(&spell_round_up_horse::HandleDummy, EFFECT_1, SPELL_EFFECT_DUMMY);
     }
-};
-
-struct npc_lorna_crowley_gilneas : public ScriptedAI
-{
-    npc_lorna_crowley_gilneas(Creature* creature) : ScriptedAI(creature)
-    {
-        _checkTimer = 500;
-    }
-
-    void Reset() override
-    {
-        _checkTimer = 500;
-    }
-
-    void UpdateAI(uint32 diff) override
-    {
-        if (_checkTimer <= diff)
-        {
-            std::list<Player*> playerList;
-            me->GetPlayerListInGrid(playerList, 15.0f);
-            
-            for (Player* player : playerList)
-            {
-                if (player->GetQuestStatus(QUEST_THE_HUNGRY_ETTIN) == QUEST_STATUS_INCOMPLETE)
-                {
-                    std::list<Creature*> followerList;
-                    player->GetCreatureListWithEntryInGrid(followerList, NPC_MOUNTAIN_HORSE_FOLLOWER, 50.0f);
-                    
-                    if (!followerList.empty())
-                    {
-                        for (uint8 i = 0; i < followerList.size(); i++)
-                            player->KilledMonsterCredit(NPC_MOUNTAIN_HORSE_RESCUED);
-                        
-                        uint16 questSlot = player->FindQuestSlot(QUEST_THE_HUNGRY_ETTIN);
-                        if (questSlot != MAX_QUEST_LOG_SIZE)
-                        {
-                            uint16 updatedKills = player->GetQuestSlotCounter(questSlot, 0);
-                            if (updatedKills >= REQUIRED_HORSE_COUNT)
-                                player->CompleteQuest(QUEST_THE_HUNGRY_ETTIN);
-                        }
-                            
-                        for (Creature* follower : followerList)
-                        {
-                            follower->RemoveAurasDueToSpell(SPELL_ROPE_CHANNEL);
-                            follower->DespawnOrUnsummon(1000);
-                        }
-                    }
-                    
-                    if (player->HasAura(SPELL_MOUNTAIN_HORSE_CREDIT))
-                    {
-                        bool isInRecognizedVehicle = false;
-                        
-                        if (player->GetVehicle() && player->GetVehicleBase())
-                        {
-                            Unit* vehicleBase = player->GetVehicleBase();
-                            if (vehicleBase->GetEntry() == NPC_MOUNTAIN_HORSE)
-                            {
-                                isInRecognizedVehicle = true;
-                                player->ExitVehicle();
-                                
-                                vehicleBase->ToCreature()->SetRespawnDelay(60);
-                                vehicleBase->ToCreature()->SaveRespawnTime();
-                                vehicleBase->ToCreature()->DespawnOrUnsummon(500); 
-                            }
-                        }
-                        
-                        if (!isInRecognizedVehicle)
-                        {
-                            std::list<Creature*> nearbyHorses;
-                            player->GetCreatureListWithEntryInGrid(nearbyHorses, NPC_MOUNTAIN_HORSE, 5.0f);
-                            
-                            for (Creature* horse : nearbyHorses)
-                            {
-                                if (horse->GetFaction() == player->GetFaction() || 
-                                    horse->GetCharmerGUID() == player->GetGUID() || 
-                                    horse->GetOwnerGUID() == player->GetGUID())
-                                {
-                                    player->KilledMonsterCredit(NPC_MOUNTAIN_HORSE_RESCUED);
-                                    
-                                    uint16 questSlot = player->FindQuestSlot(QUEST_THE_HUNGRY_ETTIN);
-                                    if (questSlot != MAX_QUEST_LOG_SIZE)
-                                    {
-                                        uint16 kills = player->GetQuestSlotCounter(questSlot, 0);
-                                        if (kills >= REQUIRED_HORSE_COUNT)
-                                            player->CompleteQuest(QUEST_THE_HUNGRY_ETTIN);
-                                    }
-                                    
-                                    if (player->IsMounted())
-                                    {
-                                        player->Dismount();
-                                        player->RemoveAurasByType(SPELL_AURA_MOUNTED);
-                                    }
-                                    
-                                    player->RemoveAurasByType(SPELL_AURA_CONTROL_VEHICLE);
-                                    
-                                    horse->SetRespawnDelay(60);
-                                    horse->SaveRespawnTime();
-                                    horse->DespawnOrUnsummon(500); 
-                                    break;
-                                }
-                            }
-                        }
-                        
-                        player->RemoveAurasDueToSpell(SPELL_MOUNTAIN_HORSE_CREDIT);
-                    }
-                }
-            }
-            
-            _checkTimer = 500; 
-        }
-        else
-        {
-            _checkTimer -= diff;
-        }
-    }
-
-private:
-    uint32 _checkTimer;
-};
-
-struct npc_lorna_horse_trigger : public ScriptedAI
-{
-    npc_lorna_horse_trigger(Creature* creature) : ScriptedAI(creature)
-    {
-        me->SetReactState(REACT_PASSIVE);
-        me->SetDisplayId(11686); 
-        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_NON_ATTACKABLE);
-        me->AddUnitState(UNIT_STATE_ROOT);
-        _checkTimer = 100; 
-    }
-
-    void Reset() override
-    {
-        _checkTimer = 100; 
-    }
-
-    void UpdateAI(uint32 diff) override
-    {
-        if (_checkTimer <= diff)
-        {
-            std::list<Player*> playerList;
-            me->GetPlayerListInGrid(playerList, 20.0f); 
-            
-            for (Player* player : playerList)
-            {
-                bool checkedVehicle = false;
-                
-                if (Unit* vehicle = player->GetVehicleBase())
-                {
-                    checkedVehicle = true;
-                    if (vehicle->GetEntry() == NPC_MOUNTAIN_HORSE)
-                    {
-                        if (player->GetQuestStatus(QUEST_THE_HUNGRY_ETTIN) == QUEST_STATUS_INCOMPLETE)
-                        {
-                            player->KilledMonsterCredit(NPC_MOUNTAIN_HORSE_RESCUED);
-                            
-                            if (Vehicle* veh = vehicle->GetVehicleKit())
-                                if (veh->GetPassenger(0))
-                                    veh->RemovePassenger(veh->GetPassenger(0));
-                            
-                            player->ExitVehicle();
-                            
-                            player->RemoveAurasByType(SPELL_AURA_CONTROL_VEHICLE);
-                             
-                            if (player->IsMounted())
-                            {
-                                player->Dismount();
-                                player->RemoveAurasByType(SPELL_AURA_MOUNTED);
-                            }
-                            
-                            player->RemoveAurasDueToSpell(SPELL_MOUNTAIN_HORSE_CREDIT);
-                            
-                            //if (Map* map = me->GetMap())
-                            if (me->GetMap())
-                            {
-                                Creature* horseVehicle = vehicle->ToCreature();
-                                if (horseVehicle)
-                                {
-                                    // Set respawn time and despawn the horse
-                                    horseVehicle->SetRespawnDelay(60);
-                                    horseVehicle->SaveRespawnTime();
-                                    horseVehicle->DespawnOrUnsummon(100); 
-                                }
-                            }
-                            
-                            // Check if player has completed the quest
-                            uint16 questSlot = player->FindQuestSlot(QUEST_THE_HUNGRY_ETTIN);
-                            if (questSlot != MAX_QUEST_LOG_SIZE)
-                            {
-                                uint16 kills = player->GetQuestSlotCounter(questSlot, 0);
-                                if (kills >= REQUIRED_HORSE_COUNT)
-                                    player->CompleteQuest(QUEST_THE_HUNGRY_ETTIN);
-                            }
-                        }
-                    }
-                }
-                
-                // Check for credit aura even if not in a recognized vehicle
-                if (!checkedVehicle && player->HasAura(SPELL_MOUNTAIN_HORSE_CREDIT))
-                {
-                    
-                    // Check if player has the quest
-                    if (player->GetQuestStatus(QUEST_THE_HUNGRY_ETTIN) == QUEST_STATUS_INCOMPLETE)
-                    {
-                        // Give quest credit
-                        player->KilledMonsterCredit(NPC_MOUNTAIN_HORSE_RESCUED);
-                        
-                        // Check for nearby horses that might be the player's
-                        std::list<Creature*> nearbyHorses;
-                        player->GetCreatureListWithEntryInGrid(nearbyHorses, NPC_MOUNTAIN_HORSE, 10.0f);
-                        
-                        for (Creature* horse : nearbyHorses)
-                        {
-                            // Set respawn time and despawn the horse
-                            horse->SetRespawnDelay(60);
-                            horse->SaveRespawnTime();
-                            horse->DespawnOrUnsummon(100);
-                        }
-                        
-                        // Remove mount auras
-                        if (player->IsMounted())
-                        {
-                            player->Dismount();
-                            player->RemoveAurasByType(SPELL_AURA_MOUNTED);
-                        }
-                        
-                        // Remove the credit aura
-                        player->RemoveAurasDueToSpell(SPELL_MOUNTAIN_HORSE_CREDIT);
-                        
-                        // Check if player has completed the quest
-                        uint16 questSlot = player->FindQuestSlot(QUEST_THE_HUNGRY_ETTIN);
-                        if (questSlot != MAX_QUEST_LOG_SIZE)
-                        {
-                            uint16 kills = player->GetQuestSlotCounter(questSlot, 0);
-                            if (kills >= REQUIRED_HORSE_COUNT)
-                                player->CompleteQuest(QUEST_THE_HUNGRY_ETTIN);
-                        }
-                    }
-                }
-            }
-            
-            _checkTimer = 100; 
-        }
-        else
-        {
-            _checkTimer -= diff;
-        }
-    }
-
-private:
-    uint32 _checkTimer;
 };
 
 }
@@ -1617,8 +953,6 @@ void AddSC_gilneas_chapter_2()
     RegisterCreatureAI(npc_gilneas_horrid_abomination);
     RegisterCreatureAI(npc_gilneas_save_the_children);
     RegisterCreatureAI(npc_gilneas_forsaken_catapult);
-    RegisterCreatureAI(npc_lorna_crowley_gilneas);
-    RegisterCreatureAI(npc_lorna_horse_trigger); 
     RegisterSpellScript(spell_gilneas_quest_save_the_children);
     RegisterSpellScript(spell_gilneas_launch);
     RegisterSpellScript(spell_gilneas_fiery_boulder);
@@ -1627,9 +961,9 @@ void AddSC_gilneas_chapter_2()
     RegisterSpellScript(spell_gilneas_worgen_intro_completion);
     RegisterSpellScript(spell_gilneas_save_drowning_milita_effect);
     RegisterSpellScript(spell_gilneas_drowning_vehicle_exit_dummy);
-    RegisterSpellScript(spell_gilneas_rescue_drowning_watchman);
     new at_gasping_for_breath();
+    RegisterCreatureAI(npc_gilneas_chance);
+    RegisterCreatureAI(npc_gilneas_lucius_the_cruel);
     RegisterCreatureAI(npc_mountain_horse);
-    RegisterCreatureAI(npc_mountain_horse_follower);
     RegisterSpellScript(spell_round_up_horse);
 }
