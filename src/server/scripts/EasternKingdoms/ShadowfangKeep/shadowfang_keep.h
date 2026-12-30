@@ -82,6 +82,8 @@ enum SKCreatures
     NPC_PISTOL_BARRAGE_DUMMY        = 52065,
 
     // Generic NPCs
+    NPC_LESSER_GARGOYLE             = 3869,
+    NPC_STONE_SLEEPER               = 3870,
     NPC_HIGH_WARLORD_CROMUSH        = 47294,
     NPC_PACKLEADER_IVAR_BLOODFANG   = 47006,
     NPC_DEBUG_ANNOUNCER             = 43679,

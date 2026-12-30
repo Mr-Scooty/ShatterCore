@@ -17,7 +17,8 @@
 
 #include "ScriptMgr.h"
 #include "shadowfang_keep.h"
-#include "MotionMaster.h"
+#include "DBCStructure.h"
+#include "EventMap.h"
 #include "GridNotifiersImpl.h"
 #include "ScriptedCreature.h"
 #include "SpellScript.h"
@@ -28,12 +29,17 @@
 
 namespace ShadowfangKeep
 {
-enum Events
+enum GargoyleEvents
 {
+    EVENT_GARGOYLE_STRIKE = 1,
+    EVENT_FEAR
 };
 
-enum MovePoints
+enum GargoyleSpells
 {
+    SPELL_GARGOYLE_STRIKE = 91611, // Lesser Gargoyles only spawn on Heroic
+    SPELL_FEAR            = 30615,
+    SPELL_FEAR_H          = 12542
 };
 
 enum Texts
@@ -141,19 +147,95 @@ public:
     }
 };
 
-class at_sfk_gargoyle_event : public OnlyOnceAreaTriggerScript
+// Both groups wait on the parapet above the entrance. Walking underneath them
+// must not wake them, even though their templates can fly.
+struct npc_sfk_gargoyle : public ScriptedAI
+{
+    explicit npc_sfk_gargoyle(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+        _events.Reset();
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        if (me->GetEntry() == NPC_LESSER_GARGOYLE)
+            _events.ScheduleEvent(EVENT_GARGOYLE_STRIKE, 2s, 4s);
+        else
+            _events.ScheduleEvent(EVENT_FEAR, 5s, 9s);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        switch (_events.ExecuteEvent())
+        {
+            case EVENT_GARGOYLE_STRIKE:
+                DoCastVictim(SPELL_GARGOYLE_STRIKE);
+                _events.Repeat(4s, 6s);
+                break;
+            case EVENT_FEAR:
+                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 20.f, true))
+                    DoCast(target, IsHeroic() ? SPELL_FEAR_H : SPELL_FEAR);
+                _events.Repeat(15s, 20s);
+                break;
+            default:
+                break;
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    EventMap _events;
+};
+
+class at_sfk_gargoyle_event : public AreaTriggerScript
 {
 public:
-    at_sfk_gargoyle_event() : OnlyOnceAreaTriggerScript("at_sfk_gargoyle_event") { }
+    at_sfk_gargoyle_event() : AreaTriggerScript("at_sfk_gargoyle_event") { }
 
-    bool _OnTrigger(Player* player, AreaTriggerEntry const* /*areaTrigger*/) override
+    bool OnTrigger(Player* player, AreaTriggerEntry const* trigger) override
     {
-        if (InstanceScript* instance = player->GetInstanceScript())
+        if (!player->IsAlive() || player->IsGameMaster())
+            return false;
+
+        // Triggers 255 and 256 each cover one group of statues. Measure from the
+        // trigger centre so the same group wakes from either direction.
+        bool awakened = false;
+        for (uint32 entry : { NPC_LESSER_GARGOYLE, NPC_STONE_SLEEPER })
         {
-            if (Creature* announcer = instance->GetCreature(DATA_DEBUG_ANNOUNCER))
-                if (announcer->IsAIEnabled())
-                    announcer->AI()->Talk(SAY_ANNOUNCE_GARGOYLES);
+            std::list<Creature*> gargoyles;
+            player->GetCreatureListWithEntryInGrid(gargoyles, entry, 35.0f);
+            for (Creature* gargoyle : gargoyles)
+            {
+                if (!gargoyle->IsAlive() || gargoyle->IsInEvadeMode() || !gargoyle->HasReactState(REACT_PASSIVE))
+                    continue;
+                if (!gargoyle->GetHomePosition().IsInDist(trigger->Pos.X, trigger->Pos.Y, trigger->Pos.Z, 25.0f))
+                    continue;
+
+                gargoyle->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                gargoyle->SetReactState(REACT_AGGRESSIVE);
+                gargoyle->EngageWithTarget(player);
+                awakened = true;
+            }
         }
+
+        if (awakened)
+            if (InstanceScript* instance = player->GetInstanceScript())
+                if (Creature* announcer = instance->GetCreature(DATA_DEBUG_ANNOUNCER))
+                    if (announcer->IsAIEnabled())
+                        announcer->AI()->Talk(SAY_ANNOUNCE_GARGOYLES);
+
         return true;
     }
 };
@@ -162,6 +244,7 @@ public:
 void AddSC_shadowfang_keep()
 {
     using namespace ShadowfangKeep;
+    RegisterShadowfangKeepCreatureAI(npc_sfk_gargoyle);
     RegisterSpellScript(spell_sfk_shield_of_bones);
     new at_sfk_outside_troups();
     new at_sfk_outside_ivar_bloodfang();
