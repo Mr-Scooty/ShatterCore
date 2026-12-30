@@ -278,7 +278,7 @@ struct npc_sc_stonecore_sentry : public ScriptedAI
         if (!UpdateVictim())
             return;
 
-        if (!IsHeroic() && !_alerted)
+        if (!_alerted)
         {
             if (!_reinforcements.IsEmpty() && me->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
                 return;
@@ -438,7 +438,7 @@ class JumpCheck
             {
                 // A server-driven jump uses a parabolic spline rather than
                 // the falling flags sent by a moving client.
-                if (!target->GetMap()->IsHeroic() && !target->movespline->Finalized() && target->movespline->isParabolic())
+                if (!target->movespline->Finalized() && target->movespline->isParabolic())
                     return true;
 
                 return target->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR | MOVEMENTFLAG_PITCH_UP);
