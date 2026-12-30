@@ -151,8 +151,9 @@ void LFGMgr::_SaveToDB(Group const& party)
     LfgGroupData const& group = GroupsStore.at(guid);
     for (Group::MemberSlot const& member : party.GetMemberSlots())
         if (auto const* origin = group.GetQueueOrigin(member.guid))
-            trans->PAppend("UPDATE group_member SET roles = %u, lfgQueueOrigin = " UI64FMTD ", lfgRandomDungeon = %u WHERE guid = %u AND memberGuid = %u",
-                member.roles, origin->party.GetRawValue(), origin->randomId, db_guid, member.guid.GetCounter());
+            trans->PAppend("UPDATE group_member SET roles = %u, lfgQueueOrigin = " UI64FMTD ", lfgRandomDungeon = %u, lfgShortageRoles = %u WHERE guid = %u AND memberGuid = %u",
+                member.roles, origin->party.GetRawValue(), origin->randomId,
+                group.GetState() == LFG_STATE_DUNGEON ? PlayersStore[member.guid].GetShortageRoles() : 0, db_guid, member.guid.GetCounter());
 
     CharacterDatabase.CommitTransaction(trans);
 }
@@ -258,7 +259,6 @@ void LFGMgr::LoadLFGDungeons(bool reload /* = false */)
                 break;
             case LFG_TYPE_RANDOM:
                 LfgDungeonStore.insert(LFGDungeonContainer::value_type(dungeon->ID, LFGDungeonData(dungeon)));
-                ShortageRoleMaskStore[dungeon->ID] = 0;
                 break;
         }
     }
@@ -432,43 +432,16 @@ void LFGMgr::Update(uint32 diff)
     {
         m_QueueTimer = 0;
 
-        LfgQueueRoleContainer rolesPerDungeonId;
-        for (LfgQueueContainer::iterator it = QueuesStore.begin(); it != QueuesStore.end(); ++it)
-            it->second.UpdateQueueTimers(it->first, currTime, rolesPerDungeonId);
-
-        if (isOptionEnabled(LFG_OPTION_ENABLE_SHORTAGE_REWARDS))
+        ShortageRoleMaskStore.clear();
+        for (auto& [queueId, queue] : QueuesStore)
         {
-            // Update shortages
-            for (LFGDungeonEntry const* dungeon : sLFGDungeonStore)
-            {
-                if (dungeon->TypeID != LFG_TYPE_RANDOM)
-                    continue;
+            queue.UpdateQueueTimers(queueId, currTime);
+            if (!isOptionEnabled(LFG_OPTION_ENABLE_SHORTAGE_REWARDS))
+                continue;
 
-                uint32 dpsCount = 0;
-                uint32 tankCount = 0;
-                uint32 healerCount = 0;
-
-                for (auto it : rolesPerDungeonId)
-                {
-                    dpsCount += it.second.currentDps;
-                    healerCount += it.second.currentHealers;
-                    tankCount += it.second.currentTanks;
-                }
-
-                uint32 dpsCountAbsolute = dpsCount ? std::floor(dpsCount / 3) : 0;
-                uint32 roleMask = 0;
-
-                if (dpsCountAbsolute >= tankCount || healerCount >= tankCount)
-                    roleMask |= PLAYER_ROLE_TANK;
-
-                if (dpsCountAbsolute >= healerCount || tankCount >= healerCount)
-                    roleMask |= PLAYER_ROLE_HEALER;
-
-                if (dpsCountAbsolute < tankCount && dpsCountAbsolute < healerCount)
-                    roleMask |= PLAYER_ROLE_DAMAGE;
-
-                SetShortageRoleMask(dungeon->ID, roleMask);
-            }
+            for (auto const& [dungeonId, reward] : RewardMapStore)
+                if (reward->shortageQuest)
+                    ShortageRoleMaskStore[queueId][dungeonId] = queue.GetShortageRoles(GetDungeonsByRandom(dungeonId));
         }
     }
     else
@@ -619,8 +592,10 @@ void LFGMgr::JoinLfg(Player* player, uint8 roles, LfgDungeonSet& dungeons, const
     }
 
     SetComment(guid, comment);
-    if (rDungeonId && !grp && GetShortageRoleMask(rDungeonId) & roles)
-        SetEnligibleForShortageRewards(guid, true);
+    // A solo applicant keeps the offer made at queue time, even if demand changes.
+    if (!isContinue)
+        for (ObjectGuid member : players)
+            PlayersStore[member].SetShortageRoles(rDungeonId && !grp ? GetShortageRoleMask(member, rDungeonId) & roles : 0);
 
     WorldPackets::LFG::RideTicket ticket;
     ticket.RequesterGuid = guid;
@@ -782,7 +757,8 @@ void LFGMgr::LeaveLfg(ObjectGuid guid, bool disconnected)
             break;
     }
 
-    SetEnligibleForShortageRewards(guid, false);
+    if (!disconnected && !guid.IsGroup())
+        PlayersStore[guid].SetShortageRoles(0);
 }
 
 WorldPackets::LFG::RideTicket const* LFGMgr::GetTicket(ObjectGuid guid) const
@@ -1088,7 +1064,11 @@ void LFGMgr::MakeNewGroup(LfgProposal const& proposal)
         else if (group != grp)
             grp->AddMember(player);
 
-        grp->SetLfgRoles(pguid, proposal.players.find(pguid)->second.role);
+        uint8 assigned = proposal.players.at(pguid).role;
+        grp->SetLfgRoles(pguid, assigned);
+        // Selecting multiple roles does not earn the bonus for an unassigned role.
+        LfgPlayerData& member = PlayersStore[pguid];
+        member.SetShortageRoles(member.GetShortageRoles() & assigned);
 
         for (GuidList::const_iterator itr = players.begin(); itr != players.end(); ++itr)
         {
@@ -1124,17 +1104,17 @@ void LFGMgr::MakeNewGroup(LfgProposal const& proposal)
         if (proposal.isNew && dungeon->IsCataclysmHeroic())
             grp->UnbindInstance(dungeon->map, dungeon->difficulty);
 
-        LfgGroupData& data = GroupsStore[gguid];
+        LfgGroupData::QueueOrigins origins;
         for (auto const& [member, applicant] : proposal.players)
         {
-            // On a refill, survivors appear as one party even when they queued separately.
-            if (!grp->IsMember(member) || (!proposal.isNew && applicant.group == gguid && data.GetQueueOrigin(member)))
+            if (!grp->IsMember(member))
                 continue;
 
             LfgDungeonSet const& choices = GetSelectedDungeons(member);
             LFGDungeonData const* choice = choices.size() == 1 ? GetLFGDungeon(*choices.begin()) : nullptr;
-            data.SetQueueOrigin(member, applicant.group, choice && choice->type == LFG_TYPE_RANDOM ? choice->id : 0);
+            origins.try_emplace(member, applicant.group, choice && choice->type == LFG_TYPE_RANDOM ? choice->id : 0);
         }
+        GroupsStore[gguid].SetQueueOrigins(std::move(origins), proposal.isNew ? ObjectGuid::Empty : proposal.group);
         if (!proposal.isNew)
             RefreshLuckOfTheDraw(gguid);
     }
@@ -1690,13 +1670,13 @@ void LFGMgr::FinishDungeon(ObjectGuid gguid, const uint32 dungeonId, Map const* 
         }
 
         Quest const* shortageQuest = nullptr;
-        if (IsEnligibleForShortageRewards(guid))
+        if (PlayersStore[guid].GetShortageRoles() && reward->shortageQuest)
         {
             shortageQuest = sObjectMgr->GetQuestTemplate(reward->shortageQuest);
             if (shortageQuest)
             {
                 player->RewardQuest(shortageQuest, 0, nullptr, false);
-                SetEnligibleForShortageRewards(guid, false);
+                PlayersStore[guid].SetShortageRoles(0);
             }
         }
 
@@ -2295,14 +2275,18 @@ std::string LFGMgr::DumpQueueInfo(bool full)
     return o.str();
 }
 
-void LFGMgr::SetupGroupMember(ObjectGuid guid, ObjectGuid gguid, ObjectGuid party, uint32 randomId)
+void LFGMgr::SetupGroupMember(ObjectGuid guid, ObjectGuid gguid, ObjectGuid party, uint32 randomId, uint8 shortageRoles)
 {
     LfgGroupData& data = GroupsStore[gguid];
     if (party)
     {
         LFGDungeonData const* dungeon = GetLFGDungeon(data.GetDungeon());
         if (dungeon && dungeon->TracksQueueOrigins())
+        {
             data.SetQueueOrigin(guid, party, randomId);
+            if (data.GetState() == LFG_STATE_DUNGEON && randomId && party == guid)
+                PlayersStore[guid].SetShortageRoles(shortageRoles);
+        }
     }
 
     auto const* origin = data.GetQueueOrigin(guid);
@@ -2431,24 +2415,14 @@ void LFGMgr::AddDungeonsFromGroupingMap(LfgCachedDungeonContainer& container, ui
     }
 }
 
-void LFGMgr::SetEnligibleForShortageRewards(ObjectGuid guid, bool enligible)
+uint8 LFGMgr::GetShortageRoleMask(ObjectGuid guid, uint32 dungeonId)
 {
-    PlayersStore[guid].SetEnligibleForShortageRewards(enligible);
-}
+    if (isOptionEnabled(LFG_OPTION_ENABLE_SHORTAGE_REWARDS))
+        if (auto queue = ShortageRoleMaskStore.find(GetQueueId(guid)); queue != ShortageRoleMaskStore.end())
+            if (auto mask = queue->second.find(dungeonId); mask != queue->second.end())
+                return mask->second;
 
-bool LFGMgr::IsEnligibleForShortageRewards(ObjectGuid guid)
-{
-    return PlayersStore[guid].IsEnligibleForShortageRewards();
-}
-
-void LFGMgr::SetShortageRoleMask(uint32 dungeonId, uint8 role)
-{
-    ShortageRoleMaskStore[dungeonId] = role;
-}
-
-uint32 LFGMgr::GetShortageRoleMask(uint32 dungeonId)
-{
-    return ShortageRoleMaskStore[dungeonId];
+    return PLAYER_ROLE_NONE;
 }
 
 bool LFGMgr::CanPerformSelectedRoles(uint8 playerClass, uint8 roles) const

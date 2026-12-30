@@ -36,9 +36,12 @@ class TC_GAME_API LfgGroupData
     public:
         struct QueueOrigin
         {
+            QueueOrigin(ObjectGuid party = {}, uint32 randomId = 0) : party(party), randomId(randomId) { }
+
             ObjectGuid party;    ///< Original premade, or the player's own GUID for solo queues
             uint32 randomId;     ///< Random category, zero for a specific queue
         };
+        using QueueOrigins = std::map<ObjectGuid, QueueOrigin>;
 
         LfgGroupData();
         ~LfgGroupData();
@@ -56,6 +59,7 @@ class TC_GAME_API LfgGroupData
         // Dungeon
         void SetDungeon(uint32 dungeon);
         void SetQueueOrigin(ObjectGuid player, ObjectGuid party, uint32 randomId);
+        void SetQueueOrigins(QueueOrigins origins, ObjectGuid continuingGroup);
         QueueOrigin const* GetQueueOrigin(ObjectGuid player) const;
         bool HasQueueOrigins() const { return !m_QueueOrigins.empty(); }
         uint8 GetLuckOfTheDrawStacks(ObjectGuid player) const;
@@ -87,7 +91,7 @@ class TC_GAME_API LfgGroupData
         GuidSet m_Players;                                 ///< Players in group
         // Dungeon
         uint32 m_Dungeon;                                  ///< Dungeon entry
-        std::map<ObjectGuid, QueueOrigin> m_QueueOrigins;   ///< Retained across refills and dungeon completion
+        QueueOrigins m_QueueOrigins;                       ///< Retained across refills and dungeon completion
         // Vote Kick
         uint8 m_KicksLeft;                                 ///< Number of kicks left
         bool m_VoteKickActive;

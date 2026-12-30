@@ -15,6 +15,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <algorithm>
 #include "ObjectDefines.h"
 #include "Containers.h"
 #include "DBCStructure.h"
@@ -614,7 +615,7 @@ LfgCompatibility LFGQueue::CheckCompatibility(GuidList check)
     return LFG_COMPATIBLES_MATCH;
 }
 
-void LFGQueue::UpdateQueueTimers(uint8 queueId, time_t currTime, LfgQueueRoleContainer& rolesPerDungeonId)
+void LFGQueue::UpdateQueueTimers(uint8 queueId, time_t currTime)
 {
     TC_LOG_TRACE("lfg.queue.timers.update", "Updating queue timers...");
     for (LfgQueueDataContainer::iterator itQueue = QueueDataStore.begin(); itQueue != QueueDataStore.end(); ++itQueue)
@@ -632,13 +633,6 @@ void LFGQueue::UpdateQueueTimers(uint8 queueId, time_t currTime, LfgQueueRoleCon
         for (LfgRolesMap::const_iterator itPlayer = queueinfo.roles.begin(); itPlayer != queueinfo.roles.end(); ++itPlayer)
             role |= itPlayer->second;
         role &= ~PLAYER_ROLE_LEADER;
-
-        if (role & PLAYER_ROLE_TANK)
-            rolesPerDungeonId[dungeonId].currentTanks++;
-        if (role & PLAYER_ROLE_HEALER)
-            rolesPerDungeonId[dungeonId].currentHealers++;
-        if (role & PLAYER_ROLE_DAMAGE)
-            rolesPerDungeonId[dungeonId].currentDps++;
 
         switch (role)
         {
@@ -669,6 +663,46 @@ void LFGQueue::UpdateQueueTimers(uint8 queueId, time_t currTime, LfgQueueRoleCon
             LFGMgr::SendLfgQueueStatus(pguid, queueData);
         }
     }
+}
+
+uint8 LFGQueue::GetShortageRoles(LfgDungeonSet const& dungeons) const
+{
+    uint32 tanks = 0;
+    uint32 healers = 0;
+    uint32 damage = 0;
+    for (auto const& [applicant, ticket] : QueueDataStore)
+    {
+        // Count each member of a compatible ticket once, even if it matches multiple dungeons.
+        if (sLFGMgr->GetState(applicant) != LFG_STATE_QUEUED ||
+            !std::any_of(ticket.dungeons.begin(), ticket.dungeons.end(), [&](uint32 id) { return dungeons.count(id); }))
+            continue;
+
+        for (auto const& [member, roles] : ticket.roles)
+        {
+            if (roles & PLAYER_ROLE_TANK)
+                ++tanks;
+            if (roles & PLAYER_ROLE_HEALER)
+                ++healers;
+            if (roles & PLAYER_ROLE_DAMAGE)
+                ++damage;
+        }
+    }
+
+    // Compare applicants per slot for a 1/1/3 party, without rounding partial groups.
+    tanks *= 3;
+    healers *= 3;
+    if (tanks == healers && healers == damage)
+        return PLAYER_ROLE_NONE;
+
+    uint32 least = std::min({ tanks, healers, damage });
+    uint8 mask = PLAYER_ROLE_NONE;
+    if (tanks == least)
+        mask |= PLAYER_ROLE_TANK;
+    if (healers == least)
+        mask |= PLAYER_ROLE_HEALER;
+    if (damage == least)
+        mask |= PLAYER_ROLE_DAMAGE;
+    return mask;
 }
 
 time_t LFGQueue::GetJoinTime(ObjectGuid guid) const

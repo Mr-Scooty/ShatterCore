@@ -58,8 +58,8 @@ class TC_GAME_API LfgPlayerData
         LfgDungeonSet const& GetSelectedDungeons() const;
 
         // Shortage
-        void SetEnligibleForShortageRewards(bool apply);
-        bool IsEnligibleForShortageRewards() const;
+        void SetShortageRoles(uint8 roles) { m_ShortageRoles = roles; }
+        uint8 GetShortageRoles() const { return m_ShortageRoles; }
 
     private:
         // General
@@ -76,7 +76,7 @@ class TC_GAME_API LfgPlayerData
         LfgDungeonSet m_SelectedDungeons;                  ///< Selected Dungeons when joined LFG
 
         // Shortage
-        bool m_EnligibleForShortageRewards;                ///< Bonus reward state for shortage rewards
+        uint8 m_ShortageRoles = 0;                         ///< Roles offered a bonus when this player queued
 };
 
 } // namespace lfg

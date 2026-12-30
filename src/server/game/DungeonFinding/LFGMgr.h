@@ -165,7 +165,7 @@ typedef std::map<ObjectGuid, LfgPlayerBoot> LfgPlayerBootContainer;
 typedef std::map<ObjectGuid, LfgGroupData> LfgGroupDataContainer;
 typedef std::map<ObjectGuid, LfgPlayerData> LfgPlayerDataContainer;
 typedef std::unordered_map<uint32, LFGDungeonData> LFGDungeonContainer;
-typedef std::unordered_map<uint32, uint32> ShortageRoleMaskContainer;
+typedef std::unordered_map<uint8, std::map<uint32, uint8>> ShortageRoleMaskContainer;
 
 // Data needed by SMSG_LFG_JOIN_RESULT
 struct LfgJoinResultData
@@ -363,7 +363,7 @@ class TC_GAME_API LFGMgr
         /// Load Lfg group info from DB
         void _LoadFromDB(Field* fields, ObjectGuid guid);
         /// Initializes player data after loading group data from DB
-        void SetupGroupMember(ObjectGuid guid, ObjectGuid gguid, ObjectGuid party = ObjectGuid::Empty, uint32 randomId = 0);
+        void SetupGroupMember(ObjectGuid guid, ObjectGuid gguid, ObjectGuid party = ObjectGuid::Empty, uint32 randomId = 0, uint8 shortageRoles = 0);
         bool IsRandomHeroic(Player const* player, uint32 map, Difficulty difficulty) const;
         /// Return Lfg dungeon entry for given dungeon id
         uint32 GetLFGDungeonEntry(uint32 id);
@@ -459,7 +459,7 @@ class TC_GAME_API LFGMgr
         /// Returns dungeon datas based on the dungeon ID
         LFGDungeonData const* GetLFGDungeon(uint32 id);
         /// Returns the stored role mask for the shortage system indexed by random dungeon id
-        uint32 GetShortageRoleMask(uint32 dungeonId);
+        uint8 GetShortageRoleMask(ObjectGuid guid, uint32 dungeonId);
 
         // WPE Protection
         /// Checks if the player's class is allowed to perform his selected roles
@@ -483,11 +483,6 @@ class TC_GAME_API LFGMgr
         // Proposals
         void RemoveProposal(LfgProposalContainer::iterator itProposal, LfgUpdateType type);
         void MakeNewGroup(LfgProposal const& proposal);
-
-        // Shortages
-        void SetShortageRoleMask(uint32 dungeonId, uint8 role);
-        void SetEnligibleForShortageRewards(ObjectGuid guid, bool enligible);
-        bool IsEnligibleForShortageRewards(ObjectGuid guid);
 
         // Generic
         LFGQueue& GetQueue(ObjectGuid guid);
@@ -516,7 +511,7 @@ class TC_GAME_API LFGMgr
         LfgRewardContainer RewardMapStore;                 ///< Stores rewards for random dungeons
         LFGDungeonContainer  LfgDungeonStore;
         // Shortage System
-        ShortageRoleMaskContainer ShortageRoleMaskStore;   ///< Stores the roles that are enligible for additional rewards indexed by random dungeonId
+        ShortageRoleMaskContainer ShortageRoleMaskStore;   ///< Offered roles by queue and random dungeon
         // Rolecheck - Proposal - Vote Kicks
         LfgRoleCheckContainer RoleChecksStore;             ///< Current Role checks
         LfgProposalContainer ProposalsStore;               ///< Current Proposals
