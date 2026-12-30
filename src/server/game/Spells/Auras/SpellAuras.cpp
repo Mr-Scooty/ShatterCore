@@ -1719,6 +1719,12 @@ bool Aura::CanStackWith(Aura const* existingAura) const
 
     if (HasEffectType(SPELL_AURA_CONTROL_VEHICLE) && existingAura->HasEffectType(SPELL_AURA_CONTROL_VEHICLE))
     {
+        // Ride spells also apply a dummy aura to the passenger. If the passenger
+        // is itself a vehicle (e.g. Glubtok's Fire Wall), that aura uses no seat
+        // on it. HandleAuraControlVehicle likewise ignores the caster itself.
+        if (GetCasterGUID() == GetOwner()->GetGUID() || existingAura->GetCasterGUID() == GetOwner()->GetGUID())
+            return true;
+
         Vehicle* veh = nullptr;
         if (GetOwner()->ToUnit())
             veh = GetOwner()->ToUnit()->GetVehicleKit();
