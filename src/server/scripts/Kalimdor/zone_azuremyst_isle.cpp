@@ -25,6 +25,7 @@ EndScriptData */
 /* ContentData
 npc_draenei_survivor
 npc_engineer_spark_overgrind
+npc_geezle
 npc_injured_draenei
 npc_magwin
 go_ravager_cage
@@ -187,8 +188,7 @@ enum Overgrind
     SAY_EMOTE       = 1,
     ATTACK_YELL     = 2,
 
-    AREA_COVE       = 3579,
-    AREA_ISLE       = 3639,
+    MENU_SPARK      = 7426,
     QUEST_GNOMERCY  = 9537,
     SPELL_DYNAMITE  = 7978
 };
@@ -212,10 +212,7 @@ public:
             DynamiteTimer = 8000;
             EmoteTimer = urand(120000, 150000);
 
-            if (me->GetAreaId() == AREA_COVE || me->GetAreaId() == AREA_ISLE)
-                IsTreeEvent = true;
-            else
-                IsTreeEvent = false;
+            IsTreeEvent = me->IsSummon();
         }
 
         void Reset() override
@@ -231,12 +228,17 @@ public:
             Talk(ATTACK_YELL, who);
         }
 
-        bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 /*gossipListId*/) override
+        bool GossipSelect(Player* player, uint32 menuId, uint32 gossipListId) override
         {
+            if (IsTreeEvent || menuId != MENU_SPARK || gossipListId != 0 || me->IsInCombat() ||
+                player->GetQuestStatus(QUEST_GNOMERCY) != QUEST_STATUS_INCOMPLETE)
+                return false;
+
             CloseGossipMenuFor(player);
+            me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
             me->SetFaction(FACTION_MONSTER);
-            me->Attack(player, true);
-            return false;
+            AttackStart(player);
+            return true;
         }
 
         void UpdateAI(uint32 diff) override
@@ -494,6 +496,7 @@ enum Geezle
 
     EMOTE_SPARK     = 7,
 
+    NPC_GEEZLE      = 17318,
     NPC_SPARK       = 17243,
     GO_NAGA_FLAG    = 181694
 };
@@ -507,52 +510,47 @@ public:
 
     struct npc_geezleAI : public ScriptedAI
     {
-        npc_geezleAI(Creature* creature) : ScriptedAI(creature)
-        {
-            Initialize();
-        }
-
-        void Initialize()
-        {
-            SparkGUID.Clear();
-            Step = 0;
-            EventStarted = false;
-            SayTimer = 0;
-        }
+        explicit npc_geezleAI(Creature* creature) : ScriptedAI(creature) { }
 
         ObjectGuid SparkGUID;
+        uint8 Step = 0;
+        uint32 SayTimer = 0;
 
-        uint8 Step;
-        uint32 SayTimer;
-
-        bool EventStarted;
-
-        void Reset() override
+        void JustAppeared() override
         {
-            Initialize();
-            StartEvent();
-        }
+            // The disguise sends event 10675 for each onlooker. Share the meeting.
+            std::list<Creature*> actors;
+            me->GetCreatureListWithEntryInGrid(actors, NPC_GEEZLE, 100.0f);
+            for (Creature* actor : actors)
+                if (actor->IsAlive() && actor->GetGUID() < me->GetGUID())
+                {
+                    me->DespawnOrUnsummon();
+                    return;
+                }
 
-        void JustEngagedWith(Unit* /*who*/) override { }
+            me->SetReactState(REACT_PASSIVE);
+            me->SetImmuneToAll(true);
+            me->setActive(true);
 
-        void StartEvent()
-        {
-            Step = 0;
-            EventStarted = true;
-            if (Creature* Spark = me->SummonCreature(NPC_SPARK, SparkPos, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 1000))
+            if (Creature* spark = me->SummonCreature(NPC_SPARK, SparkPos, TEMPSUMMON_TIMED_DESPAWN, 85s))
             {
-                SparkGUID = Spark->GetGUID();
-                Spark->setActive(true);
-                Spark->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+                SparkGUID = spark->GetGUID();
+                spark->SetReactState(REACT_PASSIVE);
+                spark->SetImmuneToAll(true);
+                spark->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
             }
-            SayTimer = 8000;
+            else
+                me->DespawnOrUnsummon();
         }
 
         uint32 NextStep(uint8 step)
         {
             Creature* Spark = ObjectAccessor::GetCreature(*me, SparkGUID);
             if (!Spark)
-                return 99999999;
+            {
+                me->DespawnOrUnsummon();
+                return 0;
+            }
 
             switch (step)
             {
@@ -561,7 +559,8 @@ public:
                     me->GetMotionMaster()->MovePoint(0, -5092.26f, -11252, 0.71f);
                     return 9000;
                 case 1:
-                    DespawnNagaFlag(true);
+                    if (GameObject* flag = me->FindNearestGameObject(GO_NAGA_FLAG, 15.0f))
+                        flag->DespawnOrUnsummon(0ms, 56s);
                     Spark->AI()->Talk(EMOTE_SPARK);
                     return 1000;
                 case 2:
@@ -593,55 +592,27 @@ public:
                     CompleteQuest();
                     return 9000;
                 case 10:
-                    Spark->DisappearAndDie();
-                    DespawnNagaFlag(false);
-                    me->DisappearAndDie();
-                    return 99999999;
+                    Spark->DespawnOrUnsummon();
+                    me->DespawnOrUnsummon();
+                    return 0;
                 default:
-                    return 99999999;
+                    return 0;
             }
         }
 
-        // will complete Tree's company quest for all nearby players that are disguised as trees
         void CompleteQuest()
         {
-            float radius = 50.0f;
             std::list<Player*> players;
-            Trinity::AnyPlayerInObjectRangeCheck checker(me, radius);
-            Trinity::PlayerListSearcher<Trinity::AnyPlayerInObjectRangeCheck> searcher(me, players, checker);
-            Cell::VisitWorldObjects(me, searcher, radius);
-
-            for (std::list<Player*>::const_iterator itr = players.begin(); itr != players.end(); ++itr)
-                if ((*itr)->GetQuestStatus(QUEST_TREES_COMPANY) == QUEST_STATUS_INCOMPLETE && (*itr)->HasAura(SPELL_TREE_DISGUISE))
-                    (*itr)->KilledMonsterCredit(NPC_SPARK);
-        }
-
-        void DespawnNagaFlag(bool despawn)
-        {
-            std::list<GameObject*> FlagList;
-            me->GetGameObjectListWithEntryInGrid(FlagList, GO_NAGA_FLAG, 100.0f);
-
-            if (!FlagList.empty())
-            {
-                for (std::list<GameObject*>::const_iterator itr = FlagList.begin(); itr != FlagList.end(); ++itr)
-                {
-                    if (despawn)
-                        (*itr)->SetLootState(GO_JUST_DEACTIVATED);
-                    else
-                        (*itr)->Respawn();
-                }
-            }
-            else
-                TC_LOG_ERROR("scripts", "SD2 ERROR: FlagList is empty!");
+            me->GetPlayerListInGrid(players, 50.0f);
+            for (Player* player : players)
+                if (player->GetQuestStatus(QUEST_TREES_COMPANY) == QUEST_STATUS_INCOMPLETE && player->HasAura(SPELL_TREE_DISGUISE))
+                    player->KilledMonsterCredit(NPC_SPARK);
         }
 
         void UpdateAI(uint32 diff) override
         {
             if (SayTimer <= diff)
-            {
-                if (EventStarted)
-                    SayTimer = NextStep(Step++);
-            }
+                SayTimer = NextStep(Step++);
             else
                 SayTimer -= diff;
         }
@@ -758,6 +729,7 @@ void AddSC_azuremyst_isle()
     using namespace AzuremstIsle;
     new npc_draenei_survivor();
     new npc_engineer_spark_overgrind();
+    new npc_geezle();
     new npc_injured_draenei();
     new npc_magwin();
     new npc_death_ravager();
