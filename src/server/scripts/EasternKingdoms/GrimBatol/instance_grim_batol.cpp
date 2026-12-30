@@ -107,7 +107,7 @@ class instance_grim_batol : public InstanceMapScript
                         break;
                     case NPC_FLAMES:
                         // The moving fire's waypoint addon replaces the template's visual.
-                        if (!instance->IsHeroic() && !creature->HasAura(SPELL_FLAMES_VISUAL))
+                        if (!creature->HasAura(SPELL_FLAMES_VISUAL))
                             creature->AddAura(SPELL_FLAMES_VISUAL, creature);
                         break;
                     default:
@@ -158,9 +158,12 @@ class instance_grim_batol : public InstanceMapScript
                 {
                     case NPC_NET:
                         _destroyedNets++;
-                        if (_destroyedNets == 5 && (instance->IsHeroic() || _batteredRedDrakeState == STATE_IMPRISONED))
+                        if (_destroyedNets == 5 && _batteredRedDrakeState == STATE_IMPRISONED)
                         {
                             _batteredRedDrakeState = STATE_FREED;
+                            for (ObjectGuid guid : _batteredRedDrakeGuidSet)
+                                if (Creature* drake = instance->GetCreature(guid))
+                                    drake->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
                             SaveToDB();
                         }
                         break;
@@ -184,13 +187,12 @@ class instance_grim_batol : public InstanceMapScript
                 switch (type)
                 {
                     case DATA_START_BATTERED_RED_DRAKE_DESPAWN_EVENT:
-                        if (!instance->IsHeroic() && _batteredRedDrakeState == STATE_DESPAWNED)
+                        if (_batteredRedDrakeState != STATE_FREED)
                             break;
 
                         _batteredRedDrakeState = STATE_DESPAWNED;
                         SaveToDB();
-                        if (!instance->IsHeroic() || !_events.GetTimeUntilEvent(EVENT_DESPAWN_BATTERED_RED_DRAKES))
-                            _events.ScheduleEvent(EVENT_DESPAWN_BATTERED_RED_DRAKES, 3min);
+                        _events.ScheduleEvent(EVENT_DESPAWN_BATTERED_RED_DRAKES, 3min);
                         break;
                     default:
                         break;
@@ -223,23 +225,17 @@ class instance_grim_batol : public InstanceMapScript
 
             void WriteSaveDataMore(std::ostringstream& data) override
             {
-                if (instance->IsHeroic())
-                    data << _batteredRedDrakeState;
-                else
-                    data << uint32(_batteredRedDrakeState);
+                data << uint32(_batteredRedDrakeState);
             }
 
             void ReadSaveDataMore(std::istringstream& data) override
             {
                 // Older saves used a single raw byte instead of a digit.
                 data >> _batteredRedDrakeState;
-                if (!instance->IsHeroic())
-                {
-                    if (_batteredRedDrakeState >= '0' && _batteredRedDrakeState <= '2')
-                        _batteredRedDrakeState -= '0';
-                    if (_batteredRedDrakeState > STATE_DESPAWNED)
-                        _batteredRedDrakeState = STATE_IMPRISONED;
-                }
+                if (_batteredRedDrakeState >= '0' && _batteredRedDrakeState <= '2')
+                    _batteredRedDrakeState -= '0';
+                if (_batteredRedDrakeState > STATE_DESPAWNED)
+                    _batteredRedDrakeState = STATE_IMPRISONED;
             }
 
         private:
