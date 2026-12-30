@@ -1974,6 +1974,68 @@ private:
     uint32 _timer = 1500;
     bool _watching = false;
 };
+
+// The two elemental types share a faction. Their paired spawns spar until
+// interrupted, using the same health floor as other sparring creatures.
+struct npc_durotar_warring_elemental : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void Reset() override
+    {
+        _swing = urand(200, 900);
+        _cast = urand(me->GetEntry() == 39595 ? 5000 : 4000, 6000);
+        me->setRegeneratingHealth(true);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        bool earth = me->GetEntry() == 39595;
+        if (!UpdateVictim())
+        {
+            if (_swing > diff)
+            {
+                _swing -= diff;
+                return;
+            }
+
+            _swing = me->GetAttackTime(BASE_ATTACK);
+            Creature* opponent = me->FindNearestCreature(earth ? 39596 : 39595, 6.0f);
+            if (!opponent || opponent->IsInCombat() || me->IsInEvadeMode())
+            {
+                me->setRegeneratingHealth(true);
+                return;
+            }
+
+            me->setRegeneratingHealth(false);
+            me->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK_UNARMED);
+            if (float limit = me->GetNoNpcDamageBelowPctHealthValue())
+            {
+                uint32 minimum = me->CountPctFromMaxHealth(int32(limit));
+                if (me->GetHealth() > minimum)
+                    me->ModifyHealth(-int32(std::min(me->GetHealth() - minimum, me->CountPctFromMaxHealth(5))));
+            }
+            return;
+        }
+
+        if (_cast <= diff)
+        {
+            if (earth)
+                DoCastVictim(80117); // Earth Spike
+            else
+                DoCastSelf(78542); // Splash
+            _cast = earth ? urand(16000, 18000) : urand(24000, 26000);
+        }
+        else
+            _cast -= diff;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    uint32 _swing = 0;
+    uint32 _cast = 0;
+};
 }
 
 void AddSC_durotar()
@@ -1981,6 +2043,7 @@ void AddSC_durotar()
     using namespace Durotar;
     new spell_voodoo();
     RegisterSpellScript(spell_zuni_lvl_1_trigger_aura);
+    RegisterCreatureAI(npc_durotar_warring_elemental);
     RegisterCreatureAI(npc_shin_stonepillar);
     RegisterCreatureAI(npc_shins_wolf);
     new player_durotar_story();
