@@ -83,6 +83,7 @@ enum Spells
     SPELL_SHADOW_BLAST_MISSILE          = 83931,
     SPELL_SHRINK                        = 83976,
     SPELL_BLIGHT_SPRAY                  = 83985,
+    SPELL_AURA_OF_DREAD                 = 83970,
 
     // Faceless Sapper
     SPELL_WATER_EXPLOSION_DOWN          = 83479,
@@ -252,8 +253,7 @@ struct boss_ozumat : public BossAI
     {
         _dead = false;
         me->SetReactState(REACT_PASSIVE);
-        if (!IsHeroic())
-            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
     }
 
     void Reset() override
@@ -270,15 +270,15 @@ struct boss_ozumat : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (_dead || (!IsHeroic() && me->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE)))
+        if (_dead || me->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE))
         {
             damage = 0;
             return;
         }
 
-        // On normal Ozumat retreats below 10%. A lethal hit must also
+        // Ozumat retreats below 10%. A lethal hit must also
         // take the escape path, never a second kill or a second cache.
-        if (IsHeroic() ? damage < me->GetHealth() : !me->HealthBelowPctDamaged(10, damage))
+        if (!me->HealthBelowPctDamaged(10, damage))
             return;
 
         _dead = true;
@@ -287,8 +287,7 @@ struct boss_ozumat : public BossAI
 
         me->InterruptNonMeleeSpells(false);
         DoCastSelf(SPELL_GRAB_NEPTULON);
-        if (!IsHeroic())
-            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
         if (Creature* neptulon = instance->GetCreature(DATA_NEPTULON))
             neptulon->AI()->DoAction(ACTION_COMPLETE_ENCOUNTER);
 
@@ -339,11 +338,9 @@ struct boss_ozumat : public BossAI
 
                     if (IsHeroic())
                         instance->instance->PermBindAllPlayers();
-                    else
-                    {
-                        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TIDAL_SURGE_1);
-                        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TIDAL_SURGE_2);
-                    }
+
+                    instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TIDAL_SURGE_1);
+                    instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TIDAL_SURGE_2);
 
                     // This boss escapes alive. Award encounter credit before
                     // saving DONE, even if Neptulon has already despawned.
@@ -414,17 +411,14 @@ struct npc_ozumat_neptulon : public ScriptedAI
         _instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         _instance->SetBossState(DATA_OZUMAT, FAIL);
         DoCastAOE(SPELL_CLEAR_TIDAL_SURGE, true);
-        if (!IsHeroic())
-        {
-            _instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TIDAL_SURGE_1);
-            _instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TIDAL_SURGE_2);
-        }
+        _instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TIDAL_SURGE_1);
+        _instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TIDAL_SURGE_2);
         me->DespawnOrUnsummon(0, 30s);
     }
 
     bool GossipSelect(Player* /*player*/, uint32 /*menuId*/, uint32 gossipListId) override
     {
-        if (!IsHeroic() && (!_instance->GetData(DATA_TAINTED_SENTRIES_DEFEATED) || _instance->GetBossState(DATA_OZUMAT) != NOT_STARTED))
+        if (!_instance->GetData(DATA_TAINTED_SENTRIES_DEFEATED) || _instance->GetBossState(DATA_OZUMAT) != NOT_STARTED)
             return false;
 
         if (gossipListId == GOSSIP_OPTION_START_ENCOUNTER)
@@ -450,6 +444,8 @@ struct npc_ozumat_neptulon : public ScriptedAI
             _events.ScheduleEvent(EVENT_PURIFY, 1s);
             _events.ScheduleEvent(EVENT_CAST_LT_EFFECT, 20s, 22s);
             _events.ScheduleEvent(EVENT_APPLY_CASTER_PERIODIC, 5s);
+            // The last Mindlasher arrives at 5 + 2 * 35s (83440). DBM 4.3.4
+            // uses a 95s timer for the return of Ozumat.
             _events.ScheduleEvent(EVENT_ENTER_PHASE_TWO, 1min + 36s);
         }
 
@@ -492,6 +488,7 @@ struct npc_ozumat_neptulon : public ScriptedAI
                 if (Creature* ozumat = _instance->GetCreature(DATA_OZUMAT))
                     ozumat->RemoveAurasDueToSpell(SPELL_BLIGHT_OF_OZUMAT);
 
+                _events.CancelEvent(EVENT_APPLY_KITE_PERIODIC);
                 _summons.DespawnEntry(NPC_OZUMAT_ADD_SPAWNER);
                 _events.ScheduleEvent(EVENT_TIDAL_SURGE_1, 2s + 500ms);
             }
@@ -522,7 +519,11 @@ struct npc_ozumat_neptulon : public ScriptedAI
                 summon->SetCorpseDelay(4);
                 summon->m_Events.AddEvent(new ChargeToWindowEvent(summon), summon->m_Events.CalculateTime(2 * IN_MILLISECONDS));
                 break;
+            case NPC_BLIGHT_OF_OZUMAT:
+                summon->DespawnOrUnsummon(30s);
+                break;
             case NPC_BLIGHT_BEAST:
+                summon->CastSpell(summon, SPELL_AURA_OF_DREAD, true);
                 summon->SetReactState(REACT_PASSIVE);
                 summon->SetDisableGravity(true);
                 summon->SendSetPlayHoverAnim(true);
@@ -607,9 +608,8 @@ struct npc_ozumat_neptulon : public ScriptedAI
                     _events.ScheduleEvent(EVENT_MAKE_OZUMAT_ATTACKABLE, 5s + 500ms);
                     break;
                 case EVENT_MAKE_OZUMAT_ATTACKABLE:
-                    if (!IsHeroic())
-                        if (Creature* ozumat = _instance->GetCreature(DATA_OZUMAT))
-                            ozumat->AI()->DoAction(ACTION_EXPOSE_OZUMAT);
+                    if (Creature* ozumat = _instance->GetCreature(DATA_OZUMAT))
+                        ozumat->AI()->DoAction(ACTION_EXPOSE_OZUMAT);
 
                     Talk(SAY_WATERS_CLEANSED_2);
                     Talk(SAY_ANNOUNCE_OZUMAT_VULNERABLE);
@@ -656,7 +656,8 @@ struct npc_ozumat_vicious_mindlasher : public ScriptedAI
     void JustEngagedWith(Unit* /*who*/) override
     {
         _events.ScheduleEvent(EVENT_BRAIN_SPIKE, 44s, 45s);
-        _events.ScheduleEvent(EVENT_VEIL_OF_SHADOW, 8s, 9s);
+        if (IsHeroic())
+            _events.ScheduleEvent(EVENT_VEIL_OF_SHADOW, 8s, 9s);
         _events.ScheduleEvent(EVENT_SHADOW_BOLT, 1ms);
     }
 
@@ -689,6 +690,9 @@ struct npc_ozumat_vicious_mindlasher : public ScriptedAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
     }
 
