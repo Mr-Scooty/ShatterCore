@@ -26,16 +26,11 @@
 #include "ScriptedCreature.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
+#include "SpellMgr.h"
 #include "SpellScript.h"
 
 namespace HallsOfOrigination::Trash
 {
-template<class AI>
-AI* GetNormalAI(Creature* creature)
-{
-    return creature->GetMap()->IsHeroic() ? nullptr : GetHallsOfOriginationAI<AI>(creature);
-}
-
 enum VaultSpells
 {
     SPELL_CLOBBER       = 77373,
@@ -248,7 +243,7 @@ struct npc_hoo_spatial_anomaly : public ScriptedAI
 
     void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason reason) override
     {
-        if (spell->Id == SPELL_ARCANE_BURST && reason == SPELL_FINISHED_SUCCESSFUL_CAST)
+        if (spell->Id == sSpellMgr->GetSpellIdForDifficulty(SPELL_ARCANE_BURST, me) && reason == SPELL_FINISHED_SUCCESSFUL_CAST)
         {
             me->RemoveAurasDueToSpell(SPELL_ARCANE_ENERGY);
             me->SetPower(POWER_ENERGY, 0);
@@ -262,7 +257,7 @@ class spell_hoo_arcane_energy : public AuraScript
 {
     bool Load() override
     {
-        return GetUnitOwner()->GetMapId() == 644 && !GetUnitOwner()->GetMap()->IsHeroic();
+        return GetUnitOwner()->GetMapId() == 644;
     }
 
     bool Validate(SpellInfo const* /*spell*/) override
@@ -286,12 +281,12 @@ class spell_hoo_arcane_energy : public AuraScript
     }
 };
 
-// 81013 - Arcane Barrage, 82382 - Energy Flux
+// 81013, 89863 - Arcane Barrage, 82382 - Energy Flux
 class spell_hoo_random_player : public SpellScript
 {
     bool Load() override
     {
-        return GetCaster()->GetMapId() == 644 && !GetCaster()->GetMap()->IsHeroic();
+        return GetCaster()->GetMapId() == 644;
     }
 
     void FilterTargets(std::list<WorldObject*>& targets)
@@ -397,7 +392,7 @@ struct npc_hoo_living_vine : public ScriptedAI
         {
             if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, [](Unit* unit)
                 {
-                    return unit->IsPlayer() && !unit->GetVehicle() && !unit->HasAura(SPELL_SQUEEZE);
+                    return unit->IsPlayer() && !unit->GetVehicle() && !unit->HasAura(sSpellMgr->GetSpellIdForDifficulty(SPELL_SQUEEZE, unit));
                 }))
                 DoCast(target, SPELL_SQUEEZE);
             _timer = 15s;
@@ -408,13 +403,13 @@ private:
     Milliseconds _timer = 0ms;
 };
 
-// 76026 - Squeeze. A player boards the vine for the stun's duration.
+// 76026, 91484 - Squeeze. A player boards the vine for the stun's duration.
 // Removing the stun early must release the player as well.
 class spell_hoo_squeeze : public AuraScript
 {
     bool Load() override
     {
-        return GetUnitOwner()->GetMapId() == 644 && !GetUnitOwner()->GetMap()->IsHeroic();
+        return GetUnitOwner()->GetMapId() == 644;
     }
 
     bool Validate(SpellInfo const* /*spell*/) override
@@ -590,19 +585,20 @@ private:
 
 void AddSC_halls_of_origination_trash()
 {
+    using namespace HallsOfOrigination;
     using namespace HallsOfOrigination::Trash;
-    RegisterCreatureAIWithFactory(npc_hoo_stone_trogg, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_hoo_spatial_flux, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_hoo_energy_flux, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_hoo_flux_animator, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_hoo_star_shard, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_hoo_spatial_anomaly, GetNormalAI);
+    RegisterHallsOfOriginationCreatureAI(npc_hoo_stone_trogg);
+    RegisterHallsOfOriginationCreatureAI(npc_hoo_spatial_flux);
+    RegisterHallsOfOriginationCreatureAI(npc_hoo_energy_flux);
+    RegisterHallsOfOriginationCreatureAI(npc_hoo_flux_animator);
+    RegisterHallsOfOriginationCreatureAI(npc_hoo_star_shard);
+    RegisterHallsOfOriginationCreatureAI(npc_hoo_spatial_anomaly);
     RegisterSpellScript(spell_hoo_arcane_energy);
     RegisterSpellScript(spell_hoo_random_player);
-    RegisterCreatureAIWithFactory(npc_hoo_lifewarden_nymph, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_hoo_living_vine, GetNormalAI);
+    RegisterHallsOfOriginationCreatureAI(npc_hoo_lifewarden_nymph);
+    RegisterHallsOfOriginationCreatureAI(npc_hoo_living_vine);
     RegisterSpellScript(spell_hoo_squeeze);
-    RegisterCreatureAIWithFactory(npc_hoo_seedling_pod, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_hoo_void_lord, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_hoo_void_seeker, GetNormalAI);
+    RegisterHallsOfOriginationCreatureAI(npc_hoo_seedling_pod);
+    RegisterHallsOfOriginationCreatureAI(npc_hoo_void_lord);
+    RegisterHallsOfOriginationCreatureAI(npc_hoo_void_seeker);
 }

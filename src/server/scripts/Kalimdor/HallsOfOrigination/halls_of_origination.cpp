@@ -60,15 +60,14 @@ struct npc_sun_touched_servant : public ScriptedAI
 
     void JustAppeared() override
     {
-        // The normal split protects the caster only while Disperse is running.
-        if (!IsHeroic())
-            me->SetUnkillable(false);
+        // Protect the caster from lethal damage only while Disperse is running.
+        me->SetUnkillable(false);
 
         if (me->GetEntry() == NPC_SUN_TOUCHED_SERVANT)
             return;
 
         DoCastSelf(me->GetEntry() == NPC_SUN_TOUCHED_SPRITE ? SPELL_PYROGENICS_SPRITE : SPELL_PYROGENICS_SPRITELING);
-        if (!IsHeroic() && me->IsSummon())
+        if (me->IsSummon())
             if (Player* player = me->SelectNearestPlayer(40.0f))
                 me->EngageWithTarget(player);
     }
@@ -82,8 +81,7 @@ struct npc_sun_touched_servant : public ScriptedAI
     {
         ScriptedAI::EnterEvadeMode(why);
         _events.Reset();
-        if (!IsHeroic())
-            _dispersed = false;
+        _dispersed = false;
     }
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
@@ -94,9 +92,8 @@ struct npc_sun_touched_servant : public ScriptedAI
         if (!_dispersed && me->HealthBelowPctDamaged(1, damage))
         {
             uint32 spellId = me->GetEntry() == NPC_SUN_TOUCHED_SERVANT ? SPELL_DISPERSE_SERVANT : SPELL_DISPERSE_SPRITE;
-            if (!IsHeroic())
-                me->InterruptNonMeleeSpells(true);
-            if (DoCastSelf(spellId, !IsHeroic()) != SPELL_CAST_OK && !IsHeroic())
+            me->InterruptNonMeleeSpells(true);
+            if (DoCastSelf(spellId, true) != SPELL_CAST_OK)
                 return;
 
             _dispersed = true;
@@ -112,7 +109,7 @@ struct npc_sun_touched_servant : public ScriptedAI
         if (!UpdateVictim())
             return;
 
-        if (!IsHeroic() && _dispersed)
+        if (_dispersed)
         {
             if (me->HasAura(SPELL_DISPERSE_SERVANT) || me->HasAura(SPELL_DISPERSE_SPRITE))
                 return;
@@ -841,12 +838,12 @@ struct go_hoo_the_makers_lift_controller : public GameObjectAI
     }
 };
 
-// 89571 - Temple Swiftstalker, Charged Shot
+// 89571, 94971 - Temple Swiftstalker, Charged Shot
 class spell_hoo_charged_shot : public SpellScript
 {
     bool Load() override
     {
-        return GetCaster()->GetMapId() == 644 && !GetCaster()->GetMap()->IsHeroic();
+        return GetCaster()->GetMapId() == 644;
     }
 
     void CountTargets(std::list<WorldObject*>& targets)
@@ -913,7 +910,7 @@ class spell_hoo_disperse : public AuraScript
     void HandleDeath(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         Unit* target = GetTarget();
-        if (!target->GetMap()->IsHeroic() && !GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired))
+        if (!GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired))
             return;
 
         target->CastSpell(target, SPELL_FLAME_DISPERSION);
