@@ -38,11 +38,12 @@ enum Spells
     SPELL_PAIN_AND_SUFFERING_DUMMY  = 93605,
     SPELL_WRACKING_PAIN             = 93720,
     SPELL_DARK_ARCHANGEL_FORM       = 93757,
-    SPELL_CALAMITY                  = 93812
+    SPELL_CALAMITY                  = 93812,
+    SPELL_CALAMITY_DAMAGE           = 93810
 };
 
-#define SPELL_STAY_OF_EXECUTION RAID_MODE<uint32>(93468, 93705)
-#define SPELL_PAIN_AND_SUFFERING RAID_MODE<uint32>(93581, 93712)
+#define SPELL_STAY_OF_EXECUTION DUNGEON_MODE<uint32>(93468, 93705)
+#define SPELL_PAIN_AND_SUFFERING DUNGEON_MODE<uint32>(93581, 93712)
 
 enum Texts
 {
@@ -91,7 +92,7 @@ struct boss_baron_ashbury : public BossAI
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
         instance->DoUpdateWorldState(WORLD_STATE_ID_PARDON_DENIED, 0);
 
-        events.ScheduleEvent(EVENT_ASPHYXIATE, IsHeroic() ? 20s + 500ms : 15s + 500ms);
+        events.ScheduleEvent(EVENT_ASPHYXIATE, IsHeroic() ? 18s : 15500ms);
         events.ScheduleEvent(EVENT_PAIN_AND_SUFFERING, 6s);
     }
 
@@ -99,7 +100,7 @@ struct boss_baron_ashbury : public BossAI
     {
         _JustDied();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WRACKING_PAIN);
+        ClearEncounterAuras();
         Talk(SAY_DEATH);
     }
 
@@ -108,13 +109,20 @@ struct boss_baron_ashbury : public BossAI
         _EnterEvadeMode();
         summons.DespawnAll();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WRACKING_PAIN);
+        ClearEncounterAuras();
         _DespawnAtEvade();
     }
 
-    void HealReceived(Unit* healer, uint32& /*heal*/) override
+    void ClearEncounterAuras()
     {
-        if (healer != me)
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_ASPHYXIATE_ROOT);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WRACKING_PAIN);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_CALAMITY_DAMAGE);
+    }
+
+    void HealReceived(Unit* healer, uint32& heal) override
+    {
+        if (!IsHeroic() || healer != me || !heal || !me->HasAura(SPELL_STAY_OF_EXECUTION))
             return;
 
         if (!instance->instance->GetWorldStateValue(WORLD_STATE_ID_PARDON_DENIED))
@@ -123,14 +131,18 @@ struct boss_baron_ashbury : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (me->HealthBelowPctDamaged(25, damage) && !_phaseTwoTriggered && IsHeroic())
-        {
-            events.CancelEvent(EVENT_PAIN_AND_SUFFERING);
-            events.CancelEvent(EVENT_ASPHYXIATE);
-            events.CancelEvent(EVENT_STAY_OF_EXECUTION);
+        if (!IsHeroic() || _phaseTwoTriggered || !damage || damage >= me->GetHealth()
+            || me->GetHealth() - damage > me->CountPctFromMaxHealth(25))
+            return;
+
+        _phaseTwoTriggered = true;
+        events.CancelEvent(EVENT_PAIN_AND_SUFFERING);
+        events.CancelEvent(EVENT_WRACKING_PAIN);
+        events.CancelEvent(EVENT_ASPHYXIATE);
+
+        // Never strand the party at 1 HP by replacing the pending Stay of Execution with Calamity.
+        if (!events.GetNextEventTime(EVENT_STAY_OF_EXECUTION))
             events.ScheduleEvent(EVENT_DARK_ARCHANGEL_FORM, 1ms);
-            _phaseTwoTriggered = true;
-        }
     }
 
     void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason reason) override
@@ -144,7 +156,7 @@ struct boss_baron_ashbury : public BossAI
 
         me->MakeInterruptable(false);
 
-        if (spell->Id == SPELL_STAY_OF_EXECUTION)
+        if (spell->Id == SPELL_STAY_OF_EXECUTION && !_phaseTwoTriggered)
         {
             me->SetReactState(REACT_AGGRESSIVE);
             me->resetAttackTimer();
@@ -170,29 +182,45 @@ struct boss_baron_ashbury : public BossAI
                     me->AttackStop();
                     me->SetReactState(REACT_PASSIVE);
                     me->StopMoving();
+                    // Asphyxiate, Pain and Suffering and Wracking Pain share a cooldown.
+                    // The category can still be locked on the tick a channel finishes.
+                    if (DoCastSelf(SPELL_ASPHYXIATE) == SPELL_FAILED_NOT_READY)
+                    {
+                        events.Repeat(200ms);
+                        return;
+                    }
                     Talk(SAY_ASPHYXIATE);
-                    DoCastSelf(SPELL_ASPHYXIATE);
                     events.CancelEvent(EVENT_PAIN_AND_SUFFERING);
-                    events.ScheduleEvent(EVENT_STAY_OF_EXECUTION, 7s);
-                    events.Repeat(47s);
+                    events.ScheduleEvent(EVENT_STAY_OF_EXECUTION, IsHeroic() ? 6100ms : 7s);
+                    events.Repeat(IsHeroic() ? 45s : 47s);
                     break;
                 case EVENT_STAY_OF_EXECUTION:
                     me->MakeInterruptable(true);
                     Talk(SAY_STAY_OF_EXECUTION);
                     Talk(SAY_ANNOUNCE_STAY_OF_EXECUTION);
                     DoCastSelf(SPELL_STAY_OF_EXECUTION);
+                    if (_phaseTwoTriggered)
+                        events.ScheduleEvent(EVENT_DARK_ARCHANGEL_FORM, 1ms);
                     break;
                 case EVENT_PAIN_AND_SUFFERING:
                     me->MakeInterruptable(true);
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 50.0f, true))
-                        DoCast(target, SPELL_PAIN_AND_SUFFERING);
+                    {
+                        if (DoCast(target, SPELL_PAIN_AND_SUFFERING) == SPELL_FAILED_NOT_READY)
+                        {
+                            me->MakeInterruptable(false);
+                            events.Repeat(500ms);
+                            break;
+                        }
+                    }
 
                     if (IsHeroic() && events.GetTimeUntilEvent(EVENT_ASPHYXIATE) > 15 * IN_MILLISECONDS)
                         events.ScheduleEvent(EVENT_WRACKING_PAIN, 8s + 100ms);
                     events.Repeat(23s);
                     break;
                 case EVENT_WRACKING_PAIN:
-                    DoCastAOE(SPELL_WRACKING_PAIN);
+                    if (DoCastAOE(SPELL_WRACKING_PAIN) == SPELL_FAILED_NOT_READY)
+                        events.Repeat(500ms);
                     break;
                 case EVENT_DARK_ARCHANGEL_FORM:
                     me->AttackStop();
@@ -204,6 +232,9 @@ struct boss_baron_ashbury : public BossAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
         DoMeleeAttackIfReady();
     }
@@ -215,28 +246,25 @@ class spell_ashbury_asphyxiate : public AuraScript
 {
     bool Validate(SpellInfo const* /*spellInfo*/) override
     {
-        return ValidateSpellInfo({ SPELL_ASPHYXIATE_ROOT });
+        return ValidateSpellInfo({ SPELL_ASPHYXIATE_ROOT, SPELL_ASPHYXIATE_DAMAGE });
     }
 
     void HandleTriggerSpell(AuraEffect const* aurEff)
     {
         PreventDefaultAction();
-        if (Unit* caster = GetCaster())
-        {
-            if (Unit* target = GetTarget())
-            {
-                uint32 triggerSpell = GetSpellInfo()->Effects[EFFECT_2].TriggerSpell;
-                uint64 damage = target->GetMaxHealth() / GetSpellInfo()->GetMaxTicks();
+        Unit* caster = GetCaster();
+        Unit* target = GetTarget();
+        uint32 ticks = aurEff->GetTotalTicks();
+        if (!caster || !target->IsAlive() || !ticks)
+            return;
 
-                if (damage >= target->GetHealth())
-                    damage = target->GetHealth() - 1;
+        if (aurEff->GetTickNumber() == 1)
+            target->CastSpell(target, SPELL_ASPHYXIATE_ROOT, true);
 
-                if (!target->HasAura(SPELL_ASPHYXIATE_ROOT))
-                    target->CastSpell(target, SPELL_ASPHYXIATE_ROOT, true);
-
-                target->CastSpell(target, triggerSpell, CastSpellExtraArgs(aurEff).SetOriginalCaster(caster->GetGUID()).AddSpellBP0(damage));
-            }
-        }
+        // Round up so a health total not divisible by six also reaches one on the last tick.
+        uint32 damage = std::min((target->GetMaxHealth() + ticks - 1) / ticks, target->GetHealth() - 1);
+        if (damage)
+            target->CastSpell(target, SPELL_ASPHYXIATE_DAMAGE, CastSpellExtraArgs(aurEff).SetOriginalCaster(caster->GetGUID()).AddSpellBP0(damage));
     }
 
     void Register() override
