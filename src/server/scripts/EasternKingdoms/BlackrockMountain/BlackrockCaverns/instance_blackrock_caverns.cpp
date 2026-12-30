@@ -139,7 +139,7 @@ class instance_blackrock_caverns : public InstanceMapScript
 
             void Update(uint32 diff) override
             {
-                if (instance->IsHeroic() || _lastRazAreaIndex != RAZ_AREA_INDEX_ROMOGG ||
+                if (_lastRazAreaIndex != RAZ_AREA_INDEX_ROMOGG ||
                     GetBossState(DATA_CORLA_HERALD_OF_TWILIGHT) != DONE)
                     return;
 
