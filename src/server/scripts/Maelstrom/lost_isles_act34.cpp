@@ -25,6 +25,7 @@
 #include "CombatAI.h"
 #include "GameObject.h"
 #include "GameObjectAI.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -344,10 +345,7 @@ public:
             for (Player* player : players)
             {
                 if (player->GetQuestStatus(QUEST_VOLCANOTH) == QUEST_STATUS_INCOMPLETE)
-                {
                     player->KilledMonsterCredit(NPC_VOLCANOTH_CREDIT);
-                    PhasingHandler::OnConditionChange(player); // 182 -> 183
-                }
             }
 
             me->SummonCreature(NPC_ERUPTION_BUNNY, me->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 30s);
@@ -1031,10 +1029,7 @@ public:
             if (Player* player = ObjectAccessor::GetPlayer(*me, _passengerGUID))
             {
                 if (player->GetQuestStatus(QUEST_WILD_MINE_CART_RIDE) == QUEST_STATUS_INCOMPLETE)
-                {
                     player->KilledMonsterCredit(NPC_MINE_CART_CREDIT);
-                    PhasingHandler::OnConditionChange(player); // 183 -> 184
-                }
                 player->ExitVehicle();
             }
             me->DespawnOrUnsummon(2000);
@@ -1642,6 +1637,12 @@ public:
             case QUEST_WILD_MINE_CART_RIDE:
                 if (status == QUEST_STATUS_NONE || status == QUEST_STATUS_FAILED || status == QUEST_STATUS_REWARDED)
                     CleanupOwnedCreatures(player, { NPC_MINE_CART_RIDE });
+                [[fallthrough]];
+            case QUEST_VOLCANOTH:
+                // Both handoffs change phase on completion, before reward.
+                // Reevaluate on abandon too so the original giver is visible.
+                if (status == QUEST_STATUS_COMPLETE || status == QUEST_STATUS_NONE || status == QUEST_STATUS_FAILED)
+                    PhasingHandler::OnConditionChange(player);
                 break;
             case QUEST_THE_SLAVE_PITS:
                 if (status == QUEST_STATUS_NONE || status == QUEST_STATUS_FAILED || status == QUEST_STATUS_REWARDED)
