@@ -259,7 +259,11 @@ extern int main(int argc, char** argv)
         }
     }
 
-    // Set signal handlers (this must be done before starting IoContext threads, because otherwise they would unblock and exit)
+    // A pending signal wait keeps run() alive. On early returns (including
+    // --update-databases-only), destroy the signal set before joining the pool.
+    std::shared_ptr<Trinity::ThreadPool> threadPool;
+
+    // Register the wait before starting the IoContext workers.
     boost::asio::signal_set signals(*ioContext, SIGINT, SIGTERM);
 #if TRINITY_PLATFORM == TRINITY_PLATFORM_WINDOWS
     signals.add(SIGBREAK);
@@ -271,7 +275,7 @@ extern int main(int argc, char** argv)
     if (numThreads < 1)
         numThreads = 1;
 
-    std::shared_ptr<Trinity::ThreadPool> threadPool = std::make_shared<Trinity::ThreadPool>(numThreads);
+    threadPool = std::make_shared<Trinity::ThreadPool>(numThreads);
 
     for (int i = 0; i < numThreads; ++i)
         threadPool->PostWork([ioContext]() { ioContext->run(); });
