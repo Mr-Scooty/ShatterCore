@@ -401,11 +401,12 @@ void LFGMgr::Update(uint32 diff)
 
     if (lastProposalId != m_lfgProposalId)
     {
-        // FIXME lastProposalId ? lastProposalId +1 ?
-        for (LfgProposalContainer::const_iterator itProposal = ProposalsStore.find(m_lfgProposalId); itProposal != ProposalsStore.end(); ++itProposal)
+        // Several queues can fill in one tick. UpdateProposal can erase the current proposal.
+        for (auto it = ProposalsStore.upper_bound(lastProposalId); it != ProposalsStore.end();)
         {
-            uint32 proposalId = itProposal->first;
-            LfgProposal& proposal = ProposalsStore[proposalId];
+            uint32 proposalId = it->first;
+            LfgProposal& proposal = it->second;
+            ++it;
 
             ObjectGuid guid;
             for (LfgProposalPlayerContainer::const_iterator itPlayers = proposal.players.begin(); itPlayers != proposal.players.end(); ++itPlayers)
