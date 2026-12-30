@@ -174,13 +174,10 @@ class instance_lost_city_of_the_tolvir : public InstanceMapScript
                             if (barim->IsAIEnabled())
                                 barim->AI()->JustSummoned(creature);
                         break;
+                    // Mines and visuals are summoned by vehicles and travelling
+                    // waves. Track them with Husam for encounter cleanup.
                     case NPC_TOLVIR_LAND_MINE:
                     case NPC_SHOCKWAVE_VISUAL:
-                        // The trap vehicle and the travelling wave, respectively,
-                        // summon these. Give the boss ownership of their cleanup.
-                        if (instance->IsHeroic())
-                            break;
-                        [[fallthrough]];
                     case NPC_TOLVIR_LAND_MINE_TARGET:
                         if (Creature* husam = GetCreature(DATA_GENERAL_HUSAM))
                             if (husam->IsAIEnabled())
