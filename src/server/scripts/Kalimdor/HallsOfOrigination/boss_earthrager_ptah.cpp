@@ -24,6 +24,7 @@
 #include "ScriptedCreature.h"
 #include "ScriptedMovement.h"
 #include "SpellAuraEffects.h"
+#include "SpellMgr.h"
 #include "SpellScript.h"
 #include "PassiveAI.h"
 #include "GridNotifiers.h"
@@ -91,7 +92,7 @@ enum Sounds
 
 struct boss_earthrager_ptah : public BossAI
 {
-    boss_earthrager_ptah(Creature* creature) : BossAI(creature, DATA_EARTHRAGER_PTAH), _hasDispersed(false), _summonCount(0), _summonsDeadCount(0) { }
+    boss_earthrager_ptah(Creature* creature) : BossAI(creature, DATA_EARTHRAGER_PTAH), _hasDispersed(false) { }
 
     void JustEngagedWith(Unit* who) override
     {
@@ -128,7 +129,7 @@ struct boss_earthrager_ptah : public BossAI
 
     void SpellHitTarget(WorldObject* target, SpellInfo const* spell) override
     {
-        if (!IsHeroic() && spell->Id == SPELL_EARTH_SPIKE)
+        if (spell->Id == sSpellMgr->GetSpellIdForDifficulty(SPELL_EARTH_SPIKE, me))
             PauseChaseForKnockback(me, target, scheduler);
     }
 
@@ -143,26 +144,10 @@ struct boss_earthrager_ptah : public BossAI
             EnterDispersePhase();
     }
 
-    void DoAction(int32 action) override
-    {
-        if (!IsHeroic() || action != ACTION_PTAH_ADD_DIED)
-            return;
-
-        _summonsDeadCount++;
-        if (_summonsDeadCount == _summonCount)
-            ExitDispersePhase();
-    }
-
     void EngageSandstormAdd(Creature* add)
     {
         if (!add->IsAIEnabled())
             return;
-
-        if (IsHeroic())
-        {
-            add->AI()->DoZoneInCombat();
-            return;
-        }
 
         // Use the encounter's targeting range. Zone-wide zero threat can
         // send an entire wave after a rider still at the camel pens.
@@ -179,12 +164,11 @@ struct boss_earthrager_ptah : public BossAI
         {
             case NPC_DUSTBONE_HORROR:
             case NPC_JEWELED_SCARAB:
-                summon->SetReactState(!IsHeroic() && me->HasAura(SPELL_PTAH_EXPLOSION) ? REACT_AGGRESSIVE : REACT_PASSIVE);
+                summon->SetReactState(me->HasAura(SPELL_PTAH_EXPLOSION) ? REACT_AGGRESSIVE : REACT_PASSIVE);
                 EngageSandstormAdd(summon);
                 _addGUIDs.push_back(summon->GetGUID());
-                _summonCount++;
                 break;
-            case NPC_TUMULTOUS_EARTHSTORM:
+            case NPC_TUMULTUOUS_EARTHSTORM:
                 summon->m_Events.AddEventAtOffset([summon]()
                 {
                     summon->CastSpell(summon, SPELL_CONSUME);
@@ -241,8 +225,7 @@ struct boss_earthrager_ptah : public BossAI
 
                     if (IsHeroic())
                         events.ScheduleEvent(EVENT_TUMULTUOUS_SAND_STORM, 2s + 500ms, 0, PHASE_EARTHSTORM);
-                    else
-                        events.ScheduleEvent(EVENT_CHECK_EARTHSTORM, 500ms, 0, PHASE_EARTHSTORM);
+                    events.ScheduleEvent(EVENT_CHECK_EARTHSTORM, 500ms, 0, PHASE_EARTHSTORM);
                     break;
                 case EVENT_CHECK_EARTHSTORM:
                     // The horrors appear immediately, but scarabs can take six seconds to
@@ -283,8 +266,7 @@ struct boss_earthrager_ptah : public BossAI
         DoCast(me, SPELL_SANDSTORM);
         instance->SetData(DATA_SUMMON_SANDSTORM_ADDS, IN_PROGRESS);
 
-        if (!IsHeroic())
-            events.Reset();
+        events.Reset();
         events.SetPhase(PHASE_EARTHSTORM);
         events.ScheduleEvent(EVENT_PTAH_EXPLODE, 6s, 0, PHASE_EARTHSTORM);
         events.ScheduleEvent(EVENT_QUICKSAND, 10s, 0, PHASE_EARTHSTORM);
@@ -292,11 +274,9 @@ struct boss_earthrager_ptah : public BossAI
 
     void ExitDispersePhase()
     {
-        if (!IsHeroic())
-        {
-            events.Reset();
-            summons.DespawnEntry(NPC_QUICKSAND);
-        }
+        events.Reset();
+        summons.DespawnEntry(NPC_QUICKSAND);
+        summons.DespawnEntry(NPC_TUMULTUOUS_EARTHSTORM);
         me->RemoveAurasDueToSpell(SPELL_PTAH_EXPLOSION);
         me->GetMap()->SetZoneWeather(AREA_TOMB_OF_THE_EARTHRAGER, WEATHER_STATE_FOG, 0.0f);
         me->SetReactState(REACT_AGGRESSIVE);
@@ -309,8 +289,6 @@ struct boss_earthrager_ptah : public BossAI
     }
 
     bool _hasDispersed;
-    uint8 _summonCount;
-    uint8 _summonsDeadCount;
     GuidVector _addGUIDs;
 };
 
