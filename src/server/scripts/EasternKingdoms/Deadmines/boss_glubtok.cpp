@@ -99,7 +99,8 @@ enum Fists
 
 enum Data
 {
-    DATA_CURRENT_BLOSSOM = 1
+    DATA_CURRENT_BLOSSOM         = 1,
+    GAME_EVENT_READY_FOR_RAIDING = 28026
 };
 
 Position const leftSideDistanceCheck = { -210.840f, -443.449f, 61.179f };
@@ -151,9 +152,11 @@ struct boss_glubtok : public BossAI
         Talk(SAY_AGGRO);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
         events.SetPhase(PHASE_1);
+        if (IsHeroic())
+            instance->TriggerGameEvent(GAME_EVENT_READY_FOR_RAIDING);
+
         // Two seconds to cast, then ten seconds of empowered melee before Blink.
-        if (!IsHeroic())
-            events.ScheduleEvent(EVENT_ELEMENTAL_FISTS, 4s, 0, PHASE_1);
+        events.ScheduleEvent(EVENT_ELEMENTAL_FISTS, 4s, 0, PHASE_1);
         events.ScheduleEvent(EVENT_BLINK, 16s, 18s, 0, PHASE_1);
     }
 
@@ -188,7 +191,7 @@ struct boss_glubtok : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (me->HealthBelowPctDamaged(50, damage) && !events.IsInPhase(PHASE_2) && !_defeated)
+        if (events.IsInPhase(PHASE_1) && int64(me->GetHealth()) - damage <= me->CountPctFromMaxHealth(50))
         {
             events.SetPhase(PHASE_2);
             me->SetReactState(REACT_PASSIVE);
