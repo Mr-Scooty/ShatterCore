@@ -1054,8 +1054,7 @@ class spell_q14112_14145_chum_the_water: public SpellScriptLoader
 enum RedSnapperVeryTasty
 {
     ITEM_RED_SNAPPER             = 23614,
-    SPELL_CAST_NET               = 29866,
-    SPELL_FISHED_UP_MURLOC       = 29869
+    SPELL_FISHED_UP_MURLOC       = 49214 // New Summon Test - Angry Murloc (17102)
 };
 
 class spell_q9452_cast_net: public SpellScriptLoader
@@ -1065,6 +1064,11 @@ class spell_q9452_cast_net: public SpellScriptLoader
 
         class spell_q9452_cast_net_SpellScript : public SpellScript
         {
+            bool Validate(SpellInfo const* /*spellInfo*/) override
+            {
+                return ValidateSpellInfo({ SPELL_FISHED_UP_MURLOC });
+            }
+
             bool Load() override
             {
                 return GetCaster()->GetTypeId() == TYPEID_PLAYER;
