@@ -16,6 +16,7 @@
 */
 
 #include "shadowfang_keep.h"
+#include "Containers.h"
 #include "ObjectMgr.h"
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
@@ -96,11 +97,12 @@ enum Spells
 
 struct boss_baron_silverlaine : public BossAI
 {
-    boss_baron_silverlaine(Creature* creature) : BossAI(creature, DATA_BARON_SILVERLAINE), _summonedSpiritCounter(0) { }
+    boss_baron_silverlaine(Creature* creature) : BossAI(creature, DATA_BARON_SILVERLAINE) { }
 
-    void InitializeAI() override
+    void Reset() override
     {
-        // Initialize the summon spells that we are going to use in this encounter
+        _Reset();
+        _nextSpiritHealthPct = IsHeroic() ? 90 : 70;
         _worgenSummonSpells =
         {
             SPELL_SUMMON_SPIRIT_OF_WOLF_MASTER_NANDOS_DUMMY,
@@ -109,7 +111,7 @@ struct boss_baron_silverlaine : public BossAI
             SPELL_SUMMON_SPIRIT_OF_RETHILGORE_DUMMY
         };
 
-        Trinity::Containers::RandomResize(_worgenSummonSpells, IsHeroic() ? 3 : 2);
+        Trinity::Containers::RandomShuffle(_worgenSummonSpells);
     }
 
     void JustEngagedWith(Unit* who) override
@@ -141,10 +143,9 @@ struct boss_baron_silverlaine : public BossAI
     void EnterEvadeMode(EvadeReason /*why*/) override
     {
         _EnterEvadeMode();
-        summons.DespawnAll();
-        instance->SetBossState(DATA_BARON_SILVERLAINE, FAIL);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         DespawnWorgenSpirits();
+        summons.DespawnAll();
         _DespawnAtEvade();
     }
 
@@ -187,36 +188,14 @@ struct boss_baron_silverlaine : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (IsHeroic())
+        if (!damage || damage >= me->GetHealth())
+            return;
+
+        // Queue a separate cast for each threshold crossed, including by a single hit.
+        while (_nextSpiritHealthPct && me->GetHealth() - damage <= me->CountPctFromMaxHealth(_nextSpiritHealthPct))
         {
-            if (me->HealthBelowPctDamaged(90, damage) && _summonedSpiritCounter == 0)
-            {
-                events.ScheduleEvent(EVENT_SUMMON_WORGEN_SPIRIT, 1ms);
-                ++_summonedSpiritCounter;
-            }
-            else if (me->HealthBelowPctDamaged(60, damage) && _summonedSpiritCounter == 1)
-            {
-                events.ScheduleEvent(EVENT_SUMMON_WORGEN_SPIRIT, 1ms);
-                ++_summonedSpiritCounter;
-            }
-            else if (me->HealthBelowPctDamaged(30, damage) && _summonedSpiritCounter == 2)
-            {
-                events.ScheduleEvent(EVENT_SUMMON_WORGEN_SPIRIT, 1ms);
-                ++_summonedSpiritCounter;
-            }
-        }
-        else
-        {
-            if (me->HealthBelowPctDamaged(75, damage) && _summonedSpiritCounter == 0)
-            {
-                events.ScheduleEvent(EVENT_SUMMON_WORGEN_SPIRIT, 1ms);
-                ++_summonedSpiritCounter;
-            }
-            else if (me->HealthBelowPctDamaged(35, damage) && _summonedSpiritCounter == 1)
-            {
-                events.ScheduleEvent(EVENT_SUMMON_WORGEN_SPIRIT, 1ms);
-                ++_summonedSpiritCounter;
-            }
+            events.ScheduleEvent(EVENT_SUMMON_WORGEN_SPIRIT, 1ms);
+            _nextSpiritHealthPct -= IsHeroic() ? 30 : 35;
         }
     }
 
@@ -244,9 +223,10 @@ struct boss_baron_silverlaine : public BossAI
                     break;
                 case EVENT_SUMMON_WORGEN_SPIRIT:
                 {
-                    int32 bp0 = _worgenSummonSpells.front();
-                    _worgenSummonSpells.erase(_worgenSummonSpells.begin());
-                    DoCastAOE(SPELL_SUMMON_WORGEN_SPIRIT, CastSpellExtraArgs().AddSpellBP0(bp0));
+                    if (DoCastAOE(SPELL_SUMMON_WORGEN_SPIRIT, CastSpellExtraArgs().AddSpellBP0(_worgenSummonSpells.back())) == SPELL_CAST_OK)
+                        _worgenSummonSpells.pop_back();
+                    else
+                        events.Repeat(500ms);
                     break;
                 }
                 default:
@@ -259,7 +239,7 @@ struct boss_baron_silverlaine : public BossAI
     }
 private:
     std::vector<uint32> _worgenSummonSpells;
-    uint8 _summonedSpiritCounter;
+    uint8 _nextSpiritHealthPct = 0;
 };
 
 struct npc_sfk_worgen_spirit : public ScriptedAI
@@ -315,6 +295,7 @@ struct npc_sfk_worgen_spirit : public ScriptedAI
     void JustSummoned(Creature* summon) override
     {
         _summons.Summon(summon);
+        DoZoneInCombat(summon);
     }
 
     void DoAction(int32 action) override
@@ -358,14 +339,15 @@ struct npc_sfk_worgen_spirit : public ScriptedAI
                     _events.Repeat(14s);
                     break;
                 case EVENT_SPECTRAL_RUSH:
-                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 45.f, true, false))
+                    if (Unit* target = SelectTarget(SELECT_TARGET_MAXDISTANCE, 0, FarthestTargetSelector(me, 45.0f, true, true)))
                         DoCast(target, SPELL_SPECTRAL_RUSH);
                     else
                         DoCastVictim(SPELL_SPECTRAL_RUSH);
                     _events.Repeat(11s);
                     break;
                 case EVENT_SOUL_DRAIN:
-                    DoCastVictim(SPELL_SOUL_DRAIN);
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 40.0f, true))
+                        DoCast(target, SPELL_SOUL_DRAIN);
                     _events.Repeat(13s);
                     break;
                 default:
