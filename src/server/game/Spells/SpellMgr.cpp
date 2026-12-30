@@ -3497,6 +3497,13 @@ void SpellMgr::LoadSpellInfoCorrections()
         spellInfo->AttributesEx3 |= SPELL_ATTR3_DOT_STACKING_RULE;
     });
 
+    // See Coldridge Tunnel Rocks has no party radius. Only the player who
+    // turned in A Trip to Ironforge should see the cave-in.
+    ApplySpellFix({ 70042 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->Effects[EFFECT_0].Effect = SPELL_EFFECT_APPLY_AURA;
+    });
+
     ApplySpellFix({
         51798, // Brewfest - Relay Race - Intro - Quest Complete
         47134  // Quest Complete

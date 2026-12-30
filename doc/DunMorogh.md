@@ -9,7 +9,7 @@ Start a level 1 dwarf and a level 1 gnome with GM mode off. Each character sees 
 | Coldridge Pass | 24469, 24470, 24471, 24473 | Kill the Rockjaws and use Sten's kit on four different wounded mountaineers. Each should get up, thank you and move away. Head to Jona in Anvilmar. |
 | Anvilmar | 24474, 24477, 24475, 24486, 24487 | Collect the three casks, artifacts, boar meat and wolf hides. Pick up the class rune at level 3. Check the handoff to Grelin. |
 | Whitebeard's camp | 3361, 24489, 182, 218 | Retrieve the belongings, listen at three separate camps and clear the cave. Check credit for Grik'nir, his servants and the elemental. |
-| Back to Anvilmar | 24490, 24491, 24492, 24493 | Follow the gyro. Try leaving and returning before delivering the supplies. Take Jona's message while packing or once the items are collected. Check Milo's flight, landing and handoff in Kharanos. |
+| Back to Anvilmar | 24490, 24491, 24492, 24493 | Watch for the cave-in when reporting to Hands. Try leaving and returning before delivering the supplies. Take Jona's message while packing or once the items are collected. Check Milo's flight, landing and handoff in Kharanos. |
 
 ## Gnomeregan and New Tinkertown
 
