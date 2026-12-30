@@ -88,19 +88,15 @@ void LfgGroupData::SetDungeon(uint32 dungeon)
     m_Dungeon = dungeon;
 }
 
-void LfgGroupData::SetQueueOrigins(LfgGroupsMap origins, ObjectGuid continuingGroup)
+void LfgGroupData::SetQueueOrigin(ObjectGuid player, ObjectGuid party, uint32 randomId)
 {
-    // On a refill the proposal lists the survivors as one group even
-    // though they may originally have queued separately.
-    for (auto& [player, origin] : origins)
-    {
-        if (!origin)
-            origin = player;
-        else if (origin == continuingGroup)
-            if (auto itr = m_QueueOrigins.find(player); itr != m_QueueOrigins.end())
-                origin = itr->second;
-    }
-    m_QueueOrigins.swap(origins);
+    m_QueueOrigins[player] = { party ? party : player, randomId };
+}
+
+LfgGroupData::QueueOrigin const* LfgGroupData::GetQueueOrigin(ObjectGuid player) const
+{
+    auto itr = m_QueueOrigins.find(player);
+    return itr != m_QueueOrigins.end() ? &itr->second : nullptr;
 }
 
 uint8 LfgGroupData::GetLuckOfTheDrawStacks(ObjectGuid player) const
@@ -111,7 +107,7 @@ uint8 LfgGroupData::GetLuckOfTheDrawStacks(ObjectGuid player) const
 
     uint8 stacks = 0;
     for (auto const& member : m_QueueOrigins)
-        if (member.second != itr->second && ++stacks == 3)
+        if (member.second.party != itr->second.party && ++stacks == 3)
             break;
     return stacks;
 }

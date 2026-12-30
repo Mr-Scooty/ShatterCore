@@ -31,6 +31,7 @@
 #include "InstanceScript.h"
 #include "InstancePackets.h"
 #include "InstanceSaveMgr.h"
+#include "LFGMgr.h"
 #include "Log.h"
 #include "MapManager.h"
 #include "MiscPackets.h"
@@ -2642,7 +2643,7 @@ Map::EnterState InstanceMap::CannotEnter(Player* player)
 
     // cannot enter if player is permanent saved to a different instance id
     // (Raid Finder groups route by group bind - the player's own save does not apply)
-    if (!(player->GetGroup() && player->GetGroup()->isLFRGroup()))
+    if (!(player->GetGroup() && player->GetGroup()->isLFRGroup()) && !sLFGMgr->IsRandomHeroic(player, GetId(), GetDifficulty()))
         if (InstancePlayerBind* playerBind = player->GetBoundInstance(GetId(), GetDifficulty()))
             if (playerBind->perm && playerBind->save)
                 if (playerBind->save->GetInstanceId() != GetInstanceId())
@@ -2672,12 +2673,10 @@ bool InstanceMap::AddPlayerToMap(Player* player)
 
     ASSERT(mapSave);
 
-    // check for existing instance binds
-    // Raid Finder groups ignore the player's own binds entirely: route/bind by
-    // the group save only and never player-bind (no perm bind, no pending bind)
-    bool const isLFRGroup = group && group->isLFRGroup();
+    // Raid Finder and random heroic players use the group's instance without a personal bind.
+    bool const ignorePersonalSave = (group && group->isLFRGroup()) || sLFGMgr->IsRandomHeroic(player, GetId(), GetDifficulty());
 
-    InstancePlayerBind* playerBind = isLFRGroup ? nullptr : player->GetBoundInstance(GetId(), GetDifficulty());
+    InstancePlayerBind* playerBind = ignorePersonalSave ? nullptr : player->GetBoundInstance(GetId(), GetDifficulty());
     if (playerBind && playerBind->perm)
     {
         // cannot enter other instances if bound permanently
@@ -2719,7 +2718,7 @@ bool InstanceMap::AddPlayerToMap(Player* player)
                 }
                 // if the group/leader is permanently bound to the instance
                 // players also become permanently bound when they enter
-                if (groupBind->perm && !isLFRGroup)
+                if (groupBind->perm && !ignorePersonalSave)
                 {
                     WorldPackets::Instance::PendingRaidLock pendingRaidLock;
                     pendingRaidLock.TimeUntilLock = 60000;
@@ -2754,6 +2753,9 @@ bool InstanceMap::AddPlayerToMap(Player* player)
 
     // this will acquire the same mutex so it cannot be in the previous block
     Map::AddPlayerToMap(player);
+
+    if (!player->m_InstanceValid && group && group->isLFGGroup() && sLFGMgr->inLfgDungeonMap(group->GetGUID(), GetId(), GetDifficulty()))
+        player->m_InstanceValid = player->CheckInstanceValidity(false);
 
     if (i_data)
         i_data->OnPlayerEnter(player);
@@ -2903,7 +2905,7 @@ void InstanceMap::PermBindAllPlayers()
     {
         Player* player = itr->GetSource();
         // never instance bind GMs with GM mode enabled
-        if (player->IsGameMaster())
+        if (player->IsGameMaster() || sLFGMgr->IsRandomHeroic(player, GetId(), GetDifficulty()))
             continue;
 
         InstancePlayerBind* bind = player->GetBoundInstance(save->GetMapId(), save->GetDifficulty());

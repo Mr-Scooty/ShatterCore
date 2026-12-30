@@ -22,6 +22,7 @@
 #include "DBCStores.h"
 #include "Group.h"
 #include "InstanceSaveMgr.h"
+#include "LFGMgr.h"
 #include "Log.h"
 #include "Map.h"
 #include "ObjectMgr.h"
@@ -162,11 +163,13 @@ Map* MapManager::CreateMap(uint32 mapId, Player* player, uint32 loginInstanceId 
     }
     else if (entry->IsDungeon())
     {
-        // Raid Finder groups route purely by the group bind - the player's own
-        // (possibly permanent guild) save must never be used or touched
-        bool const isLFRGroup = player->GetGroup() && player->GetGroup()->isLFRGroup();
+        // Raid Finder and random heroics leave existing personal saves intact.
+        Group* group = player->GetGroup();
+        Difficulty difficulty = player->GetDifficulty(entry->IsRaid());
+        bool const randomHeroic = sLFGMgr->IsRandomHeroic(player, mapId, difficulty);
+        bool const ignorePersonalSave = randomHeroic || (group && group->isLFRGroup());
 
-        InstancePlayerBind* pBind = isLFRGroup ? nullptr : player->GetBoundInstance(mapId, player->GetDifficulty(entry->IsRaid()));
+        InstancePlayerBind* pBind = ignorePersonalSave ? nullptr : player->GetBoundInstance(mapId, difficulty);
         InstanceSave* pSave = pBind ? pBind->save : nullptr;
 
         // priority:
@@ -176,6 +179,10 @@ Map* MapManager::CreateMap(uint32 mapId, Player* player, uint32 loginInstanceId 
         // 4. player's current bind
         if (!pBind || !pBind->perm)
         {
+            InstanceGroupBind* groupBind = group ? group->GetBoundInstance(entry) : nullptr;
+            if (randomHeroic && groupBind)
+                pSave = groupBind->save;
+
             if (loginInstanceId) // if the player has a saved instance id on login, we either use this instance or relocate him out (return null)
             {
                 map = FindMap_i(mapId, loginInstanceId);
@@ -187,20 +194,12 @@ Map* MapManager::CreateMap(uint32 mapId, Player* player, uint32 loginInstanceId 
                 return map;
             }
 
-            InstanceGroupBind* groupBind = nullptr;
-            Group* group = player->GetGroup();
-            // use the player's difficulty setting (it may not be the same as the group's)
-            if (group)
+            if (groupBind)
             {
-                groupBind = group->GetBoundInstance(entry);
-                if (groupBind)
-                {
-                    // solo saves should be reset when entering a group's instance
-                    // (never touch the player's save when joining a Raid Finder run)
-                    if (!isLFRGroup)
-                        player->UnbindInstance(mapId, player->GetDifficulty(entry->IsRaid()));
-                    pSave = groupBind->save;
-                }
+                if (!ignorePersonalSave)
+                    player->UnbindInstance(mapId, difficulty);
+
+                pSave = groupBind->save;
             }
         }
         if (pSave)

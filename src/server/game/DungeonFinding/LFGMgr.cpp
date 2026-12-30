@@ -44,6 +44,8 @@
 
 namespace lfg
 {
+constexpr uint32 RANDOM_CATACLYSM_HEROIC = 301;
+
 LFGDungeonData::LFGDungeonData(LFGDungeonEntry const* dbc) : id(dbc->ID), name(dbc->Name), map(dbc->MapID),
     type(dbc->TypeID), expansion(dbc->ExpansionLevel), group(dbc->Group_ID),
     minlevel(dbc->MinLevel), maxlevel(dbc->Maxlevel), difficulty(Difficulty(dbc->DifficultyID)),
@@ -63,6 +65,15 @@ bool LFGDungeonData::TracksQueueOrigins() const
         case 311: // The Vortex Pinnacle
         case 312: // Lost City of the Tol'vir
             return difficulty == DUNGEON_DIFFICULTY_NORMAL;
+        default:
+            return IsCataclysmHeroic();
+    }
+}
+
+bool LFGDungeonData::IsCataclysmHeroic() const
+{
+    switch (id)
+    {
         case 319: // The Vortex Pinnacle
         case 320: // The Stonecore
         case 321: // Halls of Origination
@@ -105,6 +116,9 @@ void LFGMgr::_LoadFromDB(Field* fields, ObjectGuid guid)
     if (!dungeon || !state)
         return;
 
+    // lfg_data stores the ID without the type bits used in proposals.
+    if (LFGDungeonData const* entry = GetLFGDungeon(dungeon))
+        dungeon = entry->Entry();
     SetDungeon(guid, dungeon);
 
     switch (state)
@@ -118,11 +132,10 @@ void LFGMgr::_LoadFromDB(Field* fields, ObjectGuid guid)
     }
 }
 
-void LFGMgr::_SaveToDB(ObjectGuid guid, uint32 db_guid)
+void LFGMgr::_SaveToDB(Group const& party)
 {
-    if (!guid.IsGroup())
-        return;
-
+    ObjectGuid guid = party.GetGUID();
+    uint32 db_guid = party.GetDbStoreId();
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
 
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_LFG_DATA);
@@ -134,6 +147,12 @@ void LFGMgr::_SaveToDB(ObjectGuid guid, uint32 db_guid)
     stmt->setUInt32(1, GetDungeon(guid));
     stmt->setUInt32(2, GetState(guid));
     trans->Append(stmt);
+
+    LfgGroupData const& group = GroupsStore.at(guid);
+    for (Group::MemberSlot const& member : party.GetMemberSlots())
+        if (auto const* origin = group.GetQueueOrigin(member.guid))
+            trans->PAppend("UPDATE group_member SET roles = %u, lfgQueueOrigin = " UI64FMTD ", lfgRandomDungeon = %u WHERE guid = %u AND memberGuid = %u",
+                member.roles, origin->party.GetRawValue(), origin->randomId, db_guid, member.guid.GetCounter());
 
     CharacterDatabase.CommitTransaction(trans);
 }
@@ -581,7 +600,7 @@ void LFGMgr::JoinLfg(Player* player, uint8 roles, LfgDungeonSet& dungeons, const
                 dungeons = GetDungeonsByRandom(rDungeonId);
 
             // if we have lockmap then there are no compatible dungeons
-            GetCompatibleDungeons(dungeons, players, joinData.lockmap, isContinue);
+            GetCompatibleDungeons(dungeons, players, joinData.lockmap, isContinue, rDungeonId);
             if (dungeons.empty())
                 joinData.result = grp ? LFG_JOIN_INTERNAL_ERROR : LFG_JOIN_NOT_MEET_REQS;
         }
@@ -874,7 +893,7 @@ void LFGMgr::UpdateRoleCheck(ObjectGuid gguid, ObjectGuid guid /* = ObjectGuid::
    @param[in]     players Set of players to check their dungeon restrictions
    @param[out]    lockMap Map of players Lock status info of given dungeons (Empty if dungeons is not empty)
 */
-void LFGMgr::GetCompatibleDungeons(LfgDungeonSet& dungeons, GuidSet const& players, LfgLockPartyMap& lockMap, bool isContinue)
+void LFGMgr::GetCompatibleDungeons(LfgDungeonSet& dungeons, GuidSet const& players, LfgLockPartyMap& lockMap, bool isContinue, uint32 randomId)
 {
     lockMap.clear();
 
@@ -883,7 +902,12 @@ void LFGMgr::GetCompatibleDungeons(LfgDungeonSet& dungeons, GuidSet const& playe
     for (GuidSet::const_iterator it = players.begin(); it != players.end() && !dungeons.empty(); ++it)
     {
         ObjectGuid guid = (*it);
-        LfgLockMap const& cachedLockMap = GetLockedDungeons(guid);
+        uint32 selected = randomId;
+        if (isContinue)
+            if (auto const* origin = GroupsStore[GetGroup(guid)].GetQueueOrigin(guid))
+                selected = origin->randomId;
+
+        LfgLockMap const& cachedLockMap = GetLockedDungeons(guid, selected);
         Player* player = ObjectAccessor::FindConnectedPlayer(guid);
         for (LfgLockMap::const_iterator it2 = cachedLockMap.begin(); it2 != cachedLockMap.end() && !dungeons.empty(); ++it2)
         {
@@ -1092,21 +1116,30 @@ void LFGMgr::MakeNewGroup(LfgProposal const& proposal)
     SetDungeon(gguid, dungeon->Entry());
     SetState(gguid, LFG_STATE_DUNGEON);
 
-    // The bonus depends on who the finder matched together, independently
-    // of the random-dungeon reward and cooldown.
+    // The bonus depends on the original parties, the lockout on each member's choice.
     if (dungeon->TracksQueueOrigins())
     {
-        LfgGroupsMap origins;
-        for (auto const& [member, data] : proposal.players)
-            if (grp->IsMember(member))
-                origins.emplace(member, data.group);
+        // A new group inherits its leader's saved instances. Keep the personal
+        // save intact, but never start a new heroic in that old instance.
+        if (proposal.isNew && dungeon->IsCataclysmHeroic())
+            grp->UnbindInstance(dungeon->map, dungeon->difficulty);
 
-        GroupsStore[gguid].SetQueueOrigins(std::move(origins), proposal.isNew ? ObjectGuid::Empty : proposal.group);
+        LfgGroupData& data = GroupsStore[gguid];
+        for (auto const& [member, applicant] : proposal.players)
+        {
+            // On a refill, survivors appear as one party even when they queued separately.
+            if (!grp->IsMember(member) || (!proposal.isNew && applicant.group == gguid && data.GetQueueOrigin(member)))
+                continue;
+
+            LfgDungeonSet const& choices = GetSelectedDungeons(member);
+            LFGDungeonData const* choice = choices.size() == 1 ? GetLFGDungeon(*choices.begin()) : nullptr;
+            data.SetQueueOrigin(member, applicant.group, choice && choice->type == LFG_TYPE_RANDOM ? choice->id : 0);
+        }
         if (!proposal.isNew)
             RefreshLuckOfTheDraw(gguid);
     }
 
-    _SaveToDB(gguid, grp->GetDbStoreId());
+    _SaveToDB(*grp);
 
     // Update group info
     grp->SendUpdate();
@@ -1457,6 +1490,18 @@ void LFGMgr::TeleportPlayer(Player* player, bool out, bool fromOpcode /*= false*
 
     LfgTeleportResult error = LFG_TELEPORT_RESULT_NONE;
 
+    // A second run can start while players are still inside the previous copy.
+    // Resolve the new instance on worldport ack and only follow members in that copy.
+    auto inAssignedDungeon = [dungeon, group](Player* member)
+    {
+        if (member->GetMapId() != dungeon->map)
+            return false;
+        if (!dungeon->IsCataclysmHeroic())
+            return true;
+        InstanceGroupBind const* bind = group->GetBoundInstance(dungeon->difficulty, dungeon->map);
+        return bind && bind->save && bind->save->GetInstanceId() == member->GetInstanceId();
+    };
+
     if (!player->IsAlive())
         error = LFG_TELEPORT_RESULT_DEAD;
     else if (player->IsFalling() || player->HasUnitState(UNIT_STATE_JUMPING))
@@ -1469,7 +1514,7 @@ void LFGMgr::TeleportPlayer(Player* player, bool out, bool fromOpcode /*= false*
         error = LFG_TELEPORT_RESULT_IMMUNE_TO_SUMMONS;
     else if (player->HasAura(9454)) // check Freeze debuff
         error = LFG_TELEPORT_RESULT_NO_RETURN_LOCATION;
-    else if (player->GetMapId() != uint32(dungeon->map))  // Do not teleport players in dungeon to the entrance
+    else if (!inAssignedDungeon(player))
     {
         uint32 mapid = dungeon->map;
         float x = dungeon->x;
@@ -1483,7 +1528,7 @@ void LFGMgr::TeleportPlayer(Player* player, bool out, bool fromOpcode /*= false*
             for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
             {
                 Player* plrg = itr->GetSource();
-                if (plrg && plrg != player && plrg->GetMapId() == uint32(dungeon->map))
+                if (plrg && plrg != player && inAssignedDungeon(plrg))
                 {
                     mapid = plrg->GetMapId();
                     x = plrg->GetPositionX();
@@ -1513,7 +1558,8 @@ void LFGMgr::TeleportPlayer(Player* player, bool out, bool fromOpcode /*= false*
             player->CleanupAfterTaxiFlight();
         }
 
-        if (!player->TeleportTo(mapid, x, y, z, orientation))
+        TeleportToOptions options = player->GetMapId() == mapid ? TELE_TO_FORCE_FAR : TELE_TO_NONE;
+        if (!player->TeleportTo(mapid, x, y, z, orientation, options))
             error = LFG_TELEPORT_RESULT_NO_RETURN_LOCATION;
     }
     else
@@ -1557,6 +1603,9 @@ void LFGMgr::FinishDungeon(ObjectGuid gguid, const uint32 dungeonId, Map const* 
     }
 
     SetState(gguid, LFG_STATE_FINISHED_DUNGEON);
+    if (GroupsStore[gguid].HasQueueOrigins())
+        if (Group* group = sGroupMgr->GetGroupByGUID(gguid.GetCounter()))
+            _SaveToDB(*group);
 
     GuidSet const& players = GetPlayers(gguid);
     for (GuidSet::const_iterator it = players.begin(); it != players.end(); ++it)
@@ -1809,7 +1858,25 @@ LfgDungeonSet const& LFGMgr::GetSelectedDungeons(ObjectGuid guid)
     return PlayersStore[guid].GetSelectedDungeons();
 }
 
+static bool HasBlockingSave(Player const* player, LFGDungeonData const& dungeon, uint32 randomId)
+{
+    if (dungeon.difficulty == DUNGEON_DIFFICULTY_NORMAL || dungeon.IsRaidFinder())
+        return false;
+
+    if (randomId == RANDOM_CATACLYSM_HEROIC && dungeon.IsCataclysmHeroic())
+        return false;
+
+    InstancePlayerBind const* bind = player->GetBoundInstance(dungeon.map, dungeon.difficulty, dungeon.type == LFG_TYPE_RAID);
+    // Entering a heroic without killing a boss creates only a temporary save.
+    return bind && (bind->perm || !dungeon.IsCataclysmHeroic());
+}
+
 LfgLockMap const LFGMgr::GetLockedDungeons(ObjectGuid guid)
+{
+    return GetLockedDungeons(guid, 0);
+}
+
+LfgLockMap const LFGMgr::GetLockedDungeons(ObjectGuid guid, uint32 randomId)
 {
     TC_LOG_TRACE("lfg.data.player.dungeons.locked.get", "Player: %s, LockedDungeons.", guid.ToString().c_str());
     LfgLockMap lock;
@@ -1840,11 +1907,7 @@ LfgLockMap const LFGMgr::GetLockedDungeons(ObjectGuid guid)
             lockStatus = LFG_LOCKSTATUS_NOT_IN_SEASON;
         else if (DisableMgr::IsDisabledFor(DISABLE_TYPE_LFG_MAP, dungeon->map, player))
             lockStatus = LFG_LOCKSTATUS_RAID_LOCKED;
-        // Raid Finder entries ignore instance binds - admission is governed by
-        // item level and the per-boss weekly loot lockout instead
-        else if (!dungeon->IsRaidFinder() && dungeon->difficulty > DUNGEON_DIFFICULTY_NORMAL && player->GetBoundInstance(dungeon->map, Difficulty(dungeon->difficulty)))
-            lockStatus = LFG_LOCKSTATUS_RAID_LOCKED;
-        else if (!dungeon->IsRaidFinder() && dungeon->difficulty > DUNGEON_DIFFICULTY_NORMAL && player->GetBoundInstance(dungeon->map, Difficulty(dungeon->difficulty), dungeon->type == LFG_TYPE_RAID))
+        else if (HasBlockingSave(player, *dungeon, randomId))
             lockStatus = LFG_LOCKSTATUS_RAID_LOCKED;
         else if (dungeon->minlevel > level)
             lockStatus = LFG_LOCKSTATUS_TOO_LOW_LEVEL;
@@ -2232,14 +2295,41 @@ std::string LFGMgr::DumpQueueInfo(bool full)
     return o.str();
 }
 
-void LFGMgr::SetupGroupMember(ObjectGuid guid, ObjectGuid gguid)
+void LFGMgr::SetupGroupMember(ObjectGuid guid, ObjectGuid gguid, ObjectGuid party, uint32 randomId)
 {
-    LfgDungeonSet dungeons;
-    dungeons.insert(GetDungeon(gguid));
-    SetSelectedDungeons(guid, dungeons);
+    LfgGroupData& data = GroupsStore[gguid];
+    if (party)
+    {
+        LFGDungeonData const* dungeon = GetLFGDungeon(data.GetDungeon());
+        if (dungeon && dungeon->TracksQueueOrigins())
+            data.SetQueueOrigin(guid, party, randomId);
+    }
+
+    auto const* origin = data.GetQueueOrigin(guid);
+    SetSelectedDungeons(guid, { origin && origin->randomId ? origin->randomId : data.GetDungeon() });
     SetState(guid, GetState(gguid));
     SetGroup(guid, gguid);
     AddPlayerToGroup(gguid, guid);
+}
+
+bool LFGMgr::IsRandomHeroic(Player const* player, uint32 map, Difficulty difficulty) const
+{
+    Group const* group = player->GetGroup();
+    if (difficulty != DUNGEON_DIFFICULTY_HEROIC || !group || !group->isLFGGroup())
+        return false;
+
+    // Selected dungeons are cleared on completion, before the final boss
+    // can bind the party. Keep each member's queue choice for the whole run.
+    auto itr = GroupsStore.find(group->GetGUID());
+    if (itr == GroupsStore.end())
+        return false;
+
+    auto const* origin = itr->second.GetQueueOrigin(player->GetGUID());
+    if (!origin || origin->randomId != RANDOM_CATACLYSM_HEROIC)
+        return false;
+
+    auto dungeon = LfgDungeonStore.find(itr->second.GetDungeon());
+    return dungeon != LfgDungeonStore.end() && dungeon->second.map == map && dungeon->second.IsCataclysmHeroic();
 }
 
 void LFGMgr::RefreshLuckOfTheDraw(ObjectGuid group)
