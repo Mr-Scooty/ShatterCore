@@ -213,7 +213,8 @@ class boss_high_priestess_azil : public CreatureScript
             bool DelayForCooldown(uint32 spellId)
             {
                 // Force Grip locks the shared spell category for six seconds.
-                if (IsHeroic() || me->GetSpellHistory()->IsReady(sSpellMgr->GetSpellInfo(spellId)))
+                spellId = sSpellMgr->GetSpellIdForDifficulty(spellId, me);
+                if (me->GetSpellHistory()->IsReady(sSpellMgr->GetSpellInfo(spellId)))
                     return false;
 
                 events.Repeat(250ms);
@@ -488,26 +489,25 @@ class npc_azil_gravity_well : public CreatureScript
             {
                 DoCast(me, SPELL_GRAVITY_WELL_VISUAL);
                 _events.ScheduleEvent(EVENT_GRAVITY_WELL_AURA_DAMAGE, Seconds(3) + Milliseconds(200));
-                _events.ScheduleEvent(EVENT_GRAVITY_WELL_AURA_PULL, Seconds(4) + Milliseconds(500));
+                _events.ScheduleEvent(EVENT_GRAVITY_WELL_AURA_PULL, Seconds(3) + Milliseconds(200));
                 if (!IsHeroic())
                     me->DespawnOrUnsummon(Seconds(20));
             }
 
-            void KilledUnit(Unit* victim) override
+            void KilledUnit(Unit* /*victim*/) override
             {
-                if (!IsHeroic() || victim->GetEntry() != NPC_DEVOUT_FOLLOWER)
+                if (!IsHeroic())
                     return;
 
-                if (Aura const* aura = me->GetAura(SPELL_GRAVITY_WELL_SHRINK))
+                // Each kill consumes a quarter of the well. The fourth
+                // removes it instead of leaving a zero-scale trigger.
+                if (me->GetAuraCount(SPELL_GRAVITY_WELL_SHRINK) >= 3)
                 {
-                    if (aura->GetStackAmount() == aura->GetSpellInfo()->StackAmount)
-                    {
-                        me->DespawnOrUnsummon(1s);
-                        return;
-                    }
+                    me->DespawnOrUnsummon(1ms);
+                    return;
                 }
 
-                DoCastSelf(SPELL_GRAVITY_WELL_SHRINK);
+                me->CastSpell(me, SPELL_GRAVITY_WELL_SHRINK, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellBP0(-25));
             }
 
             void UpdateAI(uint32 diff) override
@@ -689,7 +689,7 @@ class spell_azil_gravity_well_damage_nearby : public SpellScript
 {
     void SetRadiusMod()
     {
-        GetSpell()->SetSpellValue(SPELLVALUE_RADIUS_MOD, int32(GetCaster()->GetObjectScale() * 10000 * 2 / 3));
+        GetSpell()->SetSpellValue(SPELLVALUE_RADIUS_MOD, int32(GetCaster()->GetObjectScale() * 10000));
     }
 
     void FilterTargets(std::list<WorldObject*>& unitList)
@@ -736,7 +736,7 @@ class spell_azil_gravity_well_pull : public SpellScript
 {
     void SetRadiusMod()
     {
-        GetSpell()->SetSpellValue(SPELLVALUE_RADIUS_MOD, int32(GetCaster()->GetObjectScale() * 10000 * 2 / 3));
+        GetSpell()->SetSpellValue(SPELLVALUE_RADIUS_MOD, int32(GetCaster()->GetObjectScale() * 10000));
     }
 
     void Register() override
@@ -769,6 +769,10 @@ class spell_azil_seismic_shard : public SpellScript
         target->ExitVehicle();
         if (DynamicObject* dynamicObject = GetCaster()->GetDynObject(SPELL_SEISMIC_SHARD_TARGETING))
             target->CastSpell({ dynamicObject->GetPositionX(), dynamicObject->GetPositionY(), dynamicObject->GetPositionZ() }, SPELL_SEISMIC_SHARD_MISSLE, true);
+
+        // Allow the missile to reach its destination, then retire the
+        // invisible shard before the next one is selected.
+        target->DespawnOrUnsummon(5s);
     }
 
     void Register() override

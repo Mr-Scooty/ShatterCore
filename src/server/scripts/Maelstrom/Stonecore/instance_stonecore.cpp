@@ -169,6 +169,15 @@ class instance_stonecore : public InstanceMapScript
                 InstanceScript::OnCreatureCreate(creature);
             }
 
+            bool CheckAchievementCriteriaMeet(uint32 criteriaId, Player const* source, Unit const* target, uint32 miscValue) override
+            {
+                // Rotten to the Core. The same followers also patrol before the pull.
+                if (criteriaId == 16010)
+                    return instance->IsHeroic() && GetBossState(DATA_HIGH_PRIESTESS_AZIL) == IN_PROGRESS;
+
+                return InstanceScript::CheckAchievementCriteriaMeet(criteriaId, source, target, miscValue);
+            }
+
             bool SetBossState(uint32 type, EncounterState state) override
             {
                 if (!InstanceScript::SetBossState(type, state))
