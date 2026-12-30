@@ -1228,6 +1228,316 @@ private:
     TaskScheduler _scheduler;
     ObjectGuid _owner;
 };
+
+enum Southfury
+{
+    QUEST_LOST_IN_THE_FLOODS = 25187,
+    QUEST_WATERSHED_PATROL   = 25188,
+    QUEST_SPIRITS_BE_PRAISED = 25189,
+    QUEST_UNBIDDEN_VISITORS  = 25194,
+    NPC_THONK                = 39323,
+    NPC_TEKLA               = 39325,
+    NPC_RAGGARAN             = 39326,
+    NPC_SCARED_PLAINSTRIDER  = 39336,
+    SPELL_PERISCOPE          = 95486,
+    SPELL_WATER_WALK         = 73887,
+    SPELL_AIR_SPIRIT_BOON    = 73889
+};
+
+struct SpyglassView
+{
+    uint32 SummonSpell;
+    uint32 Camera;
+    uint32 Credit;
+    Position View;
+};
+
+SpyglassView const SpyglassViews[] =
+{
+    { 73741, 39320, 39357, { 61.2f, -4232.2f, 40.3f, 2.36f } },
+    { 73763, 39345, 39358, { 553.5f, -4116.2f, 22.1f, 0.99f } },
+    { 73764, 39346, 39359, { 713.3f, -4260.5f, 24.1f, 0.27f } },
+    { 73765, 39347, 39360, { 361.7f, -3870.4f, 25.5f, 2.33f } }
+};
+
+class spell_thonks_spyglass : public SpellScript
+{
+    SpellCastResult CheckTower()
+    {
+        Player* player = GetCaster()->ToPlayer();
+        if (!player || player->GetQuestStatus(QUEST_LOST_IN_THE_FLOODS) != QUEST_STATUS_INCOMPLETE ||
+            player->GetViewpoint() || player->GetVehicle() || !player->FindNearestCreature(NPC_THONK, 30.0f))
+            return SPELL_FAILED_NOT_HERE;
+        return SPELL_CAST_OK;
+    }
+
+    void Look(SpellEffIndex /*index*/)
+    {
+        Player* player = GetCaster()->ToPlayer();
+        for (SpyglassView const& view : SpyglassViews)
+            if (!player->GetReqKillOrCastCurrentCount(QUEST_LOST_IN_THE_FLOODS, view.Credit))
+            {
+                player->CastSpell(player, view.SummonSpell, true);
+                return;
+            }
+    }
+
+    void Register() override
+    {
+        OnCheckCast.Register(&spell_thonks_spyglass::CheckTower);
+        OnEffectHitTarget.Register(&spell_thonks_spyglass::Look, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
+// Move the seer, not the player. Bind sight unwinds on aura removal and
+// teleport. A cancelled view does not advance the next use of the item.
+struct npc_watershed_telescope : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        me->DespawnOrUnsummon(12s);
+        if (!player || player->GetViewpoint())
+            return;
+
+        for (SpyglassView const& view : SpyglassViews)
+            if (view.Camera == me->GetEntry())
+            {
+                me->SetCanFly(true);
+                me->SetDisableGravity(true);
+                me->SetImmuneToAll(true);
+                _owner = player->GetGUID();
+                _start = *player;
+                _view = &view;
+                player->AddAura(SPELL_PERISCOPE, me);
+                break;
+            }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_view)
+            return;
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _owner);
+        if (!player || player->GetViewpoint() != me || !player->IsAlive() || player->IsInCombat() ||
+            player->GetQuestStatus(QUEST_LOST_IN_THE_FLOODS) != QUEST_STATUS_INCOMPLETE || !player->IsWithinDist3d(&_start, 2.0f))
+        {
+            Finish();
+            return;
+        }
+
+        _elapsed += diff;
+        if (_elapsed >= 6500)
+        {
+            player->KilledMonsterCredit(_view->Credit);
+            Finish();
+        }
+        else if (_elapsed >= 600 && !_moving)
+        {
+            _moving = true;
+            me->GetMotionMaster()->MovePoint(1, _view->View, false, me->GetExactDist(&_view->View) / 3.5f);
+        }
+    }
+
+    void MovementInform(uint32 /*type*/, uint32 id) override
+    {
+        if (_view && id == 1)
+            me->SetFacingTo(_view->View.GetOrientation());
+    }
+
+private:
+    void Finish()
+    {
+        _view = nullptr;
+        me->RemoveAurasDueToSpell(SPELL_PERISCOPE);
+        me->DespawnOrUnsummon();
+    }
+
+    SpyglassView const* _view = nullptr;
+    ObjectGuid _owner;
+    Position _start;
+    uint32 _elapsed = 0;
+    bool _moving = false;
+};
+
+struct npc_thonk : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void QuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() != QUEST_WATERSHED_PATROL)
+            return;
+
+        // These four quest lines can also be finished before meeting Thonk.
+        static constexpr uint32 rescues[] = { QUEST_SPIRITS_BE_PRAISED, 25192, 25193, 25195 };
+        for (uint32 i = 0; i < std::size(rescues); ++i)
+            if (player->GetQuestRewardStatus(rescues[i]))
+                player->CastSpell(player, 73750 + i, true);
+    }
+};
+
+struct npc_grandmatron_tekla : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void QuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == QUEST_SPIRITS_BE_PRAISED)
+            StartEscort(player);
+    }
+
+    bool GossipHello(Player* player) override
+    {
+        if (player->GetQuestStatus(QUEST_SPIRITS_BE_PRAISED) != QUEST_STATUS_INCOMPLETE)
+            return false;
+        StartEscort(player);
+        return true;
+    }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _owner = summoner->GetGUID();
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP | UNIT_NPC_FLAG_QUESTGIVER);
+        me->SetImmuneToAll(true);
+        me->Say(39456, summoner);
+        Follow(summoner);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_owner.IsEmpty())
+            return;
+
+        _scheduler.Update(diff);
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+        _timer = 500;
+        Player* player = ObjectAccessor::GetPlayer(*me, _owner);
+        if (!player || !player->IsAlive() || !me->IsWithinDistInMap(player, 90.0f) ||
+            player->GetQuestStatus(QUEST_SPIRITS_BE_PRAISED) != QUEST_STATUS_INCOMPLETE)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        if (_resting)
+            return;
+        if (!_water && (player->IsInWater() || me->IsInWater() || me->GetPositionX() < 520.0f))
+        {
+            _water = true;
+            me->Say(39452, player);
+            me->AddAura(SPELL_WATER_WALK, player);
+            me->AddAura(SPELL_WATER_WALK, me);
+            _scheduler.Schedule(4s, [this](TaskContext) { me->Say(39453, nullptr); });
+        }
+
+        if (!_air && me->GetPositionX() < 315.0f)
+        {
+            _resting = true;
+            me->GetMotionMaster()->Clear();
+            me->SetStandState(UNIT_STAND_STATE_KNEEL);
+            me->Say(39457, player);
+            _scheduler.Schedule(3s, [this](TaskContext) { me->Yell(39458, nullptr); });
+            _scheduler.Schedule(5s, [this](TaskContext)
+            {
+                _resting = false;
+                _air = true;
+                me->SetStandState(UNIT_STAND_STATE_STAND);
+                me->SetCanFly(true);
+                me->SetDisableGravity(true);
+                me->CastSpell(me, SPELL_AIR_SPIRIT_BOON, true);
+                me->Say(39459, nullptr);
+                if (Player* owner = ObjectAccessor::GetPlayer(*me, _owner))
+                    Follow(owner);
+            });
+            return;
+        }
+
+        if (Creature* raggaran = me->FindNearestCreature(NPC_RAGGARAN, 12.0f))
+            if (player->IsWithinDistInMap(raggaran, 20.0f))
+            {
+                _owner.Clear();
+                me->GetMotionMaster()->Clear();
+                me->RemoveAurasDueToSpell(SPELL_AIR_SPIRIT_BOON);
+                me->SetDisableGravity(false);
+                me->SetCanFly(false);
+                me->SetFacingToObject(raggaran);
+                me->Say(39454, raggaran);
+                raggaran->Say(39455, me);
+                player->AreaExploredOrEventHappens(QUEST_SPIRITS_BE_PRAISED);
+                me->DespawnOrUnsummon(6s);
+            }
+    }
+
+private:
+    void StartEscort(Player* player)
+    {
+        if (!me->IsSummon() && !FindCompanion(player, NPC_TEKLA, 100.0f))
+            player->SummonCreature(NPC_TEKLA, *me, TEMPSUMMON_TIMED_DESPAWN, 15min, 0, player->GetGUID());
+    }
+
+    void Follow(Unit* owner)
+    {
+        me->GetMotionMaster()->MoveFollow(owner, 2.5f, 2.3f, false, true, false, MOTION_SLOT_ACTIVE);
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _owner;
+    uint32 _timer = 500;
+    bool _water = false;
+    bool _resting = false;
+    bool _air = false;
+};
+
+struct npc_wayward_plainstrider : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void JustAppeared() override
+    {
+        _fleeing = false;
+        me->CastSpell(me, 73757, true);
+    }
+
+    void JustEngagedWith(Unit*) override
+    {
+        if (!_fleeing)
+            DoCastSelf(6268);
+    }
+
+    void DamageTaken(Unit* attacker, uint32& damage) override
+    {
+        if (_fleeing)
+        {
+            damage = 0;
+            return;
+        }
+
+        Player* player = attacker ? attacker->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+        if (!player || player->GetQuestStatus(QUEST_UNBIDDEN_VISITORS) != QUEST_STATUS_INCOMPLETE ||
+            !me->HealthBelowPctDamaged(30, damage))
+            return;
+
+        _fleeing = true;
+        damage = 0;
+        player->KilledMonsterCredit(NPC_SCARED_PLAINSTRIDER);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetImmuneToAll(true);
+        me->CombatStop(true);
+        me->GetMotionMaster()->MovePoint(1, me->GetPositionX(), me->GetPositionY() + 60.0f, me->GetPositionZ(), false);
+        me->DespawnOrUnsummon(7s, 15s);
+    }
+
+private:
+    bool _fleeing = false;
+};
 }
 
 void AddSC_durotar()
@@ -1235,6 +1545,11 @@ void AddSC_durotar()
     using namespace Durotar;
     new spell_voodoo();
     RegisterSpellScript(spell_zuni_lvl_1_trigger_aura);
+    RegisterSpellScript(spell_thonks_spyglass);
+    RegisterCreatureAI(npc_watershed_telescope);
+    RegisterCreatureAI(npc_thonk);
+    RegisterCreatureAI(npc_grandmatron_tekla);
+    RegisterCreatureAI(npc_wayward_plainstrider);
     RegisterCreatureAI(npc_injured_razor_hill_grunt);
     RegisterCreatureAI(npc_voljin_sea_witch);
     RegisterCreatureAI(npc_zarjira);
