@@ -31,6 +31,7 @@
 #include "Player.h"
 #include "QuestDef.h"
 #include "ScriptedCreature.h"
+#include "ScriptedGossip.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
@@ -133,8 +134,9 @@ enum LostIslesAct12Spells
     SPELL_WHACKER_BUNNY_DESPAWN     = 68215,
 
     // Infrared = Infradead
+    SPELL_SUMMON_ORC_SCOUT          = 68336,
     SPELL_HEAT_VISION               = 68338, // dummy aura + force-cast 68336 (summon Orc Scout)
-    SPELL_SEE_QUEST_INVIS_2         = 69141, // detect invisibility type 8 (assassin invis from 68322)
+    SPELL_INFRARED_HEAT_FOCALS      = 69303, // 49611 reveals the assassins hidden by 68322
 
     // To the Cliffs / Precious Cargo / Warchief's Revenge
     SPELL_SUMMON_BASTIA             = 68973,
@@ -259,9 +261,8 @@ public:
 // Frightened Miner escort (14021)
 // -----------------------------------------------------------------------------
 
-// Escort route extracted from the sniff (P3, miner Low 351277). The Pygmy
-// Witchdoctor and the Smart Mining Monkeys along the way are static spawns;
-// the quest credit fires when the witchdoctor dies (SAI on 35838).
+// Escort route from the sniff (P3, miner Low 351277). Credit is awarded to
+// the escort owner at the end of the route before the miner runs off.
 Position const MinerSpawnPos = { 492.4184f, 2976.3213f, 8.040207f, 5.5267f };
 
 struct MinerWaypoint
@@ -322,6 +323,55 @@ enum MinerEvents
 
 uint32 const MINER_RUNOFF_POINT_BASE = 100;
 
+static Creature* FindOwnedCreature(Player* player, uint32 entry)
+{
+    std::list<Creature*> creatures;
+    player->GetCreatureListWithEntryInGrid(creatures, entry, 250.0f);
+    for (Creature* creature : creatures)
+    {
+        if (creature->GetOwnerGUID() == player->GetGUID())
+            return creature;
+        if (TempSummon* summon = creature->ToTempSummon())
+            if (summon->GetSummonerGUID() == player->GetGUID())
+                return creature;
+    }
+    return nullptr;
+}
+
+static void SummonFrightenedMiner(Player* player)
+{
+    if (player->GetQuestStatus(QUEST_MINER_TROUBLES) == QUEST_STATUS_INCOMPLETE && !FindOwnedCreature(player, NPC_FRIGHTENED_MINER))
+        player->SummonCreature(NPC_FRIGHTENED_MINER, MinerSpawnPos, TEMPSUMMON_MANUAL_DESPAWN, 0, 0, player->GetGUID());
+}
+
+struct npc_lost_isles_foreman_dampwick : public ScriptedAI
+{
+    explicit npc_lost_isles_foreman_dampwick(Creature* creature) : ScriptedAI(creature) { }
+
+    void QuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == QUEST_MINER_TROUBLES)
+            Talk(0, player);
+    }
+
+    void QuestReward(Player* player, Quest const* quest, uint32 /*opt*/) override
+    {
+        if (quest->GetQuestId() == QUEST_MINER_TROUBLES)
+            Talk(1, player);
+    }
+
+    bool GossipSelect(Player* player, uint32 menuId, uint32 option) override
+    {
+        if (menuId != 10677 || option != 0)
+            return false;
+
+        // Retrying from gossip must create the same personal escort as accept.
+        SummonFrightenedMiner(player);
+        CloseGossipMenuFor(player);
+        return true;
+    }
+};
+
 class npc_frightened_miner : public CreatureScript
 {
 public:
@@ -333,26 +383,8 @@ public:
 
         void IsSummonedBy(Unit* summoner) override
         {
-            // Summoned either by the player (quest accept) or by Foreman
-            // Dampwick's gossip re-summon; the escort belongs to the nearest
-            // player on the quest either way.
-            Player* owner = summoner ? summoner->ToPlayer() : nullptr;
-            if (!owner)
-            {
-                std::list<Player*> players;
-                me->GetPlayerListInGrid(players, 30.0f);
-                for (Player* candidate : players)
-                {
-                    if (candidate->GetQuestStatus(QUEST_MINER_TROUBLES) == QUEST_STATUS_INCOMPLETE)
-                    {
-                        owner = candidate;
-                        break;
-                    }
-                }
-            }
-
-            if (owner)
-                _ownerGUID = owner->GetGUID();
+            if (summoner)
+                _ownerGUID = summoner->GetGUID();
 
             if (sSpellMgr->GetSpellInfo(SPELL_SUMMON_ORE_CART))
                 me->CastSpell(me, SPELL_SUMMON_ORE_CART, true);
@@ -511,38 +543,29 @@ public:
 // Infrared = Infradead (14238)
 // -----------------------------------------------------------------------------
 
-// 68338 - Infrared = Infradead: Orc Scout. The SI:7 Assassins carry 68322
-// (stealth + invisibility type 8); the client's heat shimmer comes from their
-// 68327 dummy, but the server-side reveal needs a type-8 detect aura on the
-// player - link the native See Quest Invis 2 (69141) to the retail accept aura.
-class spell_lost_isles_heat_vision : public SpellScriptLoader
+struct npc_lost_isles_kilag_gorefang : public ScriptedAI
 {
-public:
-    spell_lost_isles_heat_vision() : SpellScriptLoader("spell_lost_isles_heat_vision") { }
+    explicit npc_lost_isles_kilag_gorefang(Creature* creature) : ScriptedAI(creature) { }
 
-    class spell_lost_isles_heat_vision_AuraScript : public AuraScript
+    void QuestAccept(Player* player, Quest const* quest) override
     {
-    public:
-        void OnApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
-        {
-            GetTarget()->CastSpell(GetTarget(), SPELL_SEE_QUEST_INVIS_2, true);
-        }
+        if (quest->GetQuestId() == QUEST_INFRARED_INFRADEAD)
+            Talk(0, player);
+        else if (quest->GetQuestId() == QUEST_TO_THE_CLIFFS)
+            Talk(1, player);
+    }
 
-        void OnRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
-        {
-            GetTarget()->RemoveAurasDueToSpell(SPELL_SEE_QUEST_INVIS_2);
-        }
-
-        void Register() override
-        {
-            AfterEffectApply.Register(&spell_lost_isles_heat_vision_AuraScript::OnApply, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
-            AfterEffectRemove.Register(&spell_lost_isles_heat_vision_AuraScript::OnRemove, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
-        }
-    };
-
-    AuraScript* GetAuraScript() const override
+    bool GossipSelect(Player* player, uint32 menuId, uint32 option) override
     {
-        return new spell_lost_isles_heat_vision_AuraScript();
+        if (menuId != 10708 || option > 1)
+            return false;
+
+        CloseGossipMenuFor(player);
+        if (option == 0 && player->GetQuestStatus(QUEST_INFRARED_INFRADEAD) == QUEST_STATUS_INCOMPLETE && !FindOwnedCreature(player, NPC_ORC_SCOUT))
+            player->CastSpell(player, SPELL_SUMMON_ORC_SCOUT, true);
+        else if (option == 1 && player->IsActiveQuest(QUEST_TO_THE_CLIFFS) && !player->GetVehicle())
+            player->CastSpell(player, SPELL_SUMMON_BASTIA, true);
+        return true;
     }
 };
 
@@ -1870,12 +1893,7 @@ public:
                 break;
             case QUEST_MINER_TROUBLES:
                 if (status == QUEST_STATUS_INCOMPLETE)
-                {
-                    if (!FindOwnedCreature(player, NPC_FRIGHTENED_MINER))
-                        // Retail summon prop 2261 carries the personal-spawn flag:
-                        // every rescuer gets their own private escort.
-                        player->SummonCreature(NPC_FRIGHTENED_MINER, MinerSpawnPos, TEMPSUMMON_MANUAL_DESPAWN, 0, 0, player->GetGUID());
-                }
+                    SummonFrightenedMiner(player);
                 else if (status == QUEST_STATUS_NONE || status == QUEST_STATUS_FAILED || status == QUEST_STATUS_REWARDED)
                 {
                     CleanupOwnedCreatures(player, { NPC_FRIGHTENED_MINER, NPC_ORE_CART });
@@ -1891,7 +1909,9 @@ public:
                 if (status == QUEST_STATUS_NONE || status == QUEST_STATUS_FAILED || status == QUEST_STATUS_REWARDED)
                 {
                     player->RemoveAurasDueToSpell(SPELL_HEAT_VISION);
-                    CleanupOwnedCreatures(player, { NPC_ORC_SCOUT });
+                    player->RemoveAurasDueToSpell(SPELL_INFRARED_HEAT_FOCALS);
+                    if (Creature* scout = FindOwnedCreature(player, NPC_ORC_SCOUT))
+                        scout->DespawnOrUnsummon();
                 }
                 break;
             case QUEST_TO_THE_CLIFFS:
@@ -1963,21 +1983,6 @@ private:
         player->CastSpell(player, spellId, true);
     }
 
-    static Creature* FindOwnedCreature(Player* player, uint32 entry)
-    {
-        std::list<Creature*> creatures;
-        player->GetCreatureListWithEntryInGrid(creatures, entry, 250.0f);
-        for (Creature* creature : creatures)
-        {
-            if (creature->GetOwnerGUID() == player->GetGUID())
-                return creature;
-            if (TempSummon* summon = creature->ToTempSummon())
-                if (summon->GetSummonerGUID() == player->GetGUID())
-                    return creature;
-        }
-        return nullptr;
-    }
-
     static void CleanupOwnedCreatures(Player* player, std::initializer_list<uint32> entries)
     {
         std::list<Creature*> creatures;
@@ -2008,7 +2013,8 @@ void AddSC_lost_isles_act12()
     new spell_lost_isles_dont_go_into_the_light();
     new npc_frightened_miner();
     new npc_lost_isles_ore_cart();
-    new spell_lost_isles_heat_vision();
+    RegisterCreatureAI(npc_lost_isles_foreman_dampwick);
+    RegisterCreatureAI(npc_lost_isles_kilag_gorefang);
     new spell_lost_isles_weed_whacker();
     new spell_lost_isles_weed_whacker_aura();
     new npc_weed_whacker_bunny();
