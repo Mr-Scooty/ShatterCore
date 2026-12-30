@@ -22,6 +22,7 @@
 #include "InstanceScript.h"
 #include "Map.h"
 #include "MotionMaster.h"
+#include "Player.h"
 #include "TemporarySummon.h"
 #include "vortex_pinnacle.h"
 
@@ -124,6 +125,12 @@ class instance_vortex_pinnacle : public InstanceMapScript
                 _collectedGoldenOrbs = 0;
             }
 
+            void OnPlayerEnter(Player* player) override
+            {
+                if (instance->IsHeroic())
+                    player->SendUpdateWorldState(WS_GOLDEN_ORBS_COLLECTED, _collectedGoldenOrbs);
+            }
+
             void OnCreatureCreate(Creature* creature) override
             {
                 InstanceScript::OnCreatureCreate(creature);
@@ -194,7 +201,10 @@ class instance_vortex_pinnacle : public InstanceMapScript
                 switch (type)
                 {
                     case DATA_COLLECTED_GOLDEN_ORB:
-                        _collectedGoldenOrbs++;
+                        if (!instance->IsHeroic() || _collectedGoldenOrbs >= 5)
+                            return;
+
+                        ++_collectedGoldenOrbs;
                         DoUpdateWorldState(WS_GOLDEN_ORBS_COLLECTED, _collectedGoldenOrbs);
                         if (_collectedGoldenOrbs == 5)
                             DoUpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_BE_SPELL_TARGET2, SPELL_ACHIEVEMENT_CHECK);
@@ -235,7 +245,16 @@ class instance_vortex_pinnacle : public InstanceMapScript
 
             void ReadSaveDataMore(std::istringstream& data) override
             {
-                data >> _collectedGoldenOrbs;
+                // Legacy saves wrote the uint8 count as a single byte.
+                unsigned char count;
+                if (data >> count)
+                {
+                    if (count >= '0' && count <= '9')
+                        count -= '0';
+
+                    if (count <= 9)
+                        _collectedGoldenOrbs = std::min<uint32>(count, 5);
+                }
             }
 
         private:
@@ -261,7 +280,7 @@ class instance_vortex_pinnacle : public InstanceMapScript
 
             EventMap _events;
             GuidVector _airCurrentGUIDs;
-            uint8 _collectedGoldenOrbs;
+            uint32 _collectedGoldenOrbs;
         };
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override

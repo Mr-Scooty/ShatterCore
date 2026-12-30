@@ -113,7 +113,7 @@ struct boss_grand_vizier_ertan : public BossAI
 
         for (uint8 i = 0; i < MaxVortexPoints; i++)
             if (Creature * ertansVortex = DoSummon(NPC_ERTANS_VORTEX, ErtansVortexPoints[i], 0, TEMPSUMMON_MANUAL_DESPAWN))
-                ertansVortex->GetMotionMaster()->MovePoint(POINT_ROTATE + i, ErtansVortexPoints[i + 1  < MaxVortexPoints ? i + 1 : 0]);
+                ertansVortex->GetMotionMaster()->MovePoint(POINT_ROTATE + (i + 1) % MaxVortexPoints, ErtansVortexPoints[(i + 1) % MaxVortexPoints]);
 
         events.ScheduleEvent(EVENT_STORMS_EDGE, 24s);
         events.ScheduleEvent(EVENT_LIGHTNING_BOLT, 1ms);
@@ -160,7 +160,7 @@ struct boss_grand_vizier_ertan : public BossAI
                     EntryCheckPredicate pred(NPC_ERTANS_VORTEX);
                     summons.DoAction(ACTION_STORMS_EDGE, pred, 8);
                     events.ScheduleEvent(EVENT_STORMS_EDGE_AURA, 3s);
-                    events.Repeat(31s);
+                    events.Repeat(31500ms);
                     break;
                 }
                 case EVENT_STORMS_EDGE_AURA:
@@ -195,13 +195,8 @@ struct npc_ertan_ertans_vortex : public NullCreatureAI
             {
                 Position const& inner = ErtansVortexMiddlePoints[_nextPointId];
                 // Reach the inner ring when the six second knockback aura starts.
-                if (me->GetMap()->IsHeroic())
-                    me->GetMotionMaster()->MovePoint(POINT_NONE, inner);
-                else
-                {
-                    _events.CancelEvent(EVENT_MOVE_POINT);
-                    me->GetMotionMaster()->MovePoint(POINT_NONE, inner, false, std::max(1.0f, me->GetExactDist2d(inner) / 3.0f));
-                }
+                _events.CancelEvent(EVENT_MOVE_POINT);
+                me->GetMotionMaster()->MovePoint(POINT_NONE, inner, false, std::max(1.0f, me->GetExactDist2d(inner) / 3.0f));
                 _events.ScheduleEvent(EVENT_MOVE_POINT, 9s);
                 break;
             }
@@ -228,7 +223,7 @@ struct npc_ertan_ertans_vortex : public NullCreatureAI
             switch (eventId)
             {
                 case EVENT_MOVE_POINT:
-                    me->GetMotionMaster()->MovePoint(_nextPointId + 1, ErtansVortexPoints[_nextPointId]);
+                    me->GetMotionMaster()->MovePoint(POINT_ROTATE + _nextPointId, ErtansVortexPoints[_nextPointId]);
                     break;
                 default:
                     break;
@@ -263,8 +258,7 @@ class spell_ertan_storms_edge : public SpellScript
         {
             // The ring is centered on Ertan. A distance condition subtracts
             // both combat reaches, leaving a safe strip outside the cyclones.
-            if (caster->GetExactDist2d(target) > GetEffectValue() &&
-                (!caster->GetMap()->IsHeroic() || caster->GetDistance(target) >= 25.0f))
+            if (caster->GetExactDist2d(target) > GetEffectValue())
                 target->CastSpell(target, SPELL_STORMS_EDGE_SCRIPT, true);
         }
         else
