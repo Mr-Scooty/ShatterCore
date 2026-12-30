@@ -84,6 +84,7 @@ struct boss_ozruk : public BossAI
     {
         _EnterEvadeMode();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_PARALYZE_STUN);
         summons.DespawnAll();
         _DespawnAtEvade();
     }
@@ -92,6 +93,7 @@ struct boss_ozruk : public BossAI
     {
         _JustDied();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_PARALYZE_STUN);
 
         Talk(SAY_DEATH, killer);
     }
@@ -124,7 +126,7 @@ struct boss_ozruk : public BossAI
         // A retreat up the slope during Shatter can break the chase path.
         // When the tank runs straight back into melee there is no new
         // spline to clear the failure before Ozruk regenerates and evades.
-        if (!IsHeroic() && me->CanNotReachTarget())
+        if (me->CanNotReachTarget())
             if (Unit* victim = me->GetVictim())
                 if (me->IsWithinMeleeRange(victim) && victim->isInAccessiblePlaceFor(me) && me->IsWithinLOSInMap(victim))
                     me->SetCannotReachTarget(false);
@@ -188,14 +190,14 @@ class spell_ozruk_rupture : public AuraScript
         PreventDefaultAction();
         Unit* caster = GetTarget();
         float dist = aurEff->GetTickNumber() * 8.0f;
-        float angle = caster->GetOrientation() -0.2f;
+        float angle = caster->GetOrientation() - 0.2f;
 
         for (uint8 i = 0; i < 3; i++)
         {
             float x = caster->GetPositionX() + cos(angle) * dist;
             float y = caster->GetPositionY() + sin(angle) * dist;
             float z = caster->GetMap()->GetStaticHeight(caster->GetPhaseShift(), x, y, caster->GetPositionZ() + 3.0f);
-            if (std::abs(z) < caster->GetPositionZ() + 5.0f)
+            if (std::abs(z - caster->GetPositionZ()) < 5.0f && caster->IsWithinLOS(x, y, z + 1.0f))
                 caster->CastSpell({ x, y, z }, SPELL_RUPTURE_SUMMON, true);
             angle += 0.2f;
         }
@@ -219,7 +221,7 @@ class spell_ozuruk_rupture_summon : public SpellScript
         float x = pos.GetPositionX() + cos(pos.GetOrientation()) * 8.0f;
         float y = pos.GetPositionY() + sin(pos.GetOrientation()) * 8.0f;
         float z = caster->GetMap()->GetStaticHeight(caster->GetPhaseShift(), x, y, caster->GetPositionZ() + 3.0f);
-        if (std::abs(z) > caster->GetPositionZ() + 5.0f)
+        if (std::abs(z - caster->GetPositionZ()) > 5.0f)
             z = caster->GetPositionZ();
 
         dest.Relocate({ x, y, z, pos.GetOrientation() });
@@ -240,9 +242,11 @@ class spell_ozruk_elementium_spike_shield : public SpellScript
         if (!vehicle)
             return;
 
-        for (uint8 i = 0; i < vehicle->GetAvailableSeatCount(); i++)
-            if (Creature* summon = caster->SummonCreature(NPC_BOUNCER_SPIKE, caster->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 10000))
-                summon->EnterVehicle(caster, i);
+        // Available seat count decreases with each pending attachment.
+        for (auto const& [seatId, seat] : vehicle->Seats)
+            if (seat.IsEmpty())
+                if (Creature* spike = caster->SummonCreature(NPC_BOUNCER_SPIKE, caster->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 10000))
+                    spike->EnterVehicle(caster, seatId);
     }
 
     void Register() override
