@@ -31,7 +31,7 @@ namespace ElwynnForest
 {
 enum Northshire
 {
-    NPC_STORWIND_INFANTRY                   = 49869,
+    NPC_STORMWIND_INFANTRY                  = 49869,
     NPC_BROTHER_PAXTON                      = 951,
     NPC_INJURED_NORTHSHIRE_INFANTRY_DUMMY   = 50378,
 
@@ -54,7 +54,6 @@ enum Northshire
 uint32 const FearNoEvilQuests[] =
 {
     28806,
-    28807,
     28808,
     28809,
     28810,
@@ -85,35 +84,32 @@ struct npc_stormwind_infantry : public ScriptedAI
             switch (eventId)
             {
                 case EVENT_ASK_FOR_HELP:
-                    Talk(SAY_ASK_FOR_HELP);
-                    _events.ScheduleEvent(EVENT_ASK_FOR_HELP, Seconds(urand(3, 10) * 10));
-                    _events.ScheduleEvent(EVENT_HEAL_INFANTRY, 2s);
+                    if (me->GetHealthPct() <= 85)
+                    {
+                        Talk(SAY_ASK_FOR_HELP);
+                        _events.ScheduleEvent(EVENT_HEAL_INFANTRY, 2s);
+                    }
+                    _events.Repeat(Seconds(urand(3, 10) * 10));
                     break;
                 case EVENT_HEAL_INFANTRY:
                     if (Creature* paxton = me->FindNearestCreature(NPC_BROTHER_PAXTON, 30.0f, true))
                     {
-                        if (!paxton->HasUnitState(UNIT_STATE_CASTING))
+                        if (!paxton->HasUnitState(UNIT_STATE_CASTING) && me->GetHealthPct() <= 85)
                         {
                             paxton->AI()->Talk(SAY_HEAL_INFANTRY, me);
-                            if (me->GetHealthPct() <= 85)
+                            paxton->StopMoving();
+                            paxton->SetFacingToObject(me);
+                            switch (urand(0, 2))
                             {
-                                paxton->StopMoving();
-                                switch (urand(0, 2))
-                                {
-                                    case 0: // Prayer of Healing
-                                        paxton->CastSpell(paxton, SPELL_PRAYER_OF_HEALING);
-                                        break;
-                                    case 1: // Renew
-                                        paxton->SetFacingToObject(me);
-                                        paxton->CastSpell(me, SPELL_RENEW);
-                                        break;
-                                    case 2: // Flash Heal
-                                        paxton->SetFacingToObject(me);
-                                        paxton->CastSpell(me, SPELL_FLASH_HEAL);
-                                        break;
-                                    default:
-                                        break;
-                                }
+                                case 0:
+                                    paxton->CastSpell(paxton, SPELL_PRAYER_OF_HEALING);
+                                    break;
+                                case 1:
+                                    paxton->CastSpell(me, SPELL_RENEW);
+                                    break;
+                                case 2:
+                                    paxton->CastSpell(me, SPELL_FLASH_HEAL);
+                                    break;
                             }
                         }
                     }
@@ -136,34 +132,40 @@ struct npc_blackrock_battle_worg : public ScriptedAI
 
     void Reset() override
     {
-        me->m_Events.AddEventAtOffset([this]
-        {
-            if (Creature* infantry = me->FindNearestCreature(NPC_STORWIND_INFANTRY, 5.0f, true))
-            {
-                _isAttackingInfantry = true;
-                _infantryGUID = infantry->GetGUID();
-                AttackStart(infantry);
-
-                if (infantry->IsAIEnabled())
-                    infantry->AI()->AttackStart(me);
-            }
-        }, 1s);
+        _isAttackingInfantry = false;
+        _infantryGUID.Clear();
+        _events.Reset();
+        _events.ScheduleEvent(EVENT_SELECT_INFANTRY, 1s);
     }
 
     void JustDied(Unit* /*killer*/) override
     {
         if (Creature* infantry = ObjectAccessor::GetCreature(*me, _infantryGUID))
-            infantry->AI()->EnterEvadeMode();
+            if (infantry->IsAIEnabled() && infantry->AI()->IsEngaged() && (!infantry->GetVictim() || infantry->GetVictim() == me))
+                infantry->AI()->EnterEvadeMode();
     }
 
     void DamageTaken(Unit* attacker, uint32& /*damage*/) override
     {
-        if (attacker && attacker->GetEntry() != NPC_STORWIND_INFANTRY)
+        if (attacker && attacker->GetEntry() != NPC_STORMWIND_INFANTRY)
             _isAttackingInfantry = false;
     }
 
-    void UpdateAI(uint32 /*diff*/) override
+    void UpdateAI(uint32 diff) override
     {
+        _events.Update(diff);
+        if (_events.ExecuteEvent() == EVENT_SELECT_INFANTRY && !me->IsInCombat() && !me->GetVictim())
+        {
+            if (Creature* infantry = me->FindNearestCreature(NPC_STORMWIND_INFANTRY, 5.0f))
+            {
+                _isAttackingInfantry = true;
+                _infantryGUID = infantry->GetGUID();
+                AttackStart(infantry);
+                if (infantry->IsAIEnabled() && !infantry->GetVictim())
+                    infantry->AI()->AttackStart(me);
+            }
+        }
+
         if (!_isAttackingInfantry && !UpdateVictim())
             return;
 
@@ -211,6 +213,7 @@ struct npc_injured_stormwind_infantry_dummy : public ScriptedAI
                                     me->CastSpell(player, SPELL_GIVEN_RIGHT_CLICK_INSTRUCTION, true);
                                     Talk(SAY_RIGHT_CLICK, player);
                                 }
+                                break;
                             }
                         }
                     }
