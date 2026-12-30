@@ -17,6 +17,8 @@
 
 #include "ScriptMgr.h"
 #include "MotionMaster.h"
+#include "PassiveAI.h"
+#include "Player.h"
 #include "ScriptedCreature.h"
 #include "SpellInfo.h"
 
@@ -214,6 +216,54 @@ struct npc_mulgore_chief_squealer_thornmantle : public ScriptedAI
 private:
     EventMap _events;
 };
+
+// Camp Narache shares the same practice credit between both healing lessons.
+struct npc_mulgore_wounded_brave : PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    enum
+    {
+        QUEST_HEALING_IN_A_FLASH  = 27066,
+        QUEST_REJUVENATING_TOUCH = 27067,
+        SPELL_FLASH_HEAL         = 2061,
+        SPELL_REJUVENATION       = 774,
+        NPC_PRACTICE_CREDIT      = 44175
+    };
+
+    void Reset() override
+    {
+        _recoveryTimer = 0;
+        me->setRegeneratingHealth(false);
+        me->SetHealth(me->CountPctFromMaxHealth(25));
+    }
+
+    void SpellHit(WorldObject* caster, SpellInfo const* spell) override
+    {
+        if (Player* player = caster->ToPlayer())
+            if ((spell->Id == SPELL_FLASH_HEAL && player->GetQuestStatus(QUEST_HEALING_IN_A_FLASH) == QUEST_STATUS_INCOMPLETE) ||
+                (spell->Id == SPELL_REJUVENATION && player->GetQuestStatus(QUEST_REJUVENATING_TOUCH) == QUEST_STATUS_INCOMPLETE))
+            {
+                player->KilledMonsterCredit(NPC_PRACTICE_CREDIT);
+                if (!_recoveryTimer)
+                    _recoveryTimer = 20000;
+            }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_recoveryTimer)
+            return;
+
+        if (_recoveryTimer <= diff)
+            Reset();
+        else
+            _recoveryTimer -= diff;
+    }
+
+private:
+    uint32 _recoveryTimer = 0;
+};
 }
 
 void AddSC_mulgore()
@@ -222,4 +272,5 @@ void AddSC_mulgore()
     RegisterCreatureAI(npc_mulgore_eagle_spirit);
     RegisterCreatureAI(npc_mulgore_captured_brave);
     RegisterCreatureAI(npc_mulgore_chief_squealer_thornmantle);
+    RegisterCreatureAI(npc_mulgore_wounded_brave);
 }

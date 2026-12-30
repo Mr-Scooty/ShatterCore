@@ -1720,6 +1720,7 @@ enum TrainingDummy
     NPC_LEARN_JUDGEMENT_CREDIT                 = 44420,
     QUEST_THE_POWER_OF_THE_LIGHT_ANVILMAR      = 24528,
     QUEST_THE_POWER_OF_THE_LIGHT_NORTHSHIRE    = 26918,
+    QUEST_THE_WAY_OF_THE_SUNWALKERS           = 27023,
     SPELL_CHARGE                               = 100,
     SPELL_JUDGEMENT                            = 20271,
     SPELL_STEADY_SHOT                          = 56641,
@@ -1762,11 +1763,12 @@ struct npc_training_dummy : NullCreatureAI
             case SPELL_ARCANE_MISSILES: // Arcane Missiles - Mage
                 if (Player* player = caster->ToPlayer())
                 {
-                    // Both lessons track learning Judgement separately from practising it.
+                    // These lessons track learning Judgement separately from practising it.
                     // The trainer can teach it before the player accepts the lesson.
                     if (spell->Id == SPELL_JUDGEMENT && player->HasSpell(SPELL_JUDGEMENT) &&
                         (player->GetQuestStatus(QUEST_THE_POWER_OF_THE_LIGHT_ANVILMAR) == QUEST_STATUS_INCOMPLETE ||
-                         player->GetQuestStatus(QUEST_THE_POWER_OF_THE_LIGHT_NORTHSHIRE) == QUEST_STATUS_INCOMPLETE))
+                         player->GetQuestStatus(QUEST_THE_POWER_OF_THE_LIGHT_NORTHSHIRE) == QUEST_STATUS_INCOMPLETE ||
+                         player->GetQuestStatus(QUEST_THE_WAY_OF_THE_SUNWALKERS) == QUEST_STATUS_INCOMPLETE))
                         player->KilledMonsterCredit(NPC_LEARN_JUDGEMENT_CREDIT);
                     player->KilledMonsterCredit(NPC_SPELL_PRACTICE_CREDIT);
                 }
