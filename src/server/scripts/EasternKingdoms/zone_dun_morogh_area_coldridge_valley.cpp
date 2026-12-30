@@ -54,7 +54,7 @@ public:
         void Reset() override
         {
             _events.Reset();
-            DoCastSelf(SPELL_LOW_HEALTH);
+            DoCastSelf(SPELL_LOW_HEALTH, true);
             _tapped = false;
         }
 
@@ -69,8 +69,8 @@ public:
                 {
                     _tapped = true;
                     _playerGUID = caster->GetGUID();
-                    me->SetUInt32Value(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC);
-                    me->SetUInt32Value(UNIT_FIELD_BYTES_1, UNIT_STAND_STATE_STAND);
+                    me->SetImmuneToNPC(true);
+                    me->SetStandState(UNIT_STAND_STATE_STAND);
                     _events.ScheduleEvent(EVENT_TURN_TO_PLAYER, Seconds(2));
                 }
             }
@@ -88,7 +88,8 @@ public:
                 switch (eventId)
                 {
                 case EVENT_TURN_TO_PLAYER:
-                    me->SetFacingToObject(ObjectAccessor::GetUnit(*me, _playerGUID));
+                    if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID))
+                        me->SetFacingToObject(player);
                     _events.ScheduleEvent(EVENT_THANK_PLAYER, Seconds(1));
                     break;
                 case EVENT_THANK_PLAYER:
@@ -149,19 +150,22 @@ public:
         void Reset() override
         {
             Initialize();
+            _events.Reset();
+            me->setRegeneratingHealth(false);
             me->SetHealth(me->CountPctFromMaxHealth(_percentHP));
         }
 
         void SpellHit(WorldObject* caster, SpellInfo const* spell) override
         {
+            if (spell->Id != SPELL_FLASH_HEAL || !caster->IsPlayer())
+                return;
+
             if (!_hitBySpell)
             {
                 _hitBySpell = true;
                 _events.ScheduleEvent(EVENT_RESET_HEALTH, Seconds(30));
             }
-            if (spell->Id == SPELL_FLASH_HEAL)
-                if (Player* player = caster->ToPlayer())
-                    player->KilledMonsterCredit(QUEST_KILL_CREDIT);
+            caster->ToPlayer()->KilledMonsterCredit(QUEST_KILL_CREDIT);
         }
 
         void UpdateAI(uint32 diff) override

@@ -1717,6 +1717,8 @@ enum TrainingDummy
     NPC_ADVANCED_TARGET_DUMMY                  = 2674,
     NPC_TARGET_DUMMY                           = 2673,
     NPC_SPELL_PRACTICE_CREDIT                  = 44175,
+    NPC_LEARN_JUDGEMENT_CREDIT                 = 44420,
+    QUEST_THE_POWER_OF_THE_LIGHT_ANVILMAR      = 24528,
     SPELL_CHARGE                               = 100,
     SPELL_JUDGEMENT                            = 20271,
     SPELL_STEADY_SHOT                          = 56641,
@@ -1757,8 +1759,15 @@ struct npc_training_dummy : NullCreatureAI
             case SPELL_PRIMAL_STRIKE:   // Primal Strike - Shaman
             case SPELL_IMMOLATE:        // Immolate - Warlock
             case SPELL_ARCANE_MISSILES: // Arcane Missiles - Mage
-                if (caster->GetTypeId() == TYPEID_PLAYER)
-                    caster->ToPlayer()->KilledMonsterCredit(NPC_SPELL_PRACTICE_CREDIT);
+                if (Player* player = caster->ToPlayer())
+                {
+                    // Anvilmar tracks learning Judgement separately from practising it.
+                    // The trainer can teach it before the player accepts the lesson.
+                    if (spell->Id == SPELL_JUDGEMENT && player->HasSpell(SPELL_JUDGEMENT) &&
+                        player->GetQuestStatus(QUEST_THE_POWER_OF_THE_LIGHT_ANVILMAR) == QUEST_STATUS_INCOMPLETE)
+                        player->KilledMonsterCredit(NPC_LEARN_JUDGEMENT_CREDIT);
+                    player->KilledMonsterCredit(NPC_SPELL_PRACTICE_CREDIT);
+                }
                 break;
             default:
                 break;
