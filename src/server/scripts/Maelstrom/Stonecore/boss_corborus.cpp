@@ -129,7 +129,7 @@ class boss_corborus : public CreatureScript
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
                 events.ScheduleEvent(EVENT_DAMPENING_WAVE, Seconds(10));
                 events.ScheduleEvent(EVENT_CRYSTAL_BARRAGE, Seconds(15));
-                events.ScheduleEvent(EVENT_SUBMERGE, IsHeroic() ? 36s : 30s);
+                events.ScheduleEvent(EVENT_SUBMERGE, 30s);
             }
 
             void EnterEvadeMode(EvadeReason /*why*/) override
@@ -223,7 +223,7 @@ class boss_corborus : public CreatureScript
                             break;
                         case EVENT_DAMPENING_WAVE:
                             DoCastAOE(SPELL_DAMPENING_WAVE);
-                            events.Repeat(IsHeroic() ? 15s : 10s);
+                            events.Repeat(10s);
                             break;
                         case EVENT_CRYSTAL_BARRAGE:
                             DoCastAOE(SPELL_CRYSTAL_BARRAGE_TARGETING, true);
@@ -232,8 +232,6 @@ class boss_corborus : public CreatureScript
                         case EVENT_SUBMERGE:
                             events.RescheduleEvent(EVENT_DAMPENING_WAVE, Seconds(35));
                             events.RescheduleEvent(EVENT_CRYSTAL_BARRAGE, Seconds(30));
-                            if (IsHeroic())
-                                events.Repeat(100s);
 
                             me->SetReactState(REACT_PASSIVE);
                             me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
@@ -264,8 +262,8 @@ class boss_corborus : public CreatureScript
                             me->RemoveAllAuras();
                             me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
                             DoCast(me, SPELL_EMERGE);
-                            if (!IsHeroic())
-                                events.ScheduleEvent(EVENT_SUBMERGE, 82s + 500ms);
+                            // The 80s surface interval starts once Emerge finishes casting.
+                            events.ScheduleEvent(EVENT_SUBMERGE, 82s + 500ms);
                             events.ScheduleEvent(EVENT_ATTACK, Seconds(2) + Milliseconds(500));
                             break;
                         case EVENT_ATTACK:
@@ -377,8 +375,11 @@ class npc_crystal_shard : public CreatureScript
 
             void SpellHitTarget(WorldObject* /*target*/, SpellInfo const* spell) override
             {
-                if (spell->Id == SPELL_CRYSTAL_SHARDS_TARGET)
+                if (spell->Id == SPELL_CRYSTAL_SHARDS_TARGET && !_exploded)
                 {
+                    _exploded = true;
+                    me->SetReactState(REACT_PASSIVE);
+                    me->AttackStop();
                     DoCastAOE(SPELL_CRYSTAL_SHARDS_DAMAGE, true);
                     DoCastSelf(SPELL_PERMANENT_FEIGN_DEATH, true);
                     me->DespawnOrUnsummon(Seconds(3) + Milliseconds(500));
@@ -387,6 +388,9 @@ class npc_crystal_shard : public CreatureScript
 
             void UpdateAI(uint32 diff) override
             {
+                if (_exploded)
+                    return;
+
                 UpdateVictim();
 
                 _events.Update(diff);
@@ -416,6 +420,7 @@ class npc_crystal_shard : public CreatureScript
 
         private:
             EventMap _events;
+            bool _exploded = false;
         };
 
         CreatureAI* GetAI(Creature* creature) const override
@@ -430,9 +435,6 @@ class spell_corborus_summon_rock_borer : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (GetCaster()->GetMap()->IsHeroic())
-            return;
-
         targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
         Trinity::Containers::RandomResize(targets, 1);
     }
@@ -452,8 +454,7 @@ class spell_corborus_crystal_barrage_targeting : public SpellScript
 
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (!GetCaster()->GetMap()->IsHeroic())
-            targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
+        targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
 
         Trinity::Containers::RandomResize(targets, 1);
     }
@@ -483,6 +484,9 @@ class spell_corborus_crystal_barrage : public AuraScript
 
     void OnRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
+        if (!GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired))
+            return;
+
         if (Unit* caster = GetCaster())
             if (caster->GetMap()->IsHeroic())
                 for (uint8 i = 0; i < 9; i++)
