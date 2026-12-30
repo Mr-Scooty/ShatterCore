@@ -69,7 +69,10 @@ public:
                 {
                     _tapped = true;
                     _playerGUID = caster->GetGUID();
+                    me->RemoveAurasDueToSpell(SPELL_LOW_HEALTH);
+                    me->SetFullHealth();
                     me->SetImmuneToNPC(true);
+                    me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
                     me->SetStandState(UNIT_STAND_STATE_STAND);
                     _events.ScheduleEvent(EVENT_TURN_TO_PLAYER, Seconds(2));
                 }
