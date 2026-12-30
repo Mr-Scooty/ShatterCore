@@ -16,6 +16,12 @@
  */
 
 #include "ScriptMgr.h"
+#include "QuestDef.h"
+#include "ScriptedGossip.h"
+#include "TaskScheduler.h"
+#include "GameObject.h"
+#include "PassiveAI.h"
+#include "TemporarySummon.h"
 #include "CombatAI.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
@@ -142,7 +148,10 @@ public:
             if (!apply)
             {
                 if (passenger->GetGUID() == _passengerGuid)
+                {
                     Reset();
+                    me->DespawnOrUnsummon(1ms, 5s);
+                }
                 return;
             }
 
@@ -211,6 +220,7 @@ public:
                     case EVENT_SANITRON_FINISH:
                         if (Player* player = GetPassenger())
                         {
+                            _passengerGuid.Clear();
                             player->ExitVehicle();
                             player->NearTeleportTo(SanitronExitPos.GetPositionX(), SanitronExitPos.GetPositionY(), SanitronExitPos.GetPositionZ(), SanitronExitPos.GetOrientation());
                         }
@@ -284,6 +294,395 @@ public:
         return new npc_sanitron_500AI(creature);
     }
 };
+
+enum Gnomeregan
+{
+    QUEST_MULTI_BOT             = 26205,
+    NPC_MULTI_BOT               = 42598,
+    NPC_TOXIC_POOL              = 42563,
+    GO_TOXIC_POOL               = 203975,
+    SPELL_CLEAN_UP_TOXIC_POOL   = 79424,
+    SAY_CLEANUP                 = 0
+};
+
+// The invisible pool creature and its surface effect must respawn together.
+struct npc_dun_morogh_toxic_pool : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void JustAppeared() override
+    {
+        me->SummonGameObject(GO_TOXIC_POOL, me->GetPosition(), QuaternionData(), 0);
+    }
+};
+
+struct npc_gs_9x_multi_bot : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _owner = summoner->GetGUID();
+
+        // Grindspark also offers a replacement through gossip.
+        std::list<Creature*> bots;
+        me->GetCreatureListWithEntryInGrid(bots, NPC_MULTI_BOT, 100.0f);
+        for (Creature* other : bots)
+            if (other != me && other->IsSummon() && other->ToTempSummon()->GetSummonerGUID() == _owner)
+                other->DespawnOrUnsummon();
+
+        Follow(summoner);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+        _timer = 500;
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _owner);
+        if (!player || !player->IsAlive() || player->GetQuestStatus(QUEST_MULTI_BOT) != QUEST_STATUS_INCOMPLETE ||
+            !me->IsWithinDistInMap(player, 100.0f))
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        // The path down from Grindspark crosses a broken ledge. Regroup if the
+        // bot loses its route, without cleaning anything from a distance.
+        if (me->IsWithinDistInMap(player, 8.0f))
+            _behind = 0;
+        else if (++_behind >= 5)
+        {
+            _pool.Clear();
+            _behind = 0;
+            me->NearTeleportTo(player->GetPositionX(), player->GetPositionY(), player->GetPositionZ(), player->GetOrientation());
+            Follow(player);
+            return;
+        }
+        if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
+            Follow(player);
+
+        if (!_pool.IsEmpty())
+        {
+            Creature* pool = ObjectAccessor::GetCreature(*me, _pool);
+            _pool.Clear();
+            if (pool && pool->IsAlive() && pool->IsInWorld() && player->IsWithinDistInMap(pool, 10.0f) && me->IsWithinDistInMap(pool, 10.0f))
+            {
+                player->KilledMonsterCredit(NPC_TOXIC_POOL);
+                pool->DespawnOrUnsummon(0s, 30s);
+            }
+            return;
+        }
+
+        if (Creature* pool = player->FindNearestCreature(NPC_TOXIC_POOL, 5.0f))
+        {
+            if (!me->IsWithinDistInMap(pool, 10.0f))
+                return;
+            _pool = pool->GetGUID();
+            Talk(SAY_CLEANUP, player);
+            me->SetFacingToObject(pool);
+            DoCast(pool, SPELL_CLEAN_UP_TOXIC_POOL, true);
+            _timer = 2000;
+        }
+    }
+
+private:
+    void Follow(Unit* owner)
+    {
+        me->GetMotionMaster()->MoveFollow(owner, 2.0f, 2.35f, false, true, false, MOTION_SLOT_ACTIVE);
+    }
+
+    ObjectGuid _owner;
+    ObjectGuid _pool;
+    uint32 _timer = 500;
+    uint8 _behind = 0;
+};
+
+enum IceflowLake
+{
+    QUEST_DOWN_WITH_CRUSHCOG     = 26364,
+    NPC_HIGH_TINKER              = 42849,
+    NPC_STONEGRIND               = 42852,
+    NPC_RAZLO                    = 42839,
+    NPC_TECHNICIAN               = 43230,
+    NPC_GUARDIAN                 = 42294,
+    NPC_RAZLO_CREDIT             = 42860,
+    NPC_GNOMEREGAN_INFANTRY      = 42316,
+    NPC_DUN_MOROGH_MOUNTAINEER   = 13076,
+    SPELL_FREEZE_ANIM_GUARDIAN   = 16245,
+    SPELL_MEKKATORQUE_CANNON     = 80098,
+    SPELL_MEKKATORQUE_MISSILES   = 80110,
+    SPELL_MEKKATORQUE_RAY        = 80148,
+    SPELL_MEKKATORQUE_DAMAGE     = 80220,
+    ACTION_RAZLO_DEFEATED        = 1
+};
+
+// The level 83 mech fights the two commanders. Players direct Mekkatorque's
+// percentage-based attacks with the Orbital Targeting Device.
+struct npc_iceflow_razlo_crushcog : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        if (Creature* tinker = me->FindNearestCreature(NPC_HIGH_TINKER, 100.0f))
+            tinker->AI()->DoAction(ACTION_RAZLO_DEFEATED);
+    }
+};
+
+struct npc_iceflow_mekkatorque : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    bool GossipSelect(Player* player, uint32 menuId, uint32 option) override
+    {
+        if (menuId != 11662 || option != 0)
+            return false;
+
+        CloseGossipMenuFor(player);
+        if (_active || player->GetQuestStatus(QUEST_DOWN_WITH_CRUSHCOG) != QUEST_STATUS_INCOMPLETE)
+            return true;
+
+        Creature* razlo = me->FindNearestCreature(NPC_RAZLO, 90.0f);
+        if (!razlo)
+            return true;
+
+        _razlo = razlo->GetGUID();
+        razlo->SetFullHealth();
+        _active = true;
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+        Talk(0, player);
+        _scheduler.Schedule(6s, [this, guid = player->GetGUID()](TaskContext)
+        {
+            Talk(1, ObjectAccessor::GetPlayer(*me, guid));
+        });
+        _scheduler.Schedule(12s, [this](TaskContext) { Talk(2); });
+        _scheduler.Schedule(15s, [this](TaskContext)
+        {
+            if (Creature* dwarf = Stonegrind())
+            {
+                dwarf->AI()->Talk(0);
+                dwarf->GetMotionMaster()->MovePoint(1, -5262.6f, 128.4f, 394.2f);
+            }
+            me->GetMotionMaster()->MovePoint(1, -5264.0f, 123.4f, 394.2f);
+        });
+        _scheduler.Schedule(23s, [this](TaskContext)
+        {
+            if (Creature* boss = Boss())
+            {
+                me->SetFacingToObject(boss);
+                boss->SetFacingToObject(me);
+                boss->AI()->Talk(0);
+            }
+        });
+        _scheduler.Schedule(27s, [this](TaskContext)
+        {
+            Creature* boss = Boss();
+            if (!boss)
+                return;
+
+            boss->AI()->Talk(1);
+            std::list<Creature*> technicians;
+            boss->GetCreatureListWithEntryInGrid(technicians, NPC_TECHNICIAN, 10.0f);
+            std::list<Creature*> suits;
+            boss->GetCreatureListWithEntryInGrid(suits, NPC_GUARDIAN, 20.0f);
+            for (Creature* technician : technicians)
+            {
+                if (suits.empty())
+                    break;
+                suits.sort([technician](Creature* a, Creature* b) { return technician->GetDistance(a) < technician->GetDistance(b); });
+                technician->GetMotionMaster()->MoveJump(suits.front()->GetPosition(), 12.0f, 8.0f);
+                suits.pop_front();
+                technician->DespawnOrUnsummon(1300ms, 75s);
+            }
+        });
+        _scheduler.Schedule(30s, [this](TaskContext)
+        {
+            if (Creature* boss = Boss())
+            {
+                boss->AI()->Talk(2);
+                boss->SetFaction(14);
+                boss->SetImmuneToNPC(false);
+                _fighting = true;
+                std::list<Creature*> suits;
+                boss->GetCreatureListWithEntryInGrid(suits, NPC_GUARDIAN, 20.0f);
+                for (Creature* suit : suits)
+                {
+                    suit->RemoveAurasDueToSpell(SPELL_FREEZE_ANIM_GUARDIAN);
+                    suit->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_NOT_SELECTABLE);
+                    suit->SetFaction(14);
+                    suit->AI()->AttackStart(me);
+                }
+            }
+        });
+        _scheduler.Schedule(32s, [this](TaskContext context)
+        {
+            Creature* boss = Boss();
+            if (!_fighting || !boss || !boss->IsAlive())
+                return;
+
+            if (Creature* suit = me->FindNearestCreature(NPC_GUARDIAN, 45.0f))
+            {
+                Unit* ally = Stonegrind();
+                if (!ally || _tinkerTurn)
+                    ally = me;
+                _tinkerTurn = !_tinkerTurn;
+                ally->SetFacingToObject(suit);
+                ally->CastSpell(suit, SPELL_MEKKATORQUE_CANNON, true);
+                Unit::DealDamage(ally, suit, suit->GetHealth());
+                suit->DespawnOrUnsummon(3s, 65s);
+                context.Repeat(2s);
+            }
+            else
+            {
+                me->SetFacingToObject(boss);
+                me->CastSpell(boss, SPELL_MEKKATORQUE_DAMAGE, true);
+                context.Repeat(4s);
+            }
+        });
+        _scheduler.Schedule(100s, [this](TaskContext)
+        {
+            if (!_victory)
+                Finish();
+        });
+        return true;
+    }
+
+    void SetGUID(ObjectGuid const& guid, int32 /*id*/) override
+    {
+        if (!_fighting)
+            return;
+
+        Creature* target = ObjectAccessor::GetCreature(*me, guid);
+        Creature* boss = Boss();
+        if (!target || !boss || !target->IsWithinDistInMap(boss, 25.0f))
+            return;
+
+        uint32 const spells[] = { SPELL_MEKKATORQUE_CANNON, SPELL_MEKKATORQUE_RAY, SPELL_MEKKATORQUE_MISSILES };
+        uint8 index = urand(0, 2);
+        Talk(5 + index);
+        me->CastSpell(target, spells[index], true);
+        me->CastSpell(target, SPELL_MEKKATORQUE_DAMAGE, true);
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action != ACTION_RAZLO_DEFEATED || !_fighting)
+            return;
+
+        _fighting = false;
+        _victory = true;
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, 85.0f);
+        for (Player* player : players)
+            if (player->GetQuestStatus(QUEST_DOWN_WITH_CRUSHCOG) == QUEST_STATUS_INCOMPLETE)
+                player->KilledMonsterCredit(NPC_RAZLO_CREDIT);
+
+        Talk(3);
+        _scheduler.Schedule(3s, [this](TaskContext)
+        {
+            if (Creature* dwarf = Stonegrind())
+                dwarf->AI()->Talk(1);
+        });
+        _scheduler.Schedule(6s, [this](TaskContext) { Talk(4); });
+        _scheduler.Schedule(14s, [this](TaskContext) { Finish(); });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+    }
+
+private:
+    Creature* Boss() const { return ObjectAccessor::GetCreature(*me, _razlo); }
+    Creature* Stonegrind() const { return me->FindNearestCreature(NPC_STONEGRIND, 100.0f); }
+
+    void Finish()
+    {
+        _scheduler.CancelAll();
+        if (Creature* boss = Boss())
+            boss->DespawnOrUnsummon(1ms, 15s);
+        if (Creature* dwarf = Stonegrind())
+            dwarf->GetMotionMaster()->MoveTargetedHome();
+        me->CombatStop(true);
+        me->GetMotionMaster()->MoveTargetedHome();
+        me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+        _active = _fighting = _victory = false;
+        _razlo.Clear();
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _razlo;
+    bool _active = false;
+    bool _fighting = false;
+    bool _victory = false;
+    bool _tinkerTurn = true;
+};
+
+struct npc_iceflow_orbital_target : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        Player* player = summoner->ToPlayer();
+        if (!player || player->GetQuestStatus(QUEST_DOWN_WITH_CRUSHCOG) != QUEST_STATUS_INCOMPLETE)
+            return;
+        if (Creature* tinker = me->FindNearestCreature(NPC_HIGH_TINKER, 50.0f))
+            tinker->AI()->SetGUID(me->GetGUID());
+    }
+};
+
+// The quest reward scene takes place in Brewnall, away from the battle.
+struct npc_brewnall_jarvi_shadowstep : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void QuestReward(Player* player, Quest const* quest, uint32 /*option*/) override
+    {
+        if (quest->GetQuestId() != QUEST_DOWN_WITH_CRUSHCOG)
+            return;
+
+        me->Yell(42801, player);
+        if (_celebrating)
+            return;
+
+        _celebrating = true;
+        if (Creature* tinker = me->SummonCreature(42797, Position(-5377.5f, 307.3f, 394.1f, 1.6f), TEMPSUMMON_TIMED_DESPAWN, 17s))
+        {
+            tinker->SetFaction(me->GetFaction());
+            tinker->SetReactState(REACT_PASSIVE);
+            tinker->m_Events.AddEventAtOffset([tinker] { tinker->Yell(42999); }, 3s);
+        }
+        _scheduler.Schedule(8s, [this, guid = player->GetGUID()](TaskContext)
+        {
+            if (Creature* soldier = me->FindNearestCreature(NPC_GNOMEREGAN_INFANTRY, 25.0f))
+                soldier->Say(42805, ObjectAccessor::GetPlayer(*me, guid));
+        });
+        _scheduler.Schedule(11s, [this](TaskContext) { me->Say(42802); });
+        _scheduler.Schedule(14s, [this](TaskContext)
+        {
+            if (Creature* mountaineer = me->FindNearestCreature(NPC_DUN_MOROGH_MOUNTAINEER, 25.0f))
+                mountaineer->Say(42809);
+            _celebrating = false;
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+        if (UpdateVictim())
+            DoMeleeAttackIfReady();
+    }
+
+private:
+    TaskScheduler _scheduler;
+    bool _celebrating = false;
+};
 }
 
 void AddSC_dun_morogh()
@@ -291,4 +690,10 @@ void AddSC_dun_morogh()
     using namespace DunMorogh;
     new npc_frozen_mountaineer();
     new npc_sanitron_500();
+    RegisterCreatureAI(npc_brewnall_jarvi_shadowstep);
+    RegisterCreatureAI(npc_iceflow_razlo_crushcog);
+    RegisterCreatureAI(npc_iceflow_mekkatorque);
+    RegisterCreatureAI(npc_iceflow_orbital_target);
+    RegisterCreatureAI(npc_dun_morogh_toxic_pool);
+    RegisterCreatureAI(npc_gs_9x_multi_bot);
 }
