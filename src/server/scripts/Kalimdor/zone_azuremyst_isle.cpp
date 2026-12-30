@@ -33,14 +33,16 @@ npc_death_ravager
 EndContentData */
 
 #include "ScriptMgr.h"
-#include "CellImpl.h"
+#include "GameObject.h"
 #include "GameObjectAI.h"
-#include "GridNotifiersImpl.h"
-#include "Log.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
+#include "PassiveAI.h"
+#include "Player.h"
 #include "ScriptedEscortAI.h"
 #include "ScriptedGossip.h"
+#include "SpellAuraEffects.h"
+#include "SpellScript.h"
 #include "TemporarySummon.h"
 
 namespace AzuremstIsle
@@ -722,6 +724,119 @@ public:
         return new npc_death_ravagerAI(creature);
     }
 };
+
+// 29528 - Inoculation
+class spell_inoculate_nestlewood_owlkin : public AuraScript
+{
+    enum
+    {
+        QUEST_INOCULATION     = 9303,
+        NPC_NESTLEWOOD_OWLKIN = 16518,
+        NPC_INOCULATED_OWLKIN = 16534
+    };
+
+    void OnApply(AuraEffect const* /*effect*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Unit* caster = GetCaster())
+            if (GetTarget()->GetEntry() == NPC_NESTLEWOOD_OWLKIN)
+                GetTarget()->SetFacingToObject(caster);
+    }
+
+    void OnRemove(AuraEffect const* /*effect*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (!GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired))
+            return;
+
+        Creature* owlkin = GetTarget()->ToCreature();
+        if (!owlkin || !owlkin->IsAlive() || owlkin->GetEntry() != NPC_NESTLEWOOD_OWLKIN)
+            return;
+
+        Player* player = ObjectAccessor::GetPlayer(*owlkin, GetCasterGUID());
+        if (!player || player->GetQuestStatus(QUEST_INOCULATION) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        if (!owlkin->UpdateEntry(NPC_INOCULATED_OWLKIN))
+            return;
+
+        owlkin->SetImmuneToPC(true);
+        owlkin->AI()->Talk(0, player);
+        owlkin->GetMotionMaster()->MoveRandom(15.0f);
+        owlkin->DespawnOrUnsummon(15s);
+        player->RewardPlayerAndGroupAtEvent(NPC_INOCULATED_OWLKIN, owlkin);
+    }
+
+    void Register() override
+    {
+        AfterEffectApply.Register(&spell_inoculate_nestlewood_owlkin::OnApply, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove.Register(&spell_inoculate_nestlewood_owlkin::OnRemove, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+enum ProphecyOfAkida
+{
+    QUEST_PROPHECY_OF_AKIDA = 9544,
+    NPC_STILLPINE_CAPTIVE   = 17375,
+    GO_BRISTLELIMB_CAGE     = 181714,
+    POINT_OUTSIDE_CAGE      = 1
+};
+
+struct npc_stillpine_captive : PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void JustAppeared() override
+    {
+        _rescuer.Clear();
+        if (GameObject* cage = me->FindNearestGameObject(GO_BRISTLELIMB_CAGE, 5.0f))
+            cage->ResetDoorOrButton();
+    }
+
+    void SetGUID(ObjectGuid const& guid, int32 /*id*/) override
+    {
+        if (!_rescuer.IsEmpty())
+            return;
+
+        _rescuer = guid;
+        if (Player* player = ObjectAccessor::GetPlayer(*me, guid))
+            Talk(0, player);
+
+        me->GetMotionMaster()->MovePoint(POINT_OUTSIDE_CAGE, me->GetNearPosition(3.0f, 0.0f));
+        me->DespawnOrUnsummon(10s); // Also clear a prisoner whose route was interrupted.
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != POINT_MOTION_TYPE || id != POINT_OUTSIDE_CAGE)
+            return;
+
+        if (Player* player = ObjectAccessor::GetPlayer(*me, _rescuer))
+            player->RewardPlayerAndGroupAtEvent(NPC_STILLPINE_CAPTIVE, me);
+
+        me->DespawnOrUnsummon(3500ms);
+    }
+
+private:
+    ObjectGuid _rescuer;
+};
+
+struct go_bristlelimb_cage : GameObjectAI
+{
+    using GameObjectAI::GameObjectAI;
+
+    bool GossipHello(Player* player) override
+    {
+        if (player->GetQuestStatus(QUEST_PROPHECY_OF_AKIDA) != QUEST_STATUS_INCOMPLETE || me->GetGoState() != GO_STATE_READY)
+            return true;
+
+        if (Creature* captive = me->FindNearestCreature(NPC_STILLPINE_CAPTIVE, 5.0f))
+        {
+            me->UseDoorOrButton(0, false, player);
+            captive->AI()->SetGUID(player->GetGUID());
+        }
+
+        return true;
+    }
+};
 }
 
 void AddSC_azuremyst_isle()
@@ -734,4 +849,7 @@ void AddSC_azuremyst_isle()
     new npc_magwin();
     new npc_death_ravager();
     new go_ravager_cage();
+    RegisterSpellScript(spell_inoculate_nestlewood_owlkin);
+    RegisterCreatureAI(npc_stillpine_captive);
+    RegisterGameObjectAI(go_bristlelimb_cage);
 }
