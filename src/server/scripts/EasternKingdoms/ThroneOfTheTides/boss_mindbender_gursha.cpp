@@ -99,6 +99,9 @@ struct npc_tott_erunak_stonespeaker : public ScriptedAI
         }
 
         me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER);
+        if (IsHeroic())
+            me->SetCanDualWield(true);
+
         if (!me->HasAura(SPELL_ENSLAVE_ERUNAK))
             DoCastSelf(SPELL_ENSLAVE_ERUNAK, true);
         _instance->SetBossState(DATA_MINDBENDER_GURSHA, NOT_STARTED);
