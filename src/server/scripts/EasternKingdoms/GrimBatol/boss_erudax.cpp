@@ -402,7 +402,8 @@ struct npc_erudax_faceless_corruptor : public ScriptedAI
                     break;
                 case EVENT_UMBRAL_MENDING:
                     me->MakeInterruptable(true);
-                    DoCastAOE(SPELL_UMBRAL_MENDING);
+                    if (DoCastAOE(SPELL_UMBRAL_MENDING) != SPELL_CAST_OK)
+                        me->MakeInterruptable(false);
                     _events.ScheduleEvent(EVENT_ATTACK_PLAYER, 3s);
                     _events.ScheduleEvent(EVENT_SIPHON_ESSENCE, 5s + 500ms);
                     break;

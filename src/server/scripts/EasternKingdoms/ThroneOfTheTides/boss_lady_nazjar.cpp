@@ -331,7 +331,8 @@ struct boss_lady_nazjar : public BossAI
                     break;
                 case EVENT_SHOCK_BLAST:
                     me->MakeInterruptable(true);
-                    DoCastVictim(SPELL_SHOCK_BLAST);
+                    if (DoCastVictim(SPELL_SHOCK_BLAST) != SPELL_CAST_OK)
+                        me->MakeInterruptable(false);
                     events.Repeat(13s);
                     break;
                 case EVENT_REENGAGE:
@@ -461,7 +462,8 @@ struct npc_nazjar_nazjar_tempest_witch : public ScriptedAI
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 50.0f, true))
                     {
                         me->MakeInterruptable(true);
-                        DoCast(target, SPELL_CHAIN_LIGHTNING);
+                        if (DoCast(target, SPELL_CHAIN_LIGHTNING) != SPELL_CAST_OK)
+                            me->MakeInterruptable(false);
                     }
                     _events.Repeat(2s + 500ms);
                     break;

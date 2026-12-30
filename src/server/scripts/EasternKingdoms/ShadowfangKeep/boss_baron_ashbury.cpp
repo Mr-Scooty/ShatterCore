@@ -196,19 +196,26 @@ struct boss_baron_ashbury : public BossAI
                     break;
                 case EVENT_STAY_OF_EXECUTION:
                     me->MakeInterruptable(true);
+                    if (DoCastSelf(SPELL_STAY_OF_EXECUTION) != SPELL_CAST_OK)
+                    {
+                        me->MakeInterruptable(false);
+                        events.Repeat(200ms);
+                        break;
+                    }
                     Talk(SAY_STAY_OF_EXECUTION);
                     Talk(SAY_ANNOUNCE_STAY_OF_EXECUTION);
-                    DoCastSelf(SPELL_STAY_OF_EXECUTION);
                     if (_phaseTwoTriggered)
                         events.ScheduleEvent(EVENT_DARK_ARCHANGEL_FORM, 1ms);
                     break;
                 case EVENT_PAIN_AND_SUFFERING:
-                    me->MakeInterruptable(true);
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 50.0f, true))
                     {
-                        if (DoCast(target, SPELL_PAIN_AND_SUFFERING) == SPELL_FAILED_NOT_READY)
-                        {
+                        me->MakeInterruptable(true);
+                        SpellCastResult result = DoCast(target, SPELL_PAIN_AND_SUFFERING);
+                        if (result != SPELL_CAST_OK)
                             me->MakeInterruptable(false);
+                        if (result == SPELL_FAILED_NOT_READY)
+                        {
                             events.Repeat(500ms);
                             break;
                         }

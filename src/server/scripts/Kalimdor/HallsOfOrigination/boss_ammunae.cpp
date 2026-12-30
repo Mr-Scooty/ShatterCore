@@ -171,7 +171,8 @@ struct boss_ammunae : public BossAI
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 50.f, true))
                     {
                         me->MakeInterruptable(true);
-                        DoCast(target, SPELL_WITHER);
+                        if (DoCast(target, SPELL_WITHER) != SPELL_CAST_OK)
+                            me->MakeInterruptable(false);
                     }
                     break;
                 case EVENT_CONSUME_LIFE_ENERGY:
