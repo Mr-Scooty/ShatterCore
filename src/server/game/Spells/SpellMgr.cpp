@@ -4430,7 +4430,7 @@ void SpellMgr::LoadSpellInfoCorrections()
 
     // Conjure Twisted Visage is a zero-radius party aura on an ungrouped NPC.
     // Only the channeling warlord should fire the periodic summon missiles.
-    ApplySpellFix({ 76626 }, [](SpellInfo* spellInfo)
+    ApplySpellFix({ 76626, 90695 }, [](SpellInfo* spellInfo)
     {
         spellInfo->Effects[EFFECT_0].Effect = SPELL_EFFECT_APPLY_AURA;
     });
@@ -4441,12 +4441,11 @@ void SpellMgr::LoadSpellInfoCorrections()
     {
         spellInfo->AttributesEx3 &= ~SPELL_ATTR3_ONLY_ON_PLAYER;
         spellInfo->RangeEntry = sSpellRangeStore.LookupEntry(6);  // 100yd
-        if (spellInfo->Id == 74634)
-            spellInfo->ConeAngle = 60.0f;
+        spellInfo->ConeAngle = 60.0f;
     });
 
     // Forgemaster Throngus - Impaling Slam
-    ApplySpellFix({ 75056 }, [](SpellInfo* spellInfo)
+    ApplySpellFix({ 75056, 90756 }, [](SpellInfo* spellInfo)
     {
         // Server-side trigger 89778 is implemented by spell_throngus_impaling_slam.
         spellInfo->Effects[EFFECT_1].Effect = 0;
