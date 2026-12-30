@@ -431,6 +431,11 @@ struct npc_iceflow_razlo_crushcog : public PassiveAI
 {
     using PassiveAI::PassiveAI;
 
+    void JustAppeared() override
+    {
+        me->SetFullHealth();
+    }
+
     void JustDied(Unit* /*killer*/) override
     {
         if (Creature* tinker = me->FindNearestCreature(NPC_HIGH_TINKER, 100.0f))
@@ -548,7 +553,7 @@ struct npc_iceflow_mekkatorque : public PassiveAI
                 context.Repeat(4s);
             }
         });
-        _scheduler.Schedule(100s, [this](TaskContext)
+        _scheduler.Schedule(120s, [this](TaskContext)
         {
             if (!_victory)
                 Finish();
@@ -609,7 +614,11 @@ private:
     {
         _scheduler.CancelAll();
         if (Creature* boss = Boss())
+        {
+            boss->SetImmuneToNPC(true);
+            boss->RestoreFaction();
             boss->DespawnOrUnsummon(1ms, 15s);
+        }
         if (Creature* dwarf = Stonegrind())
             dwarf->GetMotionMaster()->MoveTargetedHome();
         me->CombatStop(true);
