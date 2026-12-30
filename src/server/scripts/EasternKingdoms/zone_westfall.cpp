@@ -20,6 +20,7 @@
 #include "SpellScript.h"
 #include "CombatAI.h"
 #include "CreatureAIImpl.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
@@ -27,6 +28,7 @@
 #include "ScriptedGossip.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "SharedDefines.h"
 #include "TemporarySummon.h"
 #include "ObjectMgr.h"
@@ -1499,7 +1501,7 @@ struct npc_westfall_west_plains_drifter : public npc_westfall_homless_stormwind_
 // lines, including when they leave the map or abandon the quest.
 struct WestfallScene : public PassiveAI
 {
-    WestfallScene(Creature* creature, uint32 quest) : PassiveAI(creature), _quest(quest) { }
+    WestfallScene(Creature* creature, uint32 quest) : PassiveAI(creature), _actors(creature), _quest(quest) { }
 
     static void PrepareActor(Creature* actor)
     {
@@ -1534,12 +1536,41 @@ struct WestfallScene : public PassiveAI
         }
 
         Finish(player);
+        _actors.DespawnAll();
         me->DespawnOrUnsummon();
     }
 
     virtual bool InScene(Player* player) const { return me->IsWithinDistInMap(player, 45.0f); }
     virtual Milliseconds Next(Player* player, uint8 step) = 0;
     virtual void Finish(Player* player) = 0;
+
+    Creature* Spawn(uint32 entry, Position const& position)
+    {
+        TempSummon* actor = me->SummonCreature(entry, position, TEMPSUMMON_TIMED_DESPAWN, 150s, 0, _player);
+        if (actor)
+        {
+            PrepareActor(actor);
+            _actors.Summon(actor);
+        }
+        return actor;
+    }
+
+    Creature* Actor(uint32 entry) const
+    {
+        for (ObjectGuid const& guid : _actors)
+            if (guid.GetEntry() == entry)
+                return ObjectAccessor::GetCreature(*me, guid);
+
+        return nullptr;
+    }
+
+    void Speak(uint32 entry, uint8 line, Player* player)
+    {
+        if (Creature* actor = Actor(entry))
+            actor->AI()->Talk(line, player);
+    }
+
+    SummonList _actors;
 
 private:
     ObjectGuid _player;
@@ -1604,6 +1635,196 @@ struct npc_westfall_moonbrook_rally : public WestfallScene
     {
         if (player)
             player->RemoveAurasDueToSpell(SPELL_SUMMON_SHADOWY_FIGURE);
+    }
+};
+
+enum VisionOfThePast
+{
+    NPC_VISION_CAMERA     = 42693,
+    NPC_EDWIN_VANCLEEF    = 42697,
+    NPC_DEFIAS_BLACKGUARD = 42698,
+    NPC_ALLIANCE_WARRIOR  = 42699,
+    NPC_ALLIANCE_ROGUE    = 42700,
+    NPC_ALLIANCE_HUNTER   = 42701,
+    NPC_ALLIANCE_MAGE     = 42702,
+    NPC_ALLIANCE_PRIEST   = 42703,
+    NPC_YOUNG_VANESSA     = 42371,
+
+    SPELL_VISION_OF_THE_PAST = 79587,
+    SPELL_VISION_CREDIT      = 79620,
+    SPELL_BIND_SIGHT         = 6277
+};
+
+class spell_westfall_incense_burner : public SpellScript
+{
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ SPELL_VISION_OF_THE_PAST, SPELL_BIND_SIGHT, SPELL_VISION_CREDIT });
+    }
+
+    SpellCastResult CheckCast()
+    {
+        Player* player = GetCaster()->ToPlayer();
+        if (!player || player->GetMapId() != 36 || player->GetQuestStatus(QUEST_A_VISION_OF_THE_PAST) != QUEST_STATUS_INCOMPLETE
+            || player->GetViewpoint() || player->GetVehicle() || player->IsInCombat())
+            return SPELL_FAILED_CANT_DO_THAT_RIGHT_NOW;
+
+        return SPELL_CAST_OK;
+    }
+
+    void ShowVision(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+        Player* player = GetCaster()->ToPlayer();
+        if (!player || player->GetViewpoint())
+            return;
+
+        // Keep the character at the entrance. Use the screen and phase effects
+        // of the ride aura without boarding a vehicle in the live encounter.
+        Position const cameraPos = { -61.2f, -811.0f, 44.2f, 4.48f };
+        player->GetMap()->LoadGrid(cameraPos.GetPositionX(), cameraPos.GetPositionY());
+        if (!player->AddAura(sSpellMgr->GetSpellInfo(SPELL_VISION_OF_THE_PAST), (1 << EFFECT_1) | (1 << EFFECT_2), player))
+            return;
+
+        if (Creature* camera = player->SummonCreature(NPC_VISION_CAMERA, cameraPos, TEMPSUMMON_TIMED_DESPAWN, 120s, 0, player->GetGUID()))
+        {
+            camera->SetDisplayId(11686);
+            if (player->AddAura(sSpellMgr->GetSpellInfo(SPELL_BIND_SIGHT), 1 << EFFECT_0, camera))
+                return;
+
+            camera->DespawnOrUnsummon();
+        }
+
+        player->RemoveAurasDueToSpell(SPELL_VISION_OF_THE_PAST);
+    }
+
+    void Register() override
+    {
+        OnCheckCast.Register(&spell_westfall_incense_burner::CheckCast);
+        OnEffectHit.Register(&spell_westfall_incense_burner::ShowVision, EFFECT_0, SPELL_EFFECT_SUMMON);
+    }
+};
+
+struct npc_westfall_vision : public WestfallScene
+{
+    npc_westfall_vision(Creature* creature) : WestfallScene(creature, QUEST_A_VISION_OF_THE_PAST) { }
+
+    bool InScene(Player* player) const override
+    {
+        return player->GetViewpoint() == me && player->HasAura(SPELL_VISION_OF_THE_PAST);
+    }
+
+    // The battle is a memory. Keep combat, loot, threat and boss states out of the dungeon.
+    void Fight()
+    {
+        for (ObjectGuid const& guid : _actors)
+            if (Creature* actor = ObjectAccessor::GetCreature(*me, guid))
+            {
+                if (actor->GetStandState() == UNIT_STAND_STATE_DEAD)
+                    continue;
+
+                switch (actor->GetEntry())
+                {
+                    case NPC_ALLIANCE_MAGE:
+                    case NPC_ALLIANCE_PRIEST:
+                        actor->HandleEmoteCommand(EMOTE_ONESHOT_SPELL_CAST);
+                        break;
+                    case NPC_ALLIANCE_HUNTER:
+                        actor->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK_BOW);
+                        break;
+                    default:
+                        actor->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK1H);
+                        break;
+                }
+            }
+    }
+
+    Milliseconds Next(Player* player, uint8 step) override
+    {
+        switch (step)
+        {
+            case 0:
+                Spawn(NPC_EDWIN_VANCLEEF, { -64.2f, -823.0f, 41.2f, 1.4f });
+                Spawn(NPC_ALLIANCE_WARRIOR, { -64.0f, -818.1f, 41.2f, 4.7f });
+                Spawn(NPC_ALLIANCE_ROGUE, { -66.1f, -818.0f, 41.2f, 5.1f });
+                Spawn(NPC_ALLIANCE_HUNTER, { -60.4f, -817.6f, 41.2f, 4.1f });
+                Spawn(NPC_ALLIANCE_MAGE, { -67.0f, -816.4f, 41.2f, 5.1f });
+                Spawn(NPC_ALLIANCE_PRIEST, { -62.3f, -816.5f, 41.2f, 4.4f });
+                return 2s;
+            case 1:
+                Speak(NPC_ALLIANCE_WARRIOR, 0, player);
+                return 5s;
+            case 2:
+                Speak(NPC_ALLIANCE_WARRIOR, 1, player);
+                return 4s;
+            case 3:
+                Speak(NPC_EDWIN_VANCLEEF, 0, player);
+                if (Creature* warrior = Actor(NPC_ALLIANCE_WARRIOR))
+                    warrior->GetMotionMaster()->MovePoint(0, -64.0f, -821.4f, 41.2f, false);
+                if (Creature* rogue = Actor(NPC_ALLIANCE_ROGUE))
+                    rogue->GetMotionMaster()->MovePoint(0, -65.5f, -822.5f, 41.2f, false);
+                return 1s;
+            case 5:
+                Speak(NPC_EDWIN_VANCLEEF, 1, player);
+                break;
+            case 7:
+                Speak(NPC_EDWIN_VANCLEEF, 2, player);
+                Spawn(NPC_DEFIAS_BLACKGUARD, { -66.7f, -822.0f, 41.2f, 6.0f });
+                Spawn(NPC_DEFIAS_BLACKGUARD, { -62.4f, -821.6f, 41.2f, 3.1f });
+                break;
+            case 10:
+                for (ObjectGuid const& guid : _actors)
+                    if (guid.GetEntry() == NPC_DEFIAS_BLACKGUARD)
+                        if (Creature* guard = ObjectAccessor::GetCreature(*me, guid))
+                            guard->SetStandState(UNIT_STAND_STATE_DEAD);
+                Speak(NPC_EDWIN_VANCLEEF, 3, player);
+                break;
+            case 13:
+                Speak(NPC_EDWIN_VANCLEEF, 4, player);
+                break;
+            case 15:
+                if (Creature* edwin = Actor(NPC_EDWIN_VANCLEEF))
+                    edwin->SetStandState(UNIT_STAND_STATE_DEAD);
+                return 2s;
+            case 16:
+                Speak(NPC_ALLIANCE_WARRIOR, 2, player);
+                return 4s;
+            case 17:
+                Speak(NPC_ALLIANCE_WARRIOR, 3, player);
+                return 5s;
+            case 18:
+                for (uint32 entry = NPC_ALLIANCE_WARRIOR; entry <= NPC_ALLIANCE_PRIEST; ++entry)
+                    if (Creature* ally = Actor(entry))
+                    {
+                        ally->GetMotionMaster()->MovePoint(0, -61.5f, -811.0f, 41.2f, false);
+                        ally->DespawnOrUnsummon(2s);
+                    }
+                return 3s;
+            case 19:
+                if (Creature* child = Spawn(NPC_YOUNG_VANESSA, { -65.5f, -829.3f, 41.2f, 1.4f }))
+                    child->GetMotionMaster()->MovePoint(0, -64.0f, -824.2f, 41.2f, false);
+                return 2s;
+            case 20:
+                Speak(NPC_YOUNG_VANESSA, 0, player);
+                if (Creature* child = Actor(NPC_YOUNG_VANESSA))
+                    child->HandleEmoteCommand(EMOTE_ONESHOT_CRY);
+                return 5s;
+            case 21:
+                player->CastSpell(player, SPELL_VISION_CREDIT, true);
+                return 0ms;
+            default:
+                break;
+        }
+
+        Fight();
+        return 2s;
+    }
+
+    void Finish(Player* player) override
+    {
+        me->RemoveAurasDueToSpell(SPELL_BIND_SIGHT);
+        if (player)
+            player->RemoveAurasDueToSpell(SPELL_VISION_OF_THE_PAST);
     }
 };
 
@@ -1690,4 +1911,6 @@ void AddSC_westfall()
     RegisterSpellScript(spell_westfall_sniper_fire);
     new at_westfall_moonbrook_rally();
     RegisterCreatureAI(npc_westfall_moonbrook_rally);
+    RegisterSpellScript(spell_westfall_incense_burner);
+    RegisterCreatureAI(npc_westfall_vision);
 }
