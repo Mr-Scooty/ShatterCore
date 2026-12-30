@@ -18,15 +18,312 @@
 #include "ScriptMgr.h"
 #include "CreatureTextMgr.h"
 #include "GameObject.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
+#include "PassiveAI.h"
 #include "Player.h"
 #include "ScriptedEscortAI.h"
 #include "SpellInfo.h"
 #include "SpellScript.h"
+#include "WaypointManager.h"
+#include <limits>
 
 namespace TheScarletEnclave::Chapter2
 {
+// Chapter II - Havenshire and New Avalon
+enum NewAvalonAssault
+{
+    SPELL_CHAPTER_II        = 52597,
+    SPELL_GHOULPLOSION      = 52672,
+    SPELL_SCARLET_GHOUL     = 52683,
+    SPELL_SCOURGE_GRYPHON   = 52685,
+
+    NPC_ACHERUS_NECROMANCER = 28889,
+    NPC_GOTHIK_CHAPTER_II   = 28890,
+    NPC_SCARLET_GRYPHON     = 28893,
+    NPC_SCARLET_GHOUL       = 28897,
+    NPC_GLUTTONOUS_GEIST    = 28905,
+    NPC_SCOURGE_GRYPHON     = 28906,
+
+    PATH_GHOUL_FIRST        = 2889700,
+    PATH_GHOUL_LAST         = 2889706,
+    PATH_GRYPHON_FIRST      = 2890600,
+    PATH_GRYPHON_LAST       = 2890604
+};
+
+// 52597 - Chapter II. A player can log in at the inn, several grids away
+// from the bodies. Keep the original patrols moving for the whole chapter.
+class spell_scarlet_enclave_chapter_two : public AuraScript
+{
+    void ActivatePatrols(AuraEffect const*, AuraEffectHandleModes)
+    {
+        Map* map = GetTarget()->FindMap();
+        if (!map || map->GetId() != 609 || !GetTarget()->IsPlayer())
+            return;
+
+        for (uint32 spawn : { 16668, 16669, 82879, 130118, 130119, 130120, 130121 })
+        {
+            CreatureData const* data = sObjectMgr->GetCreatureData(spawn);
+            if (!data || data->mapId != map->GetId() || (data->id != NPC_ACHERUS_NECROMANCER && data->id != NPC_GOTHIK_CHAPTER_II))
+                continue;
+
+            map->LoadGrid(data->spawnPoint.GetPositionX(), data->spawnPoint.GetPositionY());
+            if (Creature* caster = map->GetCreatureBySpawnId(spawn))
+                caster->setActive(true);
+        }
+    }
+
+    void Register() override
+    {
+        AfterEffectApply.Register(&spell_scarlet_enclave_chapter_two::ActivatePatrols, EFFECT_0, SPELL_AURA_PHASE, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// 28889, 28890 - Acherus Necromancers and Gothik the Harvester
+struct npc_acherus_necromancer : public PassiveAI
+{
+    npc_acherus_necromancer(Creature* creature) : PassiveAI(creature), _gothik(creature->GetEntry() == NPC_GOTHIK_CHAPTER_II) { }
+
+    enum Events
+    {
+        EVENT_FIND_BODY = 1,
+        EVENT_CLEAR_GEIST,
+        EVENT_RAISE_DEAD,
+        EVENT_RESUME_PATROL,
+        POINT_BODY
+    };
+
+    void Reset() override
+    {
+        _events.Reset();
+        if (_body)
+            me->ResumeMovement();
+        _body.Clear();
+        _geist.Clear();
+        if (_gothik)
+            _events.ScheduleEvent(EVENT_FIND_BODY, 50s, 60s);
+        else
+            _events.ScheduleEvent(EVENT_FIND_BODY, 20s, 30s);
+    }
+
+    Creature* FindBody() const
+    {
+        // The fallen Scarlet troops are living spawns with permanent feign death.
+        static constexpr uint32 bodies[] = { 28886, 28891, 28892, 28895, 28896, 28898, NPC_SCARLET_GRYPHON };
+        Creature* nearest = nullptr;
+        float range = 60.0f;
+        for (uint32 entry : bodies)
+        {
+            if (entry == NPC_SCARLET_GRYPHON && !_gothik)
+                continue;
+
+            if (Creature* body = me->FindNearestCreature(entry, range))
+            {
+                nearest = body;
+                range = me->GetDistance(body);
+            }
+        }
+        return nearest;
+    }
+
+    void StartRitual()
+    {
+        bool occupied = false;
+        for (auto const& ref : me->GetMap()->GetPlayers())
+            if (Player* player = ref.GetSource(); player && player->HasAura(SPELL_CHAPTER_II))
+            {
+                occupied = true;
+                break;
+            }
+
+        if (!occupied)
+        {
+            me->setActive(false);
+            Reset();
+            return;
+        }
+
+        Creature* body = FindBody();
+        if (!body)
+        {
+            _events.ScheduleEvent(EVENT_FIND_BODY, 5s, 10s);
+            return;
+        }
+
+        _body = body->GetGUID();
+        me->PauseMovement();
+        float x, y, z;
+        body->GetClosePoint(x, y, z, me->GetCombatReach());
+        me->GetMotionMaster()->MovePoint(POINT_BODY, x, y, z);
+        // An interrupted approach must not stall the patrol.
+        _events.ScheduleEvent(EVENT_RESUME_PATROL, 30s);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != POINT_MOTION_TYPE || id != POINT_BODY || !_body)
+            return;
+
+        Creature* body = ObjectAccessor::GetCreature(*me, _body);
+        if (!body || !me->IsWithinDistInMap(body, 5.0f))
+        {
+            Reset();
+            return;
+        }
+
+        me->SetFacingToObject(body);
+        if (_gothik)
+            Talk(body->GetEntry() == NPC_SCARLET_GRYPHON ? 0 : 1);
+
+        if (Creature* geist = me->FindNearestCreature(NPC_GLUTTONOUS_GEIST, 3.0f))
+        {
+            _geist = geist->GetGUID();
+            _events.ScheduleEvent(EVENT_CLEAR_GEIST, 3s);
+        }
+        _events.ScheduleEvent(EVENT_RAISE_DEAD, _geist ? 6s : 3s);
+        _events.RescheduleEvent(EVENT_RESUME_PATROL, _geist ? 9s : 6s);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+        switch (_events.ExecuteEvent())
+        {
+            case EVENT_FIND_BODY:
+                StartRitual();
+                break;
+            case EVENT_CLEAR_GEIST:
+                if (Creature* geist = ObjectAccessor::GetCreature(*me, _geist))
+                {
+                    if (_gothik)
+                        Talk(2);
+                    me->SetFacingToObject(geist);
+                    DoCast(geist, SPELL_GHOULPLOSION);
+                }
+                break;
+            case EVENT_RAISE_DEAD:
+                if (Creature* body = ObjectAccessor::GetCreature(*me, _body))
+                {
+                    me->SetFacingToObject(body);
+                    DoCast(body, body->GetEntry() == NPC_SCARLET_GRYPHON ? SPELL_SCOURGE_GRYPHON : SPELL_SCARLET_GHOUL);
+                }
+                break;
+            case EVENT_RESUME_PATROL:
+                Reset();
+                break;
+        }
+    }
+
+private:
+    bool const _gothik;
+    ObjectGuid _body;
+    ObjectGuid _geist;
+    EventMap _events;
+};
+
+// 28897, 28906 - Scarlet Ghouls and Scourge Gryphons
+struct npc_new_avalon_reinforcement : public ScriptedAI
+{
+    npc_new_avalon_reinforcement(Creature* creature) : ScriptedAI(creature) { }
+
+    enum Events
+    {
+        EVENT_TALK = 1,
+        EVENT_ADVANCE,
+        EVENT_PATROL,
+        EVENT_ROAM,
+        POINT_ABOVE_GATE
+    };
+
+    void IsSummonedBy(Unit*) override
+    {
+        me->setActive(true);
+        me->DespawnOrUnsummon(5min);
+        if (me->GetEntry() == NPC_SCARLET_GHOUL)
+        {
+            me->m_CombatDistance = 30.0f;
+            _events.ScheduleEvent(EVENT_TALK, 2s);
+            _events.ScheduleEvent(EVENT_ADVANCE, 5s);
+        }
+        else
+        {
+            me->SetReactState(REACT_PASSIVE);
+            _events.ScheduleEvent(EVENT_ADVANCE, 3s);
+        }
+    }
+
+    void Advance()
+    {
+        if (me->GetEntry() == NPC_SCOURGE_GRYPHON)
+        {
+            static Position const gates[] = { { 1805.06f, -5810.82f, 128.38f }, { 1831.77f, -5913.56f, 129.329f } };
+            me->GetMotionMaster()->MovePoint(POINT_ABOVE_GATE, gates[urand(0, 1)], false);
+            return;
+        }
+
+        // Join the nearest approach from this body, including the two paths
+        // that climb from Light's Point up to the battlefield.
+        float best = std::numeric_limits<float>::max();
+        uint32 route = 0;
+        for (uint32 id = PATH_GHOUL_FIRST; id <= PATH_GHOUL_LAST; ++id)
+            if (WaypointPath const* path = sWaypointMgr->GetPath(id); path && !path->Nodes.empty())
+            {
+                WaypointNode const& start = path->Nodes.front();
+                float distance = me->GetExactDistSq(start.X, start.Y, start.Z);
+                if (distance < best)
+                {
+                    best = distance;
+                    route = id;
+                }
+            }
+
+        if (route)
+            me->GetMotionMaster()->MovePath(route, false);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == POINT_MOTION_TYPE && id == POINT_ABOVE_GATE)
+            _events.ScheduleEvent(EVENT_PATROL, 1ms);
+    }
+
+    void WaypointPathEnded(uint32, uint32 pathId) override
+    {
+        if (pathId >= PATH_GHOUL_FIRST && pathId <= PATH_GHOUL_LAST)
+            _events.ScheduleEvent(EVENT_ROAM, 1ms);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
+            switch (eventId)
+            {
+                case EVENT_TALK:
+                    Talk(0);
+                    break;
+                case EVENT_ADVANCE:
+                    Advance();
+                    break;
+                case EVENT_PATROL:
+                    me->SetReactState(REACT_AGGRESSIVE);
+                    me->GetMotionMaster()->MovePath(urand(PATH_GRYPHON_FIRST, PATH_GRYPHON_LAST), true);
+                    break;
+                case EVENT_ROAM:
+                    me->SetHomePosition(me->GetPosition());
+                    me->GetMotionMaster()->MoveRandom(30.0f);
+                    break;
+            }
+
+        ScriptedAI::UpdateAI(diff);
+    }
+
+private:
+    EventMap _events;
+};
+
 /*######
 ## npc_koltira_deathweaver
 ######*/
@@ -611,6 +908,9 @@ public:
 void AddSC_the_scarlet_enclave_chapter_2()
 {
     using namespace TheScarletEnclave::Chapter2;
+    RegisterSpellScript(spell_scarlet_enclave_chapter_two);
+    RegisterCreatureAI(npc_acherus_necromancer);
+    RegisterCreatureAI(npc_new_avalon_reinforcement);
     RegisterSpellScript(spell_q12757_portal_to_acherus);
     new npc_scarlet_courier();
     new npc_koltira_deathweaver();
