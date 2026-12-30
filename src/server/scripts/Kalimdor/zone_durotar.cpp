@@ -505,6 +505,251 @@ private:
     TaskScheduler _scheduler;
     ObjectGuid _owner;
 };
+
+enum Bloodtalon
+{
+    NPC_LOST_HATCHLING          = 39157,
+    NPC_SWIFTCLAW               = 37989,
+    NPC_TAMED_SWIFTCLAW         = 38002,
+    NPC_BLOODTALON_THRASHER     = 38991,
+    QUEST_SAVING_THE_YOUNG      = 24623,
+    QUEST_YOUNG_AND_VICIOUS     = 24626,
+    SPELL_BLOODTALON_WHISTLE    = 70874,
+    SPELL_ROPE_THROW            = 70918,
+    SPELL_ROPE_CREDIT           = 70943,
+    SPELL_RAPTOR_DELIVERED      = 70941,
+    SPELL_SUMMON_SWIFTCLAW      = 70898
+};
+
+struct npc_lost_bloodtalon : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void Reset() override { _rescued = false; }
+
+    void SpellHit(WorldObject* caster, SpellInfo const* spell) override
+    {
+        Player* player = caster->ToPlayer();
+        if (_rescued || spell->Id != SPELL_BLOODTALON_WHISTLE || !player ||
+            player->GetQuestStatus(QUEST_SAVING_THE_YOUNG) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        _rescued = true;
+        player->KilledMonsterCredit(NPC_LOST_HATCHLING);
+        me->GetMotionMaster()->MoveFollow(player, 1.5f, frand(1.5f, 4.5f));
+        me->DespawnOrUnsummon(5s, 20s);
+    }
+
+private:
+    bool _rescued = false;
+};
+
+// Raptor Rope. Keep the rope effect and replace the rope bunny with the ride.
+class spell_echo_isles_raptor_rope : public SpellScript
+{
+    SpellCastResult CheckTarget()
+    {
+        Player* player = GetCaster()->ToPlayer();
+        Unit* target = GetExplTargetUnit();
+        if (!player || !target || target->GetEntry() != NPC_SWIFTCLAW || player->GetVehicle() ||
+            player->GetQuestStatus(QUEST_YOUNG_AND_VICIOUS) != QUEST_STATUS_INCOMPLETE)
+            return SPELL_FAILED_BAD_TARGETS;
+        return SPELL_CAST_OK;
+    }
+
+    void Capture(SpellEffIndex /*index*/)
+    {
+        Player* player = GetCaster()->ToPlayer();
+        Creature* raptor = GetHitCreature();
+        if (!player || !raptor || raptor->GetEntry() != NPC_SWIFTCLAW || !raptor->IsAlive())
+            return;
+
+        player->CastSpell(player, SPELL_SUMMON_SWIFTCLAW, true);
+        raptor->DespawnOrUnsummon(1s, 12s);
+    }
+
+    void Register() override
+    {
+        OnCheckCast.Register(&spell_echo_isles_raptor_rope::CheckTarget);
+        OnEffectHitTarget.Register(&spell_echo_isles_raptor_rope::Capture, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
+struct npc_echo_isles_swiftclaw : public VehicleAI
+{
+    using VehicleAI::VehicleAI;
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _owner = summoner->GetGUID();
+        summoner->EnterVehicle(me, 1);
+        me->CastSpell(me, SPELL_ROPE_THROW, true);
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seat*/, bool apply) override
+    {
+        if (!apply)
+        {
+            me->DespawnOrUnsummon(500ms);
+            return;
+        }
+        if (passenger->GetGUID() == _owner)
+        {
+            passenger->CastSpell(passenger, SPELL_ROPE_CREDIT, true);
+            me->TextEmote(37757, passenger);
+        }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        VehicleAI::UpdateAI(diff);
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+        _timer = 500;
+        Player* rider = ObjectAccessor::GetPlayer(*me, _owner);
+        if (!rider || rider->GetVehicleBase() != me || rider->GetQuestStatus(QUEST_YOUNG_AND_VICIOUS) == QUEST_STATUS_NONE)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        // The objective marker is in the pens, south of Moraya.
+        if (me->GetDistance2d(-1280.0f, -5456.0f) < 16.0f)
+        {
+            me->CastSpell(rider, SPELL_RAPTOR_DELIVERED, true);
+            rider->ExitVehicle();
+        }
+    }
+
+private:
+    ObjectGuid _owner;
+    uint32 _timer = 1500;
+};
+
+// Keep the ride on the upper bridge across the water, then descend to the
+// mouth of Spitescale Cavern. The path ends outside the cave next to Morakki.
+Position const BloodtalonPath[] =
+{
+    { -1322.7f, -5568.0f, 21.2f }, { -1301.3f, -5568.0f, 21.5f }, { -1280.0f, -5568.0f, 21.0f },
+    { -1258.7f, -5565.6f, 21.5f }, { -1247.5f, -5556.5f, 20.4f }, { -1238.9f, -5554.7f, 15.1f },
+    { -1218.7f, -5568.0f, 14.0f }, { -1194.7f, -5577.3f, 12.2f }, { -1173.3f, -5589.3f, 12.2f },
+    { -1152.0f, -5589.3f, 12.2f }, { -1130.7f, -5606.1f, 12.4f }, { -1121.6f, -5605.6f, 12.4f },
+    { -1113.1f, -5609.9f, 15.3f }, { -1088.0f, -5610.7f, 14.6f }, { -1066.7f, -5610.7f, 15.1f },
+    { -1055.7f, -5614.4f, 15.8f }, { -1024.0f, -5610.7f, 14.7f }, { -981.3f, -5610.7f, 15.5f },
+    { -960.0f, -5612.3f, 14.2f }, { -939.2f, -5612.0f, 12.6f }, { -917.3f, -5611.7f, 9.6f },
+    { -896.0f, -5612.5f, 6.2f }, { -874.7f, -5612.8f, 4.0f }, { -853.3f, -5610.7f, 1.4f },
+    { -832.0f, -5589.3f, 3.8f }, { -816.5f, -5572.8f, 3.5f }, { -808.8f, -5563.7f, 4.8f }
+};
+
+Position const RazorHillPath[] =
+{
+    { -810.7f, -4885.3f, 19.2f }, { -768.0f, -4885.3f, 20.3f }, { -725.3f, -4885.3f, 21.1f },
+    { -704.0f, -4885.3f, 25.1f }, { -682.7f, -4885.3f, 31.5f }, { -661.3f, -4885.3f, 34.7f },
+    { -618.7f, -4885.3f, 29.4f }, { -576.0f, -4885.3f, 34.4f }, { -533.3f, -4885.3f, 36.6f },
+    { -492.3f, -4882.7f, 42.8f }, { -448.0f, -4864.0f, 38.8f }, { -426.7f, -4842.7f, 38.0f },
+    { -384.0f, -4842.7f, 37.5f }, { -362.7f, -4821.3f, 32.4f }, { -320.0f, -4816.3f, 30.8f },
+    { -298.7f, -4800.0f, 29.7f }, { -234.7f, -4800.0f, 26.3f }, { -213.3f, -4800.0f, 24.4f },
+    { -170.7f, -4800.0f, 25.7f }, { -106.7f, -4800.0f, 24.9f }, { -42.7f, -4800.0f, 26.9f },
+    { 0.0f, -4799.2f, 25.7f }, { 21.3f, -4778.7f, 27.6f }, { 64.0f, -4778.7f, 26.2f },
+    { 106.7f, -4778.7f, 18.2f }, { 149.3f, -4778.7f, 15.9f }, { 189.3f, -4778.4f, 14.8f },
+    { 213.3f, -4757.3f, 12.1f }, { 234.7f, -4736.0f, 10.2f }, { 250.0f, -4732.0f, 10.4f }
+};
+
+struct npc_durotar_quest_mount : public VehicleAI
+{
+    using VehicleAI::VehicleAI;
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (Player* player = summoner->ToPlayer())
+        {
+            player->Dismount();
+            // Summon property 161 applies Ride Vehicle after IsSummonedBy.
+            me->DespawnOrUnsummon(100s);
+        }
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seat*/, bool apply) override
+    {
+        if (!apply)
+        {
+            me->DespawnOrUnsummon(500ms);
+            return;
+        }
+
+        me->SetImmuneToAll(true);
+        me->SetReactState(REACT_PASSIVE);
+        _scheduler.Schedule(800ms, [this](TaskContext)
+        {
+            if (me->GetEntry() == NPC_BLOODTALON_THRASHER)
+                me->GetMotionMaster()->MoveSmoothPath(1, BloodtalonPath, std::size(BloodtalonPath), false, false, 15.0f);
+            else
+                me->GetMotionMaster()->MoveSmoothPath(1, RazorHillPath, std::size(RazorHillPath), false, false, 16.0f);
+        });
+
+        if (me->GetEntry() == NPC_BLOODTALON_THRASHER)
+            if (Creature* zuni = passenger->FindNearestCreature(38931, 15.0f))
+                zuni->Say(39064, passenger);
+    }
+
+    void MovementInform(uint32 /*type*/, uint32 id) override
+    {
+        if (id == 1)
+            me->GetVehicleKit()->RemoveAllPassengers();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        VehicleAI::UpdateAI(diff);
+        _scheduler.Update(diff);
+    }
+
+private:
+    TaskScheduler _scheduler;
+};
+
+// Only an unmarked flag may receive a fetish. The original spell has
+// unconditional caster credit, even if no flag is within range.
+class spell_spitescale_territorial_fetish : public SpellScript
+{
+    SpellCastResult CheckFlag()
+    {
+        Player* player = GetCaster()->ToPlayer();
+        if (!player || player->GetQuestStatus(QUEST_TERRITORIAL) != QUEST_STATUS_INCOMPLETE)
+            return SPELL_FAILED_BAD_TARGETS;
+        if (Creature* flag = player->FindNearestCreature(38560, 8.0f))
+            if (!flag->HasAura(72072))
+            {
+                _flag = flag->GetGUID();
+                return SPELL_CAST_OK;
+            }
+        return SPELL_FAILED_NOT_HERE;
+    }
+
+    void Mark(SpellEffIndex index)
+    {
+        PreventHitDefaultEffect(index);
+        Player* player = GetCaster()->ToPlayer();
+        if (Creature* flag = ObjectAccessor::GetCreature(*player, _flag))
+            if (!flag->HasAura(72072) && player->IsWithinDistInMap(flag, 8.0f))
+            {
+                flag->CastSpell(flag, 72072, true);
+                flag->DespawnOrUnsummon(15s, 1s);
+                player->KilledMonsterCredit(38560);
+            }
+    }
+
+    void Register() override
+    {
+        OnCheckCast.Register(&spell_spitescale_territorial_fetish::CheckFlag);
+        OnEffectHitTarget.Register(&spell_spitescale_territorial_fetish::Mark, EFFECT_1, SPELL_EFFECT_KILL_CREDIT2);
+    }
+
+    ObjectGuid _flag;
+};
 }
 
 void AddSC_durotar()
@@ -512,6 +757,11 @@ void AddSC_durotar()
     using namespace Durotar;
     new spell_voodoo();
     RegisterSpellScript(spell_zuni_lvl_1_trigger_aura);
+    RegisterCreatureAI(npc_lost_bloodtalon);
+    RegisterSpellScript(spell_echo_isles_raptor_rope);
+    RegisterCreatureAI(npc_echo_isles_swiftclaw);
+    RegisterCreatureAI(npc_durotar_quest_mount);
+    RegisterSpellScript(spell_spitescale_territorial_fetish);
     RegisterSpellScript(spell_darkspear_introduction);
     RegisterCreatureAI(npc_darkspear_voljin);
     RegisterCreatureAI(npc_echo_isles_zuni_trigger);
