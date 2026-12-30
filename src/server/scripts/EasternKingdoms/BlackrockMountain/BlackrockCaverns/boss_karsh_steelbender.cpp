@@ -40,7 +40,6 @@ enum Text
 enum Spells
 {
     // Karsh Steelbender
-    SPELL_QUICKSILVER_ARMOR                         = 75854,
     SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION        = 75842,
     SPELL_SUPERHEATED_QUICKSILVER_ARMOR_PROC_AURA   = 76015,
     SPELL_SUPERHEATED_QUICKSILVER_ARMOR             = 75846,
@@ -61,6 +60,11 @@ enum Actions
 {
     // Karsh Steelbender
     ACTION_ANNOUNCE_SUPERHEATED_QUICKSILVER_ARMOR = 0
+};
+
+enum Data
+{
+    DATA_TOO_HOT_TO_HANDLE = 0
 };
 
 class AttackStartEvent : public BasicEvent
@@ -90,8 +94,7 @@ struct boss_karsh_steelbender : public BossAI
     {
         _Reset();
         _heatCooldown = 0;
-        if (IsHeroic())
-            DoCastSelf(SPELL_QUICKSILVER_ARMOR);
+        _tooHotToHandle = false;
         DoCastSelf(SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION);
         DoCastSelf(SPELL_SUPERHEATED_QUICKSILVER_ARMOR_PROC_AURA);
     }
@@ -145,29 +148,36 @@ struct boss_karsh_steelbender : public BossAI
         }
     }
 
+    uint32 GetData(uint32 type) const override
+    {
+        return type == DATA_TOO_HOT_TO_HANDLE && _tooHotToHandle;
+    }
+
     void UpdateAI(uint32 diff) override
     {
         if (!UpdateVictim())
             return;
 
-        if (!IsHeroic())
+        // At 12 yards/sec Karsh can cross the entire stream between
+        // two ticks of 75854. Check his position on each update, but
+        // still apply only one stack and Heat Wave per second.
+        _heatCooldown = diff >= _heatCooldown ? 0 : _heatCooldown - diff;
+        if (!_heatCooldown && me->GetExactDist2dSq(InvisibleStalkerLavaFountainPos) <= 5.0f * 5.0f
+            && std::abs(me->GetPositionZ() - InvisibleStalkerLavaFountainPos.GetPositionZ()) < 5.0f)
         {
-            // At 12 yards/sec Karsh can cross the entire stream between
-            // two ticks of 75854. Check his position on each update, but
-            // still apply only one stack and Heat Wave per second.
-            _heatCooldown = diff >= _heatCooldown ? 0 : _heatCooldown - diff;
-            if (!_heatCooldown && me->GetExactDist2dSq(InvisibleStalkerLavaFountainPos) <= 5.0f * 5.0f
-                && std::abs(me->GetPositionZ() - InvisibleStalkerLavaFountainPos.GetPositionZ()) < 5.0f)
+            if (me->HasAura(SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION))
             {
-                if (me->HasAura(SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION))
-                {
-                    me->RemoveAurasDueToSpell(SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION);
-                    DoCastSelf(SPELL_TRANSFORM, true);
-                }
-
-                DoCastSelf(SPELL_SUPERHEATED_QUICKSILVER_ARMOR, true);
-                _heatCooldown = 1000;
+                me->RemoveAurasDueToSpell(SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION);
+                DoCastSelf(SPELL_TRANSFORM, true);
             }
+
+            DoCastSelf(SPELL_SUPERHEATED_QUICKSILVER_ARMOR, true);
+
+            // Remember the peak even if the armor cools before he dies.
+            if (IsHeroic() && me->GetAuraCount(sSpellMgr->GetSpellIdForDifficulty(SPELL_SUPERHEATED_QUICKSILVER_ARMOR, me)) >= 15)
+                _tooHotToHandle = true;
+
+            _heatCooldown = 1000;
         }
 
         events.Update(diff);
@@ -193,35 +203,7 @@ struct boss_karsh_steelbender : public BossAI
 
 private:
     uint32 _heatCooldown = 0;
-};
-
-class spell_karsh_quicksilver_armor : public AuraScript
-{
-    bool Validate(SpellInfo const* /*spellInfo*/) override
-    {
-        return ValidateSpellInfo(
-            {
-                SPELL_SUPERHEATED_QUICKSILVER_ARMOR,
-                SPELL_TRANSFORM
-            });
-    }
-
-    void HandlePeriodic(AuraEffect const* /*aurEff*/)
-    {
-        Unit* target = GetTarget();
-        Creature* stalker = target->FindNearestCreature(NPC_INVISIBLE_STALKER, 5.0f - target->GetCombatReach(), true);
-        if (!stalker || stalker->GetExactDist2d(InvisibleStalkerLavaFountainPos) >= 1.0f)
-            return;
-
-        target->RemoveAurasDueToSpell(SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION);
-        target->CastSpell(target, SPELL_TRANSFORM, true);
-        target->CastSpell(target, SPELL_SUPERHEATED_QUICKSILVER_ARMOR);
-    }
-
-    void Register() override
-    {
-        OnEffectPeriodic.Register(&spell_karsh_quicksilver_armor::HandlePeriodic, EFFECT_0, SPELL_AURA_PERIODIC_DUMMY);
-    }
+    bool _tooHotToHandle = false;
 };
 
 class spell_karsh_superheated_quicksilver_armor : public SpellScript
@@ -276,10 +258,10 @@ class spell_karsh_superheated_quicksilver_armor_AuraScript : public AuraScript
     {
         Unit* target = GetTarget();
         target->RemoveAurasDueToSpell(SPELL_TRANSFORM);
-        if (!target->GetMap()->IsHeroic() && (!target->IsAlive() || !GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired)))
+        if (!target->IsAlive() || !GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired))
             return;
 
-        target->CastSpell(target, SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION, !target->GetMap()->IsHeroic());
+        target->CastSpell(target, SPELL_QUICKSILVER_ARMOR_DAMAGE_REDUCTION, true);
         target->CastSpell(target, SPELL_FORCECAST_LAVA_SPOUT, true);
 
         if (target->GetMap()->IsHeroic())
@@ -336,13 +318,7 @@ class achievement_too_hot_to_handle : public AchievementCriteriaScript
 
         bool OnCheck(Player* /*source*/, Unit* target) override
         {
-            if (!target)
-                return false;
-
-            if (uint32 spellId = sSpellMgr->GetSpellIdForDifficulty(SPELL_SUPERHEATED_QUICKSILVER_ARMOR, target))
-                return (target->HasAura(spellId) && target->GetAura(spellId)->GetStackAmount() >= 15);
-
-            return false;
+            return target && target->IsAIEnabled() && target->GetAI()->GetData(DATA_TOO_HOT_TO_HANDLE);
         }
 };
 }
@@ -352,7 +328,6 @@ void AddSC_boss_karsh_steelbender()
     using namespace BlackrockCaverns;
     using namespace BlackrockCaverns::KarshSteelbender;
     RegisterBlackrockCavernsCreatureAI(boss_karsh_steelbender);
-    RegisterSpellScript(spell_karsh_quicksilver_armor);
     RegisterSpellAndAuraScriptPair(spell_karsh_superheated_quicksilver_armor, spell_karsh_superheated_quicksilver_armor_AuraScript);
     RegisterSpellScript(spell_karsh_superheated_quicksilver_armor_proc);
     new achievement_too_hot_to_handle();
