@@ -17,8 +17,9 @@
 
 #include "ScriptMgr.h"
 #include "CreatureAIImpl.h"
-#include "MotionMaster.h"
+#include "MoveSplineInit.h"
 #include "ObjectAccessor.h"
+#include "PathGenerator.h"
 #include "Player.h"
 #include "QuestDef.h"
 #include "ScriptedCreature.h"
@@ -223,6 +224,42 @@ Position const DenDestinations[] =
     { 9873.5f, 1551.5f, 1328.8f }
 };
 
+Movement::PointsArray BuildGuidingMistPath(Creature const* mist, Position const& destination)
+{
+    // A route between floors can exceed the per-query polygon limit. Follow
+    // the corners of the tunnel and resume at the last reachable polygon.
+    Position from = mist->GetPosition();
+    Movement::PointsArray points = { { from.GetPositionX(), from.GetPositionY(), from.GetPositionZ() } };
+    for (uint8 leg = 0; leg < 4; ++leg)
+    {
+        PathGenerator path(mist);
+        path.SetUseStraightPath(true);
+        if (!path.CalculatePath(from, destination) || (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_SHORT)))
+            break;
+
+        Movement::PointsArray const& segment = path.GetPath();
+        if (segment.size() < 2)
+            break;
+
+        // The end of one segment is also the start of the next. Splines
+        // require at least 0.1 yard between consecutive points.
+        for (std::size_t i = 1; i < segment.size(); ++i)
+            if ((segment[i] - points.back()).length() >= 0.1f)
+                points.push_back(segment[i]);
+
+        G3D::Vector3 const& end = segment.back();
+        if (destination.GetExactDist(end.x, end.y, end.z) < 2.f)
+            return points;
+
+        if (from.GetExactDist(end.x, end.y, end.z) < 1.f)
+            break;
+
+        from.Relocate(end.x, end.y, end.z);
+    }
+
+    return {};
+}
+
 // 34249 - Sentinel Huntress
 struct npc_teldrassil_sentinel_huntress : ScriptedAI
 {
@@ -252,7 +289,16 @@ struct npc_teldrassil_sentinel_huntress : ScriptedAI
             mist->SetReactState(REACT_PASSIVE);
             mist->SetImmuneToAll(true);
             mist->CastSpell(mist, SPELL_GUIDING_MIST_VISUAL, true);
-            mist->GetMotionMaster()->MovePoint(1, DenDestinations[option], true, 5.f);
+            Movement::PointsArray path = BuildGuidingMistPath(mist, DenDestinations[option]);
+            if (path.size() > 1)
+            {
+                Movement::MoveSplineInit init(mist);
+                init.MovebyPath(path);
+                init.SetVelocity(6.f);
+                init.Launch();
+            }
+            else
+                mist->DespawnOrUnsummon(3s);
         }
         return true;
     }
