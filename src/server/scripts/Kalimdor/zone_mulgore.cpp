@@ -20,6 +20,7 @@
 #include "PassiveAI.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
+#include "SmartAI.h"
 #include "SpellInfo.h"
 
 namespace Mulgore
@@ -264,6 +265,63 @@ struct npc_mulgore_wounded_brave : PassiveAI
 private:
     uint32 _recoveryTimer = 0;
 };
+
+// 36845 - Play the drum once per spirit. An angry spirit keeps its normal
+// Rock Barrage combat script. A calmed one leaves without a kill or loot.
+struct npc_mulgore_agitated_earth_spirit : SmartAI
+{
+    using SmartAI::SmartAI;
+
+    enum
+    {
+        QUEST_RESTLESS_EARTH = 14491,
+        SPELL_SOOTHE_EARTH   = 69453,
+        NPC_EARTH_CREDIT     = 36872,
+        EMOTE_DISPLEASED     = 36715
+    };
+
+    void JustAppeared() override
+    {
+        _played = false;
+        me->RestoreFaction();
+        me->SetReactState(REACT_AGGRESSIVE);
+        SmartAI::JustAppeared();
+    }
+
+    void JustReachedHome() override
+    {
+        _played = false;
+        SmartAI::JustReachedHome();
+    }
+
+    void SpellHit(WorldObject* caster, SpellInfo const* spell) override
+    {
+        SmartAI::SpellHit(caster, spell);
+        if (_played || spell->Id != SPELL_SOOTHE_EARTH || !me->IsAlive())
+            return;
+
+        Player* player = caster->ToPlayer();
+        if (!player || player->GetQuestStatus(QUEST_RESTLESS_EARTH) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        _played = true;
+        if (urand(0, 2) == 0)
+        {
+            me->TextEmote(EMOTE_DISPLEASED, player);
+            AttackStart(player);
+            return;
+        }
+
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFaction(35);
+        me->CombatStop(true);
+        player->KilledMonsterCredit(NPC_EARTH_CREDIT);
+        me->DespawnOrUnsummon(5s, 30s);
+    }
+
+private:
+    bool _played = false;
+};
 }
 
 void AddSC_mulgore()
@@ -273,4 +331,5 @@ void AddSC_mulgore()
     RegisterCreatureAI(npc_mulgore_captured_brave);
     RegisterCreatureAI(npc_mulgore_chief_squealer_thornmantle);
     RegisterCreatureAI(npc_mulgore_wounded_brave);
+    RegisterCreatureAI(npc_mulgore_agitated_earth_spirit);
 }
