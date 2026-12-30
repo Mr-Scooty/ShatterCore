@@ -421,7 +421,6 @@ public:
 /*######
 ## npc_a_special_surprise
 ######*/
-//used by 29032, 29061, 29065, 29067, 29068, 29070, 29074, 29072, 29073, 29071 but signed for 29032
 enum SpecialSurprise
 {
     SAY_EXEC_START            = 0,
@@ -434,6 +433,10 @@ enum SpecialSurprise
     SAY_EXEC_TIME             = 7,
     SAY_EXEC_WAITING          = 8,
     EMOTE_DIES                = 9,
+    SAY_HARFORD_PAIN          = 10,
+
+    NPC_LORD_HARFORD          = 49355,
+    NPC_GALLY_LUMPSTAIN       = 49356,
 
     SAY_PLAGUEFIST            = 0,
     NPC_PLAGUEFIST            = 29053
@@ -451,80 +454,42 @@ public:
 
     struct npc_a_special_surpriseAI : public ScriptedAI
     {
-        npc_a_special_surpriseAI(Creature* creature) : ScriptedAI(creature)
-        {
-            Initialize();
-        }
+        npc_a_special_surpriseAI(Creature* creature) : ScriptedAI(creature) { }
 
-        void Initialize()
-        {
-            ExecuteSpeech_Timer = 0;
-            ExecuteSpeech_Counter = 0;
-            PlayerGUID.Clear();
-        }
-
-        uint32 ExecuteSpeech_Timer;
-        uint32 ExecuteSpeech_Counter;
+        uint32 ExecuteSpeech_Timer = 0;
+        uint32 ExecuteSpeech_Counter = 0;
         ObjectGuid PlayerGUID;
 
         void Reset() override
         {
-            Initialize();
-
+            ExecuteSpeech_Timer = 0;
+            ExecuteSpeech_Counter = 0;
+            PlayerGUID.Clear();
+            me->SetStandState(UNIT_STAND_STATE_KNEEL);
             me->SetImmuneToPC(true);
         }
 
-        bool MeetQuestCondition(Player* player)
+        bool MeetQuestCondition(Player const* player) const
         {
             switch (me->GetEntry())
             {
-                case 29061:                                     // Ellen Stanbridge
-                    if (player->GetQuestStatus(12742) == QUEST_STATUS_INCOMPLETE)
-                        return true;
-                    break;
-                case 29072:                                     // Kug Ironjaw
-                    if (player->GetQuestStatus(12748) == QUEST_STATUS_INCOMPLETE)
-                        return true;
-                    break;
-                case 29067:                                     // Donovan Pulfrost
-                    if (player->GetQuestStatus(12744) == QUEST_STATUS_INCOMPLETE)
-                        return true;
-                    break;
-                case 29065:                                     // Yazmina Oakenthorn
-                    if (player->GetQuestStatus(12743) == QUEST_STATUS_INCOMPLETE)
-                        return true;
-                    break;
-                case 29071:                                     // Antoine Brack
-                    if (player->GetQuestStatus(12750) == QUEST_STATUS_INCOMPLETE)
-                        return true;
-                    break;
-                case 29032:                                     // Malar Bravehorn
-                    if (player->GetQuestStatus(12739) == QUEST_STATUS_INCOMPLETE)
-                        return true;
-                    break;
-                case 29068:                                     // Goby Blastenheimer
-                    if (player->GetQuestStatus(12745) == QUEST_STATUS_INCOMPLETE)
-                        return true;
-                    break;
-                case 29073:                                     // Iggy Darktusk
-                    if (player->GetQuestStatus(12749) == QUEST_STATUS_INCOMPLETE)
-                        return true;
-                    break;
-                case 29074:                                     // Lady Eonys
-                    if (player->GetQuestStatus(12747) == QUEST_STATUS_INCOMPLETE)
-                        return true;
-                    break;
-                case 29070:                                     // Valok the Righteous
-                    if (player->GetQuestStatus(12746) == QUEST_STATUS_INCOMPLETE)
-                        return true;
-                    break;
+                case 29061: return player->GetQuestStatus(12742) == QUEST_STATUS_INCOMPLETE; // Ellen Stanbridge
+                case 29072: return player->GetQuestStatus(12748) == QUEST_STATUS_INCOMPLETE; // Kug Ironjaw
+                case 29067: return player->GetQuestStatus(12744) == QUEST_STATUS_INCOMPLETE; // Donovan Pulfrost
+                case 29065: return player->GetQuestStatus(12743) == QUEST_STATUS_INCOMPLETE; // Yazmina Oakenthorn
+                case 29071: return player->GetQuestStatus(12750) == QUEST_STATUS_INCOMPLETE; // Antoine Brack
+                case 29032: return player->GetQuestStatus(12739) == QUEST_STATUS_INCOMPLETE; // Malar Bravehorn
+                case 29068: return player->GetQuestStatus(12745) == QUEST_STATUS_INCOMPLETE; // Goby Blastenheimer
+                case 29073: return player->GetQuestStatus(12749) == QUEST_STATUS_INCOMPLETE; // Iggy Darktusk
+                case 29074: return player->GetQuestStatus(12747) == QUEST_STATUS_INCOMPLETE; // Lady Eonys
+                case 29070: return player->GetQuestStatus(12746) == QUEST_STATUS_INCOMPLETE; // Valok the Righteous
+                case NPC_LORD_HARFORD:    return player->GetQuestStatus(28649) == QUEST_STATUS_INCOMPLETE;
+                case NPC_GALLY_LUMPSTAIN: return player->GetQuestStatus(28650) == QUEST_STATUS_INCOMPLETE;
+                default: return false;
             }
-
-            return false;
         }
 
         void MoveInLineOfSight(Unit* who) override
-
         {
             if (PlayerGUID || who->GetTypeId() != TYPEID_PLAYER || !who->IsWithinDist(me, INTERACTION_DISTANCE))
                 return;
@@ -541,7 +506,7 @@ public:
                 {
                     Player* player = ObjectAccessor::GetPlayer(*me, PlayerGUID);
 
-                    if (!player)
+                    if (!player || !player->IsAlive() || !me->IsWithinDistInMap(player, 30.0f) || !MeetQuestCondition(player))
                     {
                         Reset();
                         return;
@@ -566,33 +531,39 @@ public:
                             break;
                         case 5:
                             Talk(SAY_EXEC_NOREM, player);
+                            if (me->GetEntry() != NPC_LORD_HARFORD)
+                                ++ExecuteSpeech_Counter;
                             break;
                         case 6:
-                            Talk(SAY_EXEC_THINK, player);
+                            Talk(SAY_HARFORD_PAIN, player);
                             break;
                         case 7:
-                            Talk(SAY_EXEC_LISTEN, player);
+                            Talk(SAY_EXEC_THINK, player);
                             break;
                         case 8:
+                            Talk(SAY_EXEC_LISTEN, player);
+                            break;
+                        case 9:
                             if (Creature* Plaguefist = GetClosestCreatureWithEntry(me, NPC_PLAGUEFIST, 85.0f))
                                 Plaguefist->AI()->Talk(SAY_PLAGUEFIST, player);
                             break;
-                        case 9:
+                        case 10:
                             Talk(SAY_EXEC_TIME, player);
                             me->SetStandState(UNIT_STAND_STATE_KNEEL);
                             me->SetImmuneToPC(false);
                             break;
-                        case 10:
+                        case 11:
                             Talk(SAY_EXEC_WAITING, player);
                             break;
-                        case 11:
+                        case 12:
                             Talk(EMOTE_DIES);
-                            me->setDeathState(JUST_DIED);
-                            me->SetHealth(0);
+                            me->KillSelf();
                             return;
                     }
 
-                    if (ExecuteSpeech_Counter >= 9)
+                    if (me->GetEntry() == NPC_LORD_HARFORD && (ExecuteSpeech_Counter == 5 || ExecuteSpeech_Counter == 6))
+                        ExecuteSpeech_Timer = 3500;
+                    else if (ExecuteSpeech_Counter >= 10)
                         ExecuteSpeech_Timer = 15000;
                     else
                         ExecuteSpeech_Timer = 7000;
