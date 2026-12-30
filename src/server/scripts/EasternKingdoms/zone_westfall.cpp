@@ -1710,6 +1710,28 @@ class spell_westfall_incense_burner : public SpellScript
     }
 };
 
+// Player::RemoveFromWorld stops bind sight before removing the player from
+// the map. At the camera's next update the viewer may already be in Westfall.
+class spell_westfall_vision_bind_sight : public AuraScript
+{
+    bool Load() override
+    {
+        return GetUnitOwner() && GetUnitOwner()->GetEntry() == NPC_VISION_CAMERA;
+    }
+
+    void OnRemove(AuraEffect const* /*effect*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Unit* viewer = GetCaster())
+            if (viewer->GetGUID() == GetTarget()->GetPrivateObjectOwner())
+                viewer->RemoveAurasDueToSpell(SPELL_VISION_OF_THE_PAST);
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove.Register(&spell_westfall_vision_bind_sight::OnRemove, EFFECT_0, SPELL_AURA_BIND_SIGHT, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
 struct npc_westfall_vision : public WestfallScene
 {
     npc_westfall_vision(Creature* creature) : WestfallScene(creature, QUEST_A_VISION_OF_THE_PAST) { }
@@ -1825,11 +1847,9 @@ struct npc_westfall_vision : public WestfallScene
         return 2s;
     }
 
-    void Finish(Player* player) override
+    void Finish(Player* /*player*/) override
     {
         me->RemoveAurasDueToSpell(SPELL_BIND_SIGHT);
-        if (player)
-            player->RemoveAurasDueToSpell(SPELL_VISION_OF_THE_PAST);
     }
 };
 
@@ -2142,6 +2162,7 @@ void AddSC_westfall()
     new at_westfall_moonbrook_rally();
     RegisterCreatureAI(npc_westfall_moonbrook_rally);
     RegisterSpellScript(spell_westfall_incense_burner);
+    RegisterSpellScript(spell_westfall_vision_bind_sight);
     RegisterCreatureAI(npc_westfall_vision);
     RegisterCreatureAI(npc_westfall_rise_of_the_brotherhood);
     RegisterSpellScript(spell_westfall_summon_gryan);
