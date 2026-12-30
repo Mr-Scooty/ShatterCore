@@ -639,6 +639,15 @@ void LFGQueue::UpdateQueueTimers(uint8 queueId, time_t currTime)
     {
         LfgQueueData& queueinfo = itQueue->second;
         uint32 dungeonId = (*queueinfo.dungeons.begin());
+        // Random tickets share an estimate across all the maps in their pool.
+        // A party looking for a replacement is already in a specific dungeon.
+        if (!queueinfo.roles.empty() && sLFGMgr->GetOldState(itQueue->first) != LFG_STATE_DUNGEON)
+        {
+            LfgDungeonSet const& selection = sLFGMgr->GetSelectedDungeons(queueinfo.roles.begin()->first);
+            if (selection.size() == 1)
+                dungeonId = *selection.begin();
+        }
+
         uint32 queuedTime = uint32(currTime - queueinfo.joinTime);
         uint8 role = PLAYER_ROLE_NONE;
         int32 waitTime = -1;

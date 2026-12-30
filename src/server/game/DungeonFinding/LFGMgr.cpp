@@ -1195,44 +1195,36 @@ void LFGMgr::UpdateProposal(uint32 proposalId, ObjectGuid guid, bool accept)
     time_t joinTime = GameTime::GetGameTime();
 
     LFGQueue& queue = GetQueue(guid);
-    LfgUpdateData updateData = LfgUpdateData(LFG_UPDATETYPE_GROUP_FOUND, GetSelectedDungeons(guid), GetComment(guid));
     for (LfgProposalPlayerContainer::const_iterator it = proposal.players.begin(); it != proposal.players.end(); ++it)
     {
         ObjectGuid pguid = it->first;
         ObjectGuid gguid = it->second.group;
-        uint32 dungeonId = (*GetSelectedDungeons(pguid).begin());
-        int32 waitTime = -1;
         if (sendUpdate)
-           SendLfgUpdateProposal(pguid, proposal);
+            SendLfgUpdateProposal(pguid, proposal);
 
-        if (gguid)
-        {
-            waitTime = int32((joinTime - queue.GetJoinTime(gguid)) / IN_MILLISECONDS);
-            SendLfgUpdateStatus(pguid, updateData, true);
-        }
-        else
-        {
-            waitTime = int32((joinTime - queue.GetJoinTime(pguid)) / IN_MILLISECONDS);
-            SendLfgUpdateStatus(pguid, updateData, false);
-        }
+        // One match can contain random tickets, specific tickets and a party refilling a slot.
+        LfgDungeonSet const& selection = GetSelectedDungeons(pguid);
+        SendLfgUpdateStatus(pguid, LfgUpdateData(LFG_UPDATETYPE_GROUP_FOUND, selection, GetComment(pguid)), gguid.IsGroup());
+        uint32 dungeonId = selection.size() == 1 && (proposal.isNew || gguid != proposal.group) ? *selection.begin() : proposal.dungeonId;
 
-        // Update timers
-        uint8 role = GetRoles(pguid);
-        role &= ~PLAYER_ROLE_LEADER;
-        switch (role)
+        // Both timestamps are in seconds, as are the wait times sent to the client.
+        time_t queuedAt = queue.GetJoinTime(gguid ? gguid : pguid);
+        if (queuedAt && queuedAt <= joinTime)
         {
-            case PLAYER_ROLE_DAMAGE:
-                queue.UpdateWaitTimeDps(waitTime, dungeonId);
-                break;
-            case PLAYER_ROLE_HEALER:
-                queue.UpdateWaitTimeHealer(waitTime, dungeonId);
-                break;
-            case PLAYER_ROLE_TANK:
-                queue.UpdateWaitTimeTank(waitTime, dungeonId);
-                break;
-            default:
-                queue.UpdateWaitTimeAvg(waitTime, dungeonId);
-                break;
+            int32 waitTime = int32(joinTime - queuedAt);
+            queue.UpdateWaitTimeAvg(waitTime, dungeonId);
+            switch (it->second.role & ~PLAYER_ROLE_LEADER)
+            {
+                case PLAYER_ROLE_DAMAGE:
+                    queue.UpdateWaitTimeDps(waitTime, dungeonId);
+                    break;
+                case PLAYER_ROLE_HEALER:
+                    queue.UpdateWaitTimeHealer(waitTime, dungeonId);
+                    break;
+                case PLAYER_ROLE_TANK:
+                    queue.UpdateWaitTimeTank(waitTime, dungeonId);
+                    break;
+            }
         }
 
         SetState(pguid, LFG_STATE_DUNGEON);
