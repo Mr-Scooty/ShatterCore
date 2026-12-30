@@ -19,6 +19,7 @@
 #define GILNEAS_M_
 
 #include "Position.h"
+#include <span>
 
 namespace Gilneas
 {
@@ -27,9 +28,7 @@ namespace Gilneas
 ######*/
 
 // House wave
-uint32 const runtHousePathSize1 = 13;
-
-Position const worgenRuntHousePath1[runtHousePathSize1] =
+Position const worgenRuntHousePath1[] =
 {
     { -1734.77f, 1527.007f, 55.2133f },
     { -1729.345f, 1526.495f, 55.4231f },
@@ -46,9 +45,7 @@ Position const worgenRuntHousePath1[runtHousePathSize1] =
     { -1717.708f, 1491.591f, 56.51286f },
 };
 
-uint32 const runtHousePathSize2 = 11;
-
-Position const worgenRuntHousePath2[runtHousePathSize2] =
+Position const worgenRuntHousePath2[] =
 {
     {-1705.29f, 1527.974f, 57.49218f },
     {-1709.63f, 1527.464f, 56.81163f },
@@ -63,9 +60,7 @@ Position const worgenRuntHousePath2[runtHousePathSize2] =
     {-1717.947f, 1496.298f, 56.29393f },
 };
 
-uint32 const runtHousePathSize3 = 8;
-
-Position const worgenRuntHousePath3[runtHousePathSize3] =
+Position const worgenRuntHousePath3[] =
 {
     {-1717.74f, 1514.99f, 55.37629f },
     {-1717.75f, 1513.727f, 55.39608f },
@@ -77,9 +72,7 @@ Position const worgenRuntHousePath3[runtHousePathSize3] =
     {-1717.887f, 1495.557f, 56.31728f },
 };
 
-uint32 const runtHousePathSize4 = 11;
-
-Position const worgenRuntHousePath4[runtHousePathSize4] =
+Position const worgenRuntHousePath4[] =
 {
     { -1727.101f, 1527.078f, 55.5045f },
     { -1724.719f, 1526.731f, 55.60394f },
@@ -94,9 +87,7 @@ Position const worgenRuntHousePath4[runtHousePathSize4] =
     { -1717.793f, 1494.123f, 56.37141f },
 };
 
-uint32 const runtHousePathSize5 = 11;
-
-Position const worgenRuntHousePath5[runtHousePathSize5] =
+Position const worgenRuntHousePath5[] =
 {
     { -1709.699f, 1527.335f, 56.34836f },
     { -1713.974f, 1526.625f, 56.13234f },
@@ -111,9 +102,7 @@ Position const worgenRuntHousePath5[runtHousePathSize5] =
     { -1717.693f, 1492.178f, 56.45717f },
 };
 
-uint32 const runtHousePathSize6 = 9;
-
-Position const worgenRuntHousePath6[runtHousePathSize6] =
+Position const worgenRuntHousePath6[] =
 {
     { -1718.083f, 1532.09f, 56.25435f },
     { -1718.104f, 1524.071f, 55.80854f },
@@ -126,12 +115,9 @@ Position const worgenRuntHousePath6[runtHousePathSize6] =
     { -1718.172f, 1497.578f, 56.24289f },
 };
 
-uint32 const runtHousePathSize7 = 9;
-
-Position const worgenRuntHousePath7[runtHousePathSize7] =
+Position const worgenRuntHousePath7[] =
 {
-    { -1718.083f, 1532.09f, 56.25435f },
-    { -1718.104f, 1524.071f, 55.80854f },
+    { -1718.262f, 1518.557f, 55.55954f },
     { -1718.125f, 1516.053f, 55.36273f },
     { -1718.134f, 1512.459f, 55.41573f },
     { -1718.143f, 1508.866f, 55.64067f },
@@ -141,9 +127,7 @@ Position const worgenRuntHousePath7[runtHousePathSize7] =
     { -1718.172f, 1497.578f, 56.24289f },
 };
 
-uint32 const runtCathedralPathSize1 = 10;
-
-Position const worgenRuntCathedralPath1[runtCathedralPathSize1] =
+Position const worgenRuntCathedralPath1[] =
 {
     { -1612.885f, 1492.154f, 67.03599f },
     { -1618.054f, 1489.644f, 68.5475f },
@@ -157,9 +141,7 @@ Position const worgenRuntCathedralPath1[runtCathedralPathSize1] =
     { -1638.852f, 1479.545f, 66.56925f },
 };
 
-uint32 const runtCathedralPathSize2 = 7;
-
-Position const worgenRuntCathedralPath2[runtCathedralPathSize2] =
+Position const worgenRuntCathedralPath2[] =
 {
     { -1618.982f, 1489.76f, 68.56043f },
     { -1625.62f, 1487.033f, 71.4378f },
@@ -170,9 +152,7 @@ Position const worgenRuntCathedralPath2[runtCathedralPathSize2] =
     { -1639.282f, 1481.42f, 66.99659f },
 };
 
-uint32 const runtCathedralPathSize3 = 6;
-
-Position const worgenRuntCathedralPath3[runtCathedralPathSize3] =
+Position const worgenRuntCathedralPath3[] =
 {
     { -1637.957f, 1493.445f, 67.77746f },
     { -1638.569f, 1489.736f, 68.47077f },
@@ -182,9 +162,7 @@ Position const worgenRuntCathedralPath3[runtCathedralPathSize3] =
     { -1640.676f, 1476.976f, 63.45144f },
 };
 
-uint32 const runtCathedralPathSize4 = 5;
-
-Position const worgenRuntCathedralPath4[runtCathedralPathSize4] =
+Position const worgenRuntCathedralPath4[] =
 {
     { -1628.66f, 1482.281f, 71.34027f },
     { -1630.399f, 1481.66f, 71.33196f },
@@ -193,10 +171,7 @@ Position const worgenRuntCathedralPath4[runtCathedralPathSize4] =
     { -1639.006f, 1478.586f, 65.77306f },
 };
 
-
-uint32 const runtCathedralPathSize5 = 9;
-
-Position const worgenRuntCathedralPath5[runtCathedralPathSize5] =
+Position const worgenRuntCathedralPath5[] =
 {
     { -1620.279f, 1484.46f, 67.03528f },
     { -1622.424f, 1483.882f, 68.05564f },
@@ -209,9 +184,7 @@ Position const worgenRuntCathedralPath5[runtCathedralPathSize5] =
     { -1639.354f, 1479.318f, 65.98292f },
 };
 
-uint32 const runtCathedralPathSize6 = 10;
-
-Position const worgenRuntCathedralPath6[runtCathedralPathSize6] =
+Position const worgenRuntCathedralPath6[] =
 {
     { -1633.998f, 1495.233f, 68.24403f },
     { -1634.344f, 1491.3f, 70.41303f },
@@ -225,9 +198,7 @@ Position const worgenRuntCathedralPath6[runtCathedralPathSize6] =
     { -1635.809f, 1474.621f, 63.4636f },
 };
 
-uint32 const runtCathedralPathSize7 = 7;
-
-Position const worgenRuntCathedralPath7[runtCathedralPathSize7] =
+Position const worgenRuntCathedralPath7[] =
 {
     { -1629.975f, 1494.066f, 70.64719f },
     { -1631.979f, 1491.585f, 71.31316f },
@@ -238,9 +209,7 @@ Position const worgenRuntCathedralPath7[runtCathedralPathSize7] =
     { -1640.601f, 1480.912f, 65.49457f },
 };
 
-uint32 const runtCathedralPathSize8 = 8;
-
-Position const worgenRuntCathedralPath8[runtCathedralPathSize8] =
+Position const worgenRuntCathedralPath8[] =
 {
     { -1620.879f, 1491.133f, 70.67613f },
     { -1622.665f, 1489.818f, 71.04526f },
@@ -252,25 +221,33 @@ Position const worgenRuntCathedralPath8[runtCathedralPathSize8] =
     { -1635.605f, 1480.292f, 68.99215f },
 };
 
-Position const worgenRuntJumpPos[] =
+struct PrisonRoute
 {
-    // Roof
-    { -1694.03f, 1466.33f, 52.2872f },
-    { -1688.92f, 1455.69f, 52.2871f },
-    { -1699.46f, 1468.43f, 52.2871f },
-    { -1697.73f, 1469.52f, 52.2871f },
-    { -1701.65f, 1470.94f, 52.2871f },
-    { -1693.91f, 1468.46f, 52.2872f },
-    { -1697.30f, 1464.65f, 52.2871f },
-    // Cathedral
-    { -1681.57f, 1455.77f, 52.2871f },
-    { -1677.47f, 1454.94f, 52.2871f },
-    { -1677.71f, 1452.2f,  52.2871f },
-    { -1677.66f, 1450.93f, 52.2871f },
-    { -1672.56f, 1448.06f, 52.2871f },
-    { -1683.13f, 1455.39f, 52.2871f },
-    { -1669.81f, 1442.34f, 52.2871f },
-    { -1674.15f, 1448.9f,  52.2871f },
+    std::span<Position const> Path;
+    Position Landing;
+};
+
+PrisonRoute const HouseRoutes[] =
+{
+    { worgenRuntHousePath1, { -1694.03f, 1466.33f, 52.2872f } },
+    { worgenRuntHousePath2, { -1688.92f, 1455.69f, 52.2871f } },
+    { worgenRuntHousePath3, { -1699.46f, 1468.43f, 52.2871f } },
+    { worgenRuntHousePath4, { -1697.73f, 1469.52f, 52.2871f } },
+    { worgenRuntHousePath5, { -1701.65f, 1470.94f, 52.2871f } },
+    { worgenRuntHousePath6, { -1693.91f, 1468.46f, 52.2872f } },
+    { worgenRuntHousePath7, { -1697.30f, 1464.65f, 52.2871f } },
+};
+
+PrisonRoute const CathedralRoutes[] =
+{
+    { worgenRuntCathedralPath1, { -1681.57f, 1455.77f, 52.2871f } },
+    { worgenRuntCathedralPath2, { -1677.47f, 1454.94f, 52.2871f } },
+    { worgenRuntCathedralPath3, { -1677.71f, 1452.2f,  52.2871f } },
+    { worgenRuntCathedralPath4, { -1677.66f, 1450.93f, 52.2871f } },
+    { worgenRuntCathedralPath5, { -1672.56f, 1448.06f, 52.2871f } },
+    { worgenRuntCathedralPath6, { -1683.13f, 1455.39f, 52.2871f } },
+    { worgenRuntCathedralPath7, { -1669.81f, 1442.34f, 52.2871f } },
+    { worgenRuntCathedralPath8, { -1674.15f, 1448.9f,  52.2871f } },
 };
 
 /*######
