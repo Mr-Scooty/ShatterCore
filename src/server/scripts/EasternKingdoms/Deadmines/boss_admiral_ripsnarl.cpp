@@ -20,6 +20,7 @@
 #include "ObjectMgr.h"
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
+#include "Spell.h"
 #include "SpellScript.h"
 #include "SpellAuraEffects.h"
 #include "Player.h"
@@ -59,11 +60,11 @@ enum Spells
     SPELL_CONDENSATION                      = 92013,
     SPELL_SWIRLING_VAPOR                    = 92007,
     SPELL_CONDENSING_VAPOR                  = 92008,
-    SPELL_FREEZING_VAPOR                    = 92011,
     SPELL_COALESCE                          = 92042,
-    SPELL_CONDENSE_TRANSFORM_1              = 92016,
-    SPELL_CONDENSE_TRANSFORM_2              = 92020,
+    SPELL_SWIRLING_CONDENSATION             = 92017,
+    SPELL_CONDENSED_CONDENSATION            = 92021,
     SPELL_VAPOR_ANIMUS                      = 92038,
+    SPELL_RIPSNARL_ACHIEVEMENT              = 95647,
 
     // General Purpose Bunny JMF
     SPELL_RIPSNARLS_FOG_AURA                = 89247
@@ -78,10 +79,7 @@ enum Events
     EVENT_CAST_VANISH,
     EVENT_CAST_RIPSNARLS_FOG_AURA,
     EVENT_GO_FOR_THE_THROAT,
-    EVENT_SUMMON_VAPOR,
-
-    // Vapor
-    EVENT_VAPOR,
+    EVENT_SUMMON_VAPOR
 };
 
 enum Sounds
@@ -91,7 +89,8 @@ enum Sounds
 
 enum Misc
 {
-    GAME_EVENT_WINTER_VEIL = 2
+    GAME_EVENT_WINTER_VEIL = 2,
+    EVENT_START_ITS_FROST_DAMAGE = 28179
 };
 
 class boss_admiral_ripsnarl: public CreatureScript
@@ -122,7 +121,10 @@ class boss_admiral_ripsnarl: public CreatureScript
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
                 events.ScheduleEvent(EVENT_SWIPE, Seconds(3) + Milliseconds(500));
                 if (IsHeroic())
+                {
+                    instance->TriggerGameEvent(EVENT_START_ITS_FROST_DAMAGE);
                     events.ScheduleEvent(EVENT_GO_FOR_THE_THROAT, Seconds(11));
+                }
             }
 
             void KilledUnit(Unit* victim) override
@@ -136,6 +138,7 @@ class boss_admiral_ripsnarl: public CreatureScript
                 _JustDied();
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
                 instance->SetData(DATA_RIPSNARL_FOG, NOT_STARTED);
+                instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_RIPSNARLS_FOG_AURA);
                 Talk(SAY_DEATH);
             }
 
@@ -145,6 +148,7 @@ class boss_admiral_ripsnarl: public CreatureScript
                 summons.DespawnAll();
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
                 instance->SetData(DATA_RIPSNARL_FOG, NOT_STARTED);
+                instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_RIPSNARLS_FOG_AURA);
                 _DespawnAtEvade();
             }
 
@@ -171,10 +175,10 @@ class boss_admiral_ripsnarl: public CreatureScript
             void DamageTaken(Unit* /*attacker*/, uint32& damage) override
             {
                 // Damage during the first speech must not queue another retreat.
-                if (me->HasReactState(REACT_PASSIVE))
+                if (me->HasReactState(REACT_PASSIVE) || !damage || damage >= me->GetHealth())
                     return;
 
-                if (_vanishCounter < 3 && me->HealthBelowPctDamaged(75 - 25 * _vanishCounter, damage))
+                if (_vanishCounter < 3 && me->GetHealth() - damage <= me->CountPctFromMaxHealth(75 - 25 * _vanishCounter))
                 {
                     me->AttackStop();
                     me->SetReactState(REACT_PASSIVE);
@@ -192,7 +196,7 @@ class boss_admiral_ripsnarl: public CreatureScript
                     events.ScheduleEvent(EVENT_VANISH, _vanishCounter ? 1ms : 3600ms);
                     ++_vanishCounter;
                 }
-                else if (IsHeroic() && HealthBelowPct(10) && _vanishCounter == 3)
+                else if (IsHeroic() && _vanishCounter == 3 && me->HealthBelowPctDamaged(10, damage))
                 {
                     for (uint8 i = 0; i < 3; i++)
                         DoCastAOE(SPELL_SUMMON_VAPOR_TARGETING, true);
@@ -298,10 +302,7 @@ class npc_ripsnarl_vapor : public CreatureScript
                     me->AI()->AttackStart(player);
 
                 if (IsHeroic())
-                {
                     DoCastSelf(SPELL_CONDENSATION, true);
-                    _events.ScheduleEvent(EVENT_VAPOR, Seconds(3), Seconds(4));
-                }
             }
 
             void JustDied(Unit* /*killer*/) override
@@ -311,41 +312,33 @@ class npc_ripsnarl_vapor : public CreatureScript
 
             void SpellHit(WorldObject* /*caster*/, SpellInfo const* spell) override
             {
-                if (spell->Id == SPELL_VAPOR_ANIMUS)
-                    DoCastAOE(SPELL_COALESCE, true);
+                // The periodic auras advance every eight seconds. The old transform's
+                // visual can still be present when the next stage begins.
+                switch (spell->Id)
+                {
+                    case SPELL_SWIRLING_CONDENSATION:
+                        DoCastSelf(SPELL_SWIRLING_VAPOR, true);
+                        break;
+                    case SPELL_CONDENSED_CONDENSATION:
+                        DoCastSelf(SPELL_CONDENSING_VAPOR, true);
+                        break;
+                    case SPELL_VAPOR_ANIMUS:
+                        DoCastAOE(SPELL_COALESCE);
+                        break;
+                    default:
+                        break;
+                }
             }
 
-            void UpdateAI(uint32 diff) override
+            void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason reason) override
             {
-                if (!UpdateVictim())
+                if (spell->Id != SPELL_COALESCE || reason != SPELL_FINISHED_SUCCESSFUL_CAST || !IsHeroic())
                     return;
 
-                _events.Update(diff);
-
-                while (uint32 eventId = _events.ExecuteEvent())
-                {
-                    switch (eventId)
-                    {
-                        case EVENT_VAPOR:
-                        {
-                            uint32 spellId = SPELL_SWIRLING_VAPOR;
-                            if (me->HasAura(SPELL_CONDENSE_TRANSFORM_1))
-                                spellId = SPELL_CONDENSING_VAPOR;
-                            else if (me->HasAura(SPELL_CONDENSE_TRANSFORM_2))
-                                spellId = SPELL_FREEZING_VAPOR;
-
-                            DoCastSelf(spellId);
-                            _events.Repeat(Seconds(9), Seconds(10));
-                            break;
-                        }
-                        default:
-                            break;
-                    }
-                }
-                DoMeleeAttackIfReady();
+                InstanceScript* instance = me->GetInstanceScript();
+                if (instance->GetBossState(DATA_ADMIRAL_RIPSNARL) == IN_PROGRESS)
+                    instance->DoUpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_BE_SPELL_TARGET2, SPELL_RIPSNARL_ACHIEVEMENT);
             }
-        private:
-            EventMap _events;
         };
 
         CreatureAI* GetAI(Creature* creature) const override
@@ -417,19 +410,8 @@ class spell_ripsnarl_summon_vapor_targeting : public SpellScriptLoader
         {
             void FilterTargets(std::list<WorldObject*>& targets)
             {
-                bool const heroic = GetCaster()->GetMap()->IsHeroic();
-                targets.remove_if(TargetingCheck(heroic));
-
-                // A missed vapor target during fog is not a wipe. On normal
-                // UpdateVictim handles combat ending, including while passive.
-                if (targets.empty())
-                {
-                    if (heroic)
-                        if (Creature* caster = GetCaster()->ToCreature())
-                            caster->AI()->EnterEvadeMode();
-                    return;
-                }
-
+                // UpdateVictim handles a wipe. One failed target selection must not reset the encounter.
+                targets.remove_if(TargetingCheck(GetCaster()->GetMap()->IsHeroic()));
                 Trinity::Containers::RandomResize(targets, 1);
             }
 

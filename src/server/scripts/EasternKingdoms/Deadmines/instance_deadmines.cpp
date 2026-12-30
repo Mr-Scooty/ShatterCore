@@ -491,7 +491,7 @@ class instance_deadmines : public InstanceMapScript
                             for (auto itr : _generalPurposeBunnyJMF2GuidSet)
                             {
                                 if (Creature* bunny = instance->GetCreature(itr))
-                                    bunny->RemoveAllAuras();
+                                    bunny->RemoveAurasDueToSpell(SPELL_FOG);
                             }
                         }
                         break;
