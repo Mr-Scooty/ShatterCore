@@ -61,7 +61,8 @@ enum Spells
     SPELL_THUNDER_CRASH                     = 84521,
     SPELL_LIGHTNING_NOVA                    = 84544,
     SPELL_LIGHTNING_CHARGE                  = 91872,
-    SPELL_SUICIDE                           = 43388,
+    SPELL_LIGHTNING_CHARGE_BUFF             = 91871,
+    SPELL_LIGHTNING_CHARGE_DEBUFF           = 93959,
 
     // Minion of Siamat
     SPELL_DEPLETION                         = 84550,
@@ -137,7 +138,7 @@ struct boss_siamat : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (!IsHeroic() && !instance->GetData(DATA_SIAMAT_ENABLED))
+        if (!instance->GetData(DATA_SIAMAT_ENABLED))
             damage = 0;
     }
 
@@ -152,16 +153,14 @@ struct boss_siamat : public BossAI
 
         BossAI::JustEngagedWith(who);
         Talk(SAY_AGGRO);
+        _staticShockCount = 0;
+        _servantsKilled = 0;
         events.SetPhase(PHASE_1);
         events.ScheduleEvent(EVENT_STATIC_SHOCK, 1ms, 0, PHASE_1);
         if (IsHeroic())
             events.ScheduleEvent(EVENT_DEFLECTING_WINDS, 5s, 0, PHASE_1);
         else
-        {
-            _staticShockCount = 0;
-            _servantsKilled = 0;
             DoCastSelf(SPELL_DEFLECTING_WINDS, true);
-        }
         events.ScheduleEvent(EVENT_STORM_BOLT, 1s + 500ms, 0, PHASE_1);
         events.ScheduleEvent(EVENT_CLOUD_BURST, 11s, 0, PHASE_1);
         events.ScheduleEvent(EVENT_CALL_OF_SKY, 13s);
@@ -180,6 +179,8 @@ struct boss_siamat : public BossAI
         _EnterEvadeMode();
         summons.DespawnAll();
         DespawnServants();
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_LIGHTNING_CHARGE_BUFF);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_LIGHTNING_CHARGE_DEBUFF);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         _DespawnAtEvade();
     }
@@ -217,12 +218,11 @@ struct boss_siamat : public BossAI
                 summons.Summon(summon);
                 summon->SetDisplayFromModel(1);
                 // SmartAI supplies the initial burst after the three-second warning.
-                if (!IsHeroic())
-                    for (auto delay : { 4s, 5s })
-                        summon->m_Events.AddEventAtOffset([summon]()
-                        {
-                            summon->CastSpell(summon, SPELL_CLOUD_BURST_DAMAGE, true);
-                        }, delay);
+                for (auto delay : { 4s, 5s })
+                    summon->m_Events.AddEventAtOffset([summon]()
+                    {
+                        summon->CastSpell(summon, SPELL_CLOUD_BURST_DAMAGE, true);
+                    }, delay);
                 break;
             case NPC_MINION_OF_SIAMAT_STORM:
                 summons.Summon(summon);
@@ -245,28 +245,22 @@ struct boss_siamat : public BossAI
             case NPC_SERVANT_OF_SIAMAT_1:
             case NPC_SERVANT_OF_SIAMAT_2:
             case NPC_SERVANT_OF_SIAMAT_3:
-                if (IsHeroic())
+                if (!events.IsInPhase(PHASE_1))
+                    break;
+
+                // On heroic, the third servant summoned breaks the shield
+                // even if the party kept earlier servants for Headed South.
+                ++_servantsKilled;
+                if (IsHeroic() ? summon->GetEntry() != NPC_SERVANT_OF_SIAMAT_3 : _servantsKilled < MAX_STATIC_SHOCK_SPELLS)
                 {
-                    if (summon->GetEntry() != NPC_SERVANT_OF_SIAMAT_3)
-                    {
-                        events.ScheduleEvent(EVENT_STATIC_SHOCK, 1ms);
-                        break;
-                    }
-                }
-                else
-                {
-                    // The timed spawns can overlap. The third summon need not
-                    // be the last one killed.
-                    if (++_servantsKilled < MAX_STATIC_SHOCK_SPELLS)
-                    {
-                        if (_staticShockCount < MAX_STATIC_SHOCK_SPELLS)
-                            events.RescheduleEvent(EVENT_STATIC_SHOCK, 1ms, 0, PHASE_1);
-                        break;
-                    }
-                    events.CancelEvent(EVENT_CHECK_SERVANTS);
-                    events.CancelEvent(EVENT_STATIC_SHOCK);
+                    if (_staticShockCount < MAX_STATIC_SHOCK_SPELLS)
+                        events.RescheduleEvent(EVENT_STATIC_SHOCK, 1ms, 0, PHASE_1);
+                    break;
                 }
 
+                events.CancelEvent(EVENT_CHECK_SERVANTS);
+                events.CancelEvent(EVENT_STATIC_SHOCK);
+                events.CancelEvent(EVENT_DEFLECTING_WINDS);
                 events.CancelEvent(EVENT_STORM_BOLT);
                 events.CancelEvent(EVENT_CLOUD_BURST);
                 events.SetPhase(PHASE_2);
@@ -299,12 +293,9 @@ struct boss_siamat : public BossAI
                     if (_staticShockCount < MAX_STATIC_SHOCK_SPELLS)
                     {
                         DoCastSelf(StaticShockSpellIds[_staticShockCount++]);
-                        if (!IsHeroic())
-                        {
-                            events.RescheduleEvent(EVENT_CHECK_SERVANTS, 6s, 0, PHASE_1);
-                            if (_staticShockCount < MAX_STATIC_SHOCK_SPELLS)
-                                events.ScheduleEvent(EVENT_STATIC_SHOCK, 45s, 0, PHASE_1);
-                        }
+                        events.RescheduleEvent(EVENT_CHECK_SERVANTS, 6s, 0, PHASE_1);
+                        if (_staticShockCount < MAX_STATIC_SHOCK_SPELLS)
+                            events.ScheduleEvent(EVENT_STATIC_SHOCK, 45s, 0, PHASE_1);
                     }
                     break;
                 case EVENT_CHECK_SERVANTS:
@@ -373,8 +364,7 @@ private:
 
     void DespawnServants()
     {
-        if (!IsHeroic())
-            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WAILING_WINDS_PLAYER);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WAILING_WINDS_PLAYER);
 
         for (uint32 data : { DATA_SERVANT_OF_SIAMAT_1, DATA_SERVANT_OF_SIAMAT_2, DATA_SERVANT_OF_SIAMAT_3 })
         {
@@ -417,6 +407,8 @@ struct npc_siamat_servant_of_siamat : public ScriptedAI
 
     void JustEngagedWith(Unit* /*who*/) override
     {
+        if (_chargeTriggered)
+            return;
         _events.SetPhase(PHASE_1);
         _events.ScheduleEvent(EVENT_THUNDER_CRASH, 11s);
         _events.ScheduleEvent(EVENT_LIGHTNING_NOVA, 13s);
@@ -428,23 +420,31 @@ struct npc_siamat_servant_of_siamat : public ScriptedAI
         me->DespawnOrUnsummon(4s + 400ms);
     }
 
-    void DamageTaken(Unit* attacker, uint32& damage) override
+    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (me->HealthBelowPctDamaged(4, damage) && !_chargeTriggered && IsHeroic())
-        {
-            _chargeTriggered = true;
-            _events.Reset();
-            _events.ScheduleEvent(EVENT_LIGHTNING_CHARGE, 1ms);
-        }
+        if (!IsHeroic())
+            return;
 
-        if (damage >= me->GetHealth() && IsHeroic() && attacker != me)
-            damage = me->GetHealth() - 1;
+        uint32 threshold = me->CountPctFromMaxHealth(4);
+        if (int64(me->GetHealth()) - damage > threshold)
+            return;
+
+        damage = me->GetHealth() > threshold ? me->GetHealth() - threshold : 0;
+        if (_chargeTriggered)
+            return;
+
+        _chargeTriggered = true;
+        me->SetReactState(REACT_PASSIVE);
+        me->CastStop();
+        me->AttackStop();
+        me->StopMoving();
+        _events.Reset();
+        _events.ScheduleEvent(EVENT_LIGHTNING_CHARGE, 1ms);
     }
-
 
     void UpdateAI(uint32 diff) override
     {
-        if (!UpdateVictim() && !_events.IsInPhase(PHASE_INTRO))
+        if (!_chargeTriggered && !UpdateVictim() && !_events.IsInPhase(PHASE_INTRO))
             return;
 
         _events.Update(diff);
@@ -475,11 +475,13 @@ struct npc_siamat_servant_of_siamat : public ScriptedAI
                     break;
                 case EVENT_LIGHTNING_CHARGE:
                     DoCastAOE(SPELL_LIGHTNING_CHARGE);
-                    _events.ScheduleEvent(EVENT_KILL_SELF, 1ms);
+                    // The death sequence lasts five seconds from the start
+                    // of the cast and must finish even if the victim is gone.
+                    _events.ScheduleEvent(EVENT_KILL_SELF, 5s);
                     break;
                 case EVENT_KILL_SELF:
-                    DoCastSelf(SPELL_SUICIDE);
-                    break;
+                    me->KillSelf(false);
+                    return;
                 default:
                     break;
             }
@@ -525,12 +527,11 @@ struct npc_siamat_minion_of_siamat : public ScriptedAI
     {
         // Depletion drains a percentage of maximum health. Armor would
         // otherwise reduce the physical tick from ten percent to about six.
-        if (!IsHeroic() && attacker == me)
+        if (attacker == me)
             if (AuraEffect const* depletion = me->GetAuraEffect(SPELL_DEPLETION, EFFECT_0))
                 damage = me->CountPctFromMaxHealth(depletion->GetAmount());
 
-        bool depleted = IsHeroic() ? me->HealthBelowPctDamaged(5, damage) : int64(me->GetHealth()) - damage <= me->CountPctFromMaxHealth(5);
-        if (depleted && !_transformed)
+        if (!_transformed && int64(me->GetHealth()) - damage <= me->CountPctFromMaxHealth(5))
         {
             _events.Reset();
             _events.ScheduleEvent(EVENT_TEMPEST_STORM, 1ms);
@@ -543,7 +544,7 @@ struct npc_siamat_minion_of_siamat : public ScriptedAI
 
     void UpdateAI(uint32 diff) override
     {
-        if (!UpdateVictim() && !_events.IsInPhase(PHASE_INTRO))
+        if (!_transformed && !UpdateVictim() && !_events.IsInPhase(PHASE_INTRO))
             return;
 
         _events.Update(diff);
@@ -601,7 +602,7 @@ class spell_siamat_call_of_sky : public SpellScript
     void SelectPosition(SpellDestination& dest)
     {
         Creature* siamat = GetCaster()->ToCreature();
-        if (!siamat || siamat->GetMap()->IsHeroic())
+        if (!siamat)
             return;
 
         // Both effects select a random destination. Reuse the first point
@@ -638,8 +639,7 @@ class spell_siamat_cloud_burst : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (!GetCaster()->GetMap()->IsHeroic())
-            targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
+        targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
     }
 
     void Register() override
@@ -676,9 +676,8 @@ class spell_siamat_wailing_winds : public AuraScript
         if (Unit* caster = GetCaster())
         {
             caster->CastSpell(caster, SPELL_WAILING_WINDS_DAMAGE, true);
-            // The knockback is an area spell. Trigger once per two-second
-            // pulse, not once per affected player.
-            if (!caster->GetMap()->IsHeroic() && aurEff->GetTickNumber() % 2 == 0)
+            // Each two-second pulse knocks back the whole group once.
+            if (aurEff->GetTickNumber() % 2 == 0)
                 caster->CastSpell(caster, SPELL_WAILING_WINDS_KNOCKBACK, true);
         }
     }
@@ -693,13 +692,8 @@ class spell_siamat_wailing_winds_player : public AuraScript
 {
     void OnPeriodic(AuraEffect const* /*aurEff*/)
     {
+        // Siamat's channel drives the shared pulse.
         PreventDefaultAction();
-        Unit* target = GetTarget();
-        if (!target->GetMap()->IsHeroic())
-            return;
-        if (InstanceScript* instance = target->GetInstanceScript())
-            if (Creature* siamat = instance->GetCreature(DATA_SIAMAT))
-                siamat->CastSpell(siamat, GetSpellInfo()->Effects[EFFECT_1].TriggerSpell, true);
     }
 
     void Register() override
@@ -717,7 +711,7 @@ class spell_siamat_wailing_winds_knockback : public SpellScript
             return;
 
         Unit* victim = GetHitUnit();
-        if (!caster->GetMap()->IsHeroic() && (!victim->IsPlayer() || !victim->HasAura(SPELL_WAILING_WINDS_PLAYER)))
+        if (!victim->IsPlayer() || !victim->HasAura(SPELL_WAILING_WINDS_PLAYER))
             return;
         float ori = frand(0.0f, float(M_PI * 2));
         float randX = victim->GetPositionX() + cos(ori) * frand(0.1f, 1.f);
@@ -725,7 +719,7 @@ class spell_siamat_wailing_winds_knockback : public SpellScript
         victim->KnockbackFrom(randX, randY, frand(4.f, 21.f), 15.f);
     }
 
-    void Register()
+    void Register() override
     {
         OnEffectHitTarget.Register(&spell_siamat_wailing_winds_knockback::EffectScriptEffect, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
     }
@@ -739,9 +733,9 @@ class spell_siamat_gathered_storms : public SpellScript
         if (targets.empty())
             return;
 
+        targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
         if (!GetCaster()->GetMap()->IsHeroic())
-            targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
-        Trinity::Containers::RandomResize(targets, 2);
+            Trinity::Containers::RandomResize(targets, 2);
     }
 
     void Register() override
@@ -779,15 +773,26 @@ class spell_siamat_lightning_charge : public AuraScript
         return ValidateSpellInfo({ SPELL_LIGHTNING_CHARGE_ACHIEVEMENT_AURA });
     }
 
-    void HandlePeriodic(AuraEffect const* /*aurEff*/)
+    void HandleApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         if (GetStackAmount() == GetSpellInfo()->StackAmount)
-            GetTarget()->CastSpell(nullptr, SPELL_LIGHTNING_CHARGE_ACHIEVEMENT_AURA, true);
+            if (Aura* credit = GetTarget()->AddAura(SPELL_LIGHTNING_CHARGE_ACHIEVEMENT_AURA, GetTarget()))
+            {
+                // Reapplication happens before the stack refreshes the remaining duration.
+                credit->SetMaxDuration(GetMaxDuration());
+                credit->SetDuration(GetMaxDuration());
+            }
+    }
+
+    void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        GetTarget()->RemoveAurasDueToSpell(SPELL_LIGHTNING_CHARGE_ACHIEVEMENT_AURA);
     }
 
     void Register() override
     {
-        OnEffectPeriodic.Register(&spell_siamat_lightning_charge::HandlePeriodic, EFFECT_0, SPELL_AURA_PERIODIC_DUMMY);
+        AfterEffectApply.Register(&spell_siamat_lightning_charge::HandleApply, EFFECT_0, SPELL_AURA_PERIODIC_DUMMY, AURA_EFFECT_HANDLE_REAL_OR_REAPPLY_MASK);
+        AfterEffectRemove.Register(&spell_siamat_lightning_charge::HandleRemove, EFFECT_0, SPELL_AURA_PERIODIC_DUMMY, AURA_EFFECT_HANDLE_REAL_OR_REAPPLY_MASK);
     }
 };
 }
