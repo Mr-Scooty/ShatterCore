@@ -19,6 +19,8 @@
 #include "deadmines.h"
 #include "InstanceScript.h"
 #include "MotionMaster.h"
+#include "ObjectMgr.h"
+#include "TemporarySummon.h"
 #include "PassiveAI.h"
 #include "PhasingHandler.h"
 #include "Player.h"
@@ -65,7 +67,6 @@ enum Spells
     SPELL_OAFGUARD                      = 90546,
     SPELL_EMOTE_TALK                    = 79506,
     SPELL_VEHICLE_SWITCH_TO_SEAT_3      = 84225,
-    SPELL_FORCECAST_EJECT_PASSENGER_1   = 88353,
 
     // Lumbering Oaf
     SPELL_OAF_GRAB_TARGETING            = 88289,
@@ -123,8 +124,9 @@ enum Actions
 {
     // Lumbering Oaf
     ACTION_OAF_SMASH = 1,
+    ACTION_RELEASE_RATS,
 
-    // Helix' Crw
+    // Helix' Crew
     ACTION_TALK_CREW,
 
     // Sticky Bomb
@@ -149,8 +151,9 @@ enum Seats
 };
 
 Position const LumberingOafSummonPosition   = { -302.3611f, -516.3455f, 52.03153f, 0.1745329f };
-Position const OafSmashStartigPosition      = { -289.8343f, -526.2162f, 49.83808f };
-Position const ChargePos                    = { -289.5868f, -489.5746f, 49.91263f };
+Position const OafSmashStartingPosition      = { -289.8343f, -526.2162f, 49.83808f };
+
+uint32 const NpcMineRat = 51462;
 
 static constexpr uint8 const HelixCrewPositionCount = 4;
 Position const HelixFirstCrewPositions[HelixCrewPositionCount] =
@@ -199,12 +202,10 @@ struct boss_helix_gearbreaker : public BossAI
     {
         _JustDied();
         Talk(SAY_DEATH);
-        summons.DespawnAll();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_RIDE_VEHICLE);
-        if (!IsHeroic())
-            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_HELIX_RIDE);
-        DoCastAOE(SPELL_FORCECAST_EJECT_PASSENGER_1, true);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_HELIX_RIDE);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_CHEST_BOMB);
     }
 
     void JustAppeared() override
@@ -225,14 +226,41 @@ struct boss_helix_gearbreaker : public BossAI
 
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_RIDE_VEHICLE);
-        if (!IsHeroic())
-            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_HELIX_RIDE);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_HELIX_RIDE);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_CHEST_BOMB);
         if (Creature* lumberingOaf = instance->GetCreature(DATA_LUMBERING_OAF))
             if (lumberingOaf->IsAlive())
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, lumberingOaf);
 
         summons.DespawnAll();
         _DespawnAtEvade();
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action != ACTION_RELEASE_RATS || !IsHeroic() || !events.IsInPhase(PHASE_1))
+            return;
+
+        if (auto const* group = sObjectMgr->GetSummonGroup(me->GetEntry(), SUMMONER_TYPE_CREATURE, 0))
+        {
+            std::vector<TempSummonData> rats = *group;
+            Trinity::Containers::RandomResize(rats, urand(5, 9));
+            for (TempSummonData const& rat : rats)
+                me->SummonCreature(rat.entry, rat.pos, rat.type, rat.time);
+        }
+    }
+
+    void JustSummoned(Creature* summon) override
+    {
+        if (summon->GetEntry() == NpcMineRat)
+        {
+            // Critters should scatter without entering zone combat.
+            summons.Summon(summon);
+            summon->GetMotionMaster()->MoveRandom(10.0f);
+            return;
+        }
+
+        BossAI::JustSummoned(summon);
     }
 
     void SummonedCreatureDies(Creature* summon, Unit* /*killer*/) override
@@ -247,14 +275,11 @@ struct boss_helix_gearbreaker : public BossAI
                 events.SetPhase(PHASE_2);
                 if (IsHeroic())
                     events.ScheduleEvent(EVENT_SUMMON_HELIX_CREW, 3s, 0, PHASE_2);
-                else
-                {
-                    me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
-                    events.RescheduleEvent(EVENT_STICKY_BOMB, 2s, 0, PHASE_2);
-                }
 
-                if (!me->GetVehicleBase() || me->GetVehicleBase() == summon)
-                    events.ScheduleEvent(EVENT_RIDE_FACE, 2s + 500ms, 0, PHASE_2);
+                me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                events.RescheduleEvent(EVENT_STICKY_BOMB, 2s, 0, PHASE_2);
+
+                events.ScheduleEvent(EVENT_RIDE_FACE, 2500ms, 0, PHASE_2);
                 break;
             default:
                 break;
@@ -270,15 +295,15 @@ struct boss_helix_gearbreaker : public BossAI
                     damage = me->GetHealth() - 1;
     }
 
-    void SpellHitTarget(WorldObject* target, SpellInfo const* spell) override
-    {
-        if (spell->Id == SPELL_RIDE_VEHICLE && target->IsUnit())
-            AttackStart(target->ToUnit());
-    }
-
     void UpdateAI(uint32 diff) override
     {
-        if (!UpdateVictim())
+        // Ordinary threat selection excludes the vehicle a creature is riding.
+        if (Unit* player = me->GetVehicleBase(); player && player->IsPlayer() && player->IsAlive())
+        {
+            if (me->GetVictim() != player)
+                me->Attack(player, true);
+        }
+        else if (!UpdateVictim())
             return;
 
         events.Update(diff);
@@ -333,8 +358,15 @@ struct boss_helix_gearbreaker : public BossAI
                     events.RescheduleEvent(EVENT_STICKY_BOMB, 22s, 0, PHASE_1);
                     break;
                 case EVENT_RIDE_FACE:
-                    me->SetReactState(REACT_AGGRESSIVE);
-                    DoCastAOE(SPELL_RIDE_FACE_TARGETING);
+                    if (!me->HasAura(SPELL_HELIX_RIDE_FACE_TIMER_AURA))
+                    {
+                        me->SetReactState(REACT_AGGRESSIVE);
+                        DoCastAOE(SPELL_RIDE_FACE_TARGETING);
+                    }
+
+                    // Retry a missed leap or a lost passenger after the Oaf dies.
+                    if (events.IsInPhase(PHASE_2))
+                        events.Repeat(1s);
                     break;
                 default:
                     break;
@@ -452,7 +484,7 @@ struct npc_helix_lumbering_oaf : public ScriptedAI
             {
                 case EVENT_PREPARE_OAF_SMASH:
                     Talk(SAY_OAF_SMASH_2);
-                    me->GetMotionMaster()->MovePoint(POINT_CHARGE_PREP, OafSmashStartigPosition, true);
+                    me->GetMotionMaster()->MovePoint(POINT_CHARGE_PREP, OafSmashStartingPosition, true);
                     break;
                 case EVENT_OAF_SMASH_CHARGE:
                     DoCastAOE(SPELL_CHARGE);
@@ -515,7 +547,7 @@ struct npc_helix_sticky_bomb : public NullCreatureAI
                     break;
             case EVENT_PERIODIC_TRIGGER:
                 DoCastSelf(SPELL_STICKY_BOMB_PERIODIC_TRIGGER);
-                _events.ScheduleEvent(EVENT_EXPLOSION_COUNTDOWN, me->GetMap()->IsHeroic() ? 15500ms : 15000ms);
+                _events.ScheduleEvent(EVENT_EXPLOSION_COUNTDOWN, 15s);
                 break;
             case EVENT_EXPLOSION_COUNTDOWN:
                 if (_countdown)
@@ -589,8 +621,7 @@ class spell_helix_throw_bomb_targeting : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (!GetCaster()->GetMap()->IsHeroic())
-            targets.remove_if([](WorldObject const* target) { return !target->IsPlayer(); });
+        targets.remove_if([](WorldObject const* target) { return !target->IsPlayer() || !target->ToPlayer()->IsAlive(); });
 
         if (targets.empty())
             return;
@@ -644,8 +675,7 @@ class spell_helix_oaf_grab_targeting : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (!GetCaster()->GetMap()->IsHeroic())
-            targets.remove_if([](WorldObject const* target) { return !target->IsPlayer(); });
+        targets.remove_if([](WorldObject const* target) { return !target->IsPlayer() || !target->ToPlayer()->IsAlive(); });
 
         if (targets.empty())
             return;
@@ -700,11 +730,15 @@ class spell_helix_oaf_smash : public SpellScript
             {
                 creature->SetReactState(REACT_AGGRESSIVE);
                 creature->setAttackTimer(BASE_ATTACK, creature->GetFloatValue(UNIT_FIELD_BASEATTACKTIME));
+
+                if (InstanceScript* instance = creature->GetInstanceScript())
+                    if (Creature* helix = instance->GetCreature(DATA_HELIX_GEARBREAKER))
+                        helix->AI()->DoAction(ACTION_RELEASE_RATS);
             }
         }
     }
 
-    void Register()
+    void Register() override
     {
         OnEffectLaunch.Register(&spell_helix_oaf_smash::HandleLaunch, EFFECT_0, SPELL_EFFECT_KNOCK_BACK);
     }
@@ -736,34 +770,14 @@ class spell_helix_ride_face_targeting : public SpellScript
 
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (targets.empty())
-            return;
-
-        targets.remove_if([](WorldObject const* obj)->bool
+        targets.remove_if([](WorldObject const* obj)
         {
-            Unit const* target = obj->ToUnit();
-            return !target || !target->HasAura(SPELL_HELIX_RIDE);
+            Player const* player = obj->ToPlayer();
+            return !player || !player->IsAlive() || !player->HasAura(SPELL_HELIX_RIDE) || player->GetVehicleBase();
         });
 
-        // The player is the vehicle. It is Helix who has a vehicle base.
-        if (!GetCaster()->GetMap()->IsHeroic())
-        {
-            targets.remove_if([](WorldObject const* target) { return !target->IsPlayer(); });
-            if (targets.size() > 1)
-                targets.remove(GetCaster()->GetVehicleBase());
-        }
-
         if (targets.size() > 1)
-        {
-            targets.remove_if([](WorldObject const* obj)->bool
-            {
-                Unit const* target = obj->ToUnit();
-                return target->GetVehicleBase();
-            });
-        }
-
-        if (targets.empty())
-            return;
+            targets.remove(GetCaster()->GetVehicleBase());
 
         Trinity::Containers::RandomResize(targets, 1);
     }
@@ -805,12 +819,12 @@ class spell_helix_helix_ride_face_timer_aura : public AuraScript
     {
         Unit* target = GetTarget();
         InstanceScript* instance = target->GetInstanceScript();
-        if (!instance || !target->IsAlive() || !target->IsInCombat())
+        if (!instance || !target->IsAlive() || !target->IsInCombat() || !GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired))
             return;
 
         if (target->GetMap()->IsHeroic())
         {
-            if (Unit* player = target->GetVehicleBase())
+            if (Unit* player = target->GetVehicleBase(); player && player->IsPlayer())
             {
                 target->CastSpell(player, SPELL_CHEST_BOMB);
                 target->CastSpell(player, SPELL_HELIX_CHEST_BOMB_EMOTE);
@@ -818,7 +832,6 @@ class spell_helix_helix_ride_face_timer_aura : public AuraScript
         }
 
         Creature* oaf = instance->GetCreature(DATA_LUMBERING_OAF);
-        // Lumbering oaf is dead when the last face riding expires. Continue with phase two behaivior and leap straight up to the next player
         if (!oaf || oaf->isDead())
             target->CastSpell(target, SPELL_RIDE_FACE_TARGETING);
         else
