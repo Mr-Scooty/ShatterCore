@@ -5653,6 +5653,14 @@ void SpellMgr::LoadSpellInfoCorrections()
         spellInfo->AttributesEx2 |= SPELL_ATTR2_IGNORE_LINE_OF_SIGHT;
     });
 
+    // Final Confrontation. Unload Toxic Assets (74000) passes its already
+    // level-scaled periodic amount to 73999. Scaling it again on impact
+    // deals over 860,000 damage to a 13,818 health footbomb uniform.
+    ApplySpellFix({ 73999 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->Attributes &= ~SPELL_ATTR0_SCALES_WITH_CREATURE_LEVEL;
+    });
+
     // Ultraxion: Twilight Shift - the DBC stores the legacy 4.3.4 phasemask (16) in MiscValue,
     // but HandlePhase on this core reads the phase id from MiscValueB
     ApplySpellFix({ 106368 }, [](SpellInfo* spellInfo)
