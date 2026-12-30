@@ -709,7 +709,12 @@ void DBCManager::LoadStores(const std::string& dataPath, uint32 defaultLocale)
         sTalentTreePrimarySpellsMap[talentSpell->TalentTabID].push_back(talentSpell->SpellID);
 
     for (TaxiPathEntry const* entry : sTaxiPathStore)
-        sTaxiPathSetBySource[entry->FromTaxiNode][entry->ToTaxiNode] = TaxiPathBySourceAndDestination(entry->ID, entry->Cost);
+    {
+        // Gryth's free quest flight to South Gate Pass (Reinforcements for
+        // Loch Modan) carries the regular 110 copper fare in build 15595.
+        uint32 cost = entry->ID == 2206 ? 0 : entry->Cost;
+        sTaxiPathSetBySource[entry->FromTaxiNode][entry->ToTaxiNode] = TaxiPathBySourceAndDestination(entry->ID, cost);
+    }
 
     uint32 pathCount = sTaxiPathStore.GetNumRows();
     // Calculate path nodes count

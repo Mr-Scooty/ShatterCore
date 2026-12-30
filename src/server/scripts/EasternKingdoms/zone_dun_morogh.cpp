@@ -83,6 +83,8 @@ public:
         void Reset() override
         {
             _events.Reset();
+            _dataOneSet = false;
+            me->SetReactState(REACT_PASSIVE);
             DoCastSelf(SPELL_SUMMON_FROZEN_TOMB, true);
             DoCastSelf(SPELL_FREEZE_ANIM, true);
         }
@@ -968,6 +970,113 @@ private:
     bool _active = false;
     uint8 _dead = 0;
 };
+
+enum IronforgeAirfield
+{
+    QUEST_EXTINGUISH_THE_FIRES  = 26078,
+    QUEST_STRIKING_BACK         = 26094,
+    NPC_GENERAL_GRIMAXE         = 42010,
+    SPELL_BURNING_BOMBER_STATE  = 78357,
+    SPELL_EXTINGUISH_FIRE       = 78369,
+    TAXI_NODE_BOMBING_RUN       = 575
+};
+
+struct npc_ironforge_burning_bomber : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void SpellHit(WorldObject* caster, SpellInfo const* spell) override
+    {
+        Player* player = caster->ToPlayer();
+        if (spell->Id != SPELL_EXTINGUISH_FIRE || !player || !me->HasAura(SPELL_BURNING_BOMBER_STATE) ||
+            player->GetQuestStatus(QUEST_EXTINGUISH_THE_FIRES) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        me->RemoveAurasDueToSpell(SPELL_BURNING_BOMBER_STATE);
+        player->KilledMonsterCredit(me->GetEntry());
+        me->DespawnOrUnsummon(1s, 30s);
+    }
+};
+
+class spell_ironforge_iron_hammer_bomb : public SpellScript
+{
+    SpellCastResult CheckFlight()
+    {
+        Player* player = GetCaster()->ToPlayer();
+        if (!player || !player->IsInFlight() || player->m_taxi.GetTaxiSource() != TAXI_NODE_BOMBING_RUN ||
+            player->GetQuestStatus(QUEST_STRIKING_BACK) != QUEST_STATUS_INCOMPLETE)
+            return SPELL_FAILED_NOT_HERE;
+        return SPELL_CAST_OK;
+    }
+
+    void Register() override
+    {
+        OnCheckCast.Register(&spell_ironforge_iron_hammer_bomb::CheckFlight);
+    }
+};
+
+// Grimaxe and the golem are separate database spawns with independent respawns.
+// Only the command golem carries him. The bombing targets use entry 42003.
+struct npc_ironforge_grimaxe_golem : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void JustAppeared() override
+    {
+        ScriptedAI::JustAppeared();
+        _general.Clear();
+        me->SetImmuneToNPC(true);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_general.IsEmpty())
+        {
+            if (_retry <= diff)
+            {
+                _retry = 1000;
+                if (Creature* general = me->FindNearestCreature(NPC_GENERAL_GRIMAXE, 12.0f))
+                {
+                    if (!general->GetVehicle() && !general->IsInCombat())
+                    {
+                        _general = general->GetGUID();
+                        general->SetImmuneToAll(true);
+                        general->SetReactState(REACT_PASSIVE);
+                        general->EnterVehicle(me, 0);
+                    }
+                }
+            }
+            else
+                _retry -= diff;
+        }
+        if (UpdateVictim())
+            DoMeleeAttackIfReady();
+    }
+
+    void JustDied(Unit* killer) override
+    {
+        Creature* general = ObjectAccessor::GetCreature(*me, _general);
+        if (!general)
+            general = me->FindNearestCreature(NPC_GENERAL_GRIMAXE, 15.0f);
+        if (!general || !general->IsAlive())
+            return;
+
+        Position pos = me->GetPosition();
+        general->SetHomePosition(me->GetHomePosition());
+        if (general->GetVehicleBase() == me)
+            general->ExitVehicle(&pos);
+        else
+            general->NearTeleportTo(pos);
+        general->SetImmuneToAll(false);
+        general->SetReactState(REACT_AGGRESSIVE);
+        if (killer && general->IsValidAttackTarget(killer))
+            general->AI()->AttackStart(killer);
+    }
+
+private:
+    ObjectGuid _general;
+    uint32 _retry = 1;
+};
 }
 
 void AddSC_dun_morogh()
@@ -975,6 +1084,9 @@ void AddSC_dun_morogh()
     using namespace DunMorogh;
     new npc_frozen_mountaineer();
     new npc_sanitron_500();
+    RegisterCreatureAI(npc_ironforge_burning_bomber);
+    RegisterSpellScript(spell_ironforge_iron_hammer_bomb);
+    RegisterCreatureAI(npc_ironforge_grimaxe_golem);
     RegisterCreatureAI(npc_sergeant_flinthammer);
     RegisterCreatureAI(npc_grizzled_den_mountaineer);
     RegisterSpellScript(spell_dun_morogh_frostmane_objective);
