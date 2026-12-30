@@ -1744,6 +1744,236 @@ private:
     TaskScheduler _scheduler;
     bool _enraged = false;
 };
+
+enum ShinStory
+{
+    QUEST_WOLF_AND_KODO = 25205,
+    NPC_STORY_WOLF      = 39364,
+    NPC_STORY_KODO      = 39365,
+    SPELL_HUNTING       = 73841,
+    SPELL_DASH          = 73851,
+    SPELL_KODO_STUN     = 73866,
+    SPELL_WOLF_PHASE    = 73919
+};
+
+struct npc_shin_stonepillar : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    bool GossipSelect(Player* player, uint32 menu, uint32 option) override
+    {
+        if (menu != 11209 || option != 0)
+            return false;
+        CloseGossipMenuFor(player);
+
+        if (player->GetQuestStatus(QUEST_WOLF_AND_KODO) == QUEST_STATUS_INCOMPLETE &&
+            !player->GetVehicle() && !player->IsInCombat() && !FindCompanion(player, NPC_STORY_WOLF, 30.0f))
+        {
+            player->Dismount();
+            player->CastSpell(player, 73840, true);
+        }
+        return true;
+    }
+};
+
+void RemoveStoryAuras(Player* player)
+{
+    player->RemoveAurasDueToSpell(SPELL_HUNTING);
+    player->RemoveAurasDueToSpell(SPELL_WOLF_PHASE);
+}
+
+class player_durotar_story : public PlayerScript
+{
+public:
+    player_durotar_story() : PlayerScript("player_durotar_story") { }
+
+#if __has_include("ScriptDefines/PlayerScript.h")
+    void OnPlayerLogin(Player* player) override
+#else
+    void OnLogin(Player* player, bool /*firstLogin*/) override
+#endif
+    {
+        if (!player->GetVehicleBase() || player->GetVehicleBase()->GetEntry() != NPC_STORY_WOLF)
+            RemoveStoryAuras(player);
+    }
+};
+
+// The player steers the wolf east. Only take over movement when the
+// player reaches one of the pairs of kodos near Bladefist Bay.
+struct npc_shins_wolf : public VehicleAI
+{
+    explicit npc_shins_wolf(Creature* creature) : VehicleAI(creature), _herd(me) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _origin = *summoner;
+        _rider = summoner->GetGUID();
+        me->SetReactState(REACT_PASSIVE);
+        me->SetImmuneToAll(true);
+        me->DespawnOrUnsummon(5min);
+    }
+
+    void PassengerBoarded(Unit* passenger, int8, bool apply) override
+    {
+        Player* player = passenger->ToPlayer();
+        if (!player)
+            return;
+
+        if (apply)
+        {
+            me->CastSpell(me, SPELL_WOLF_PHASE, true);
+            player->CastSpell(player, SPELL_WOLF_PHASE, true);
+            me->CastSpell(me, SPELL_HUNTING, true);
+            me->TextEmote(39438, player);
+        }
+        else
+        {
+            _rider.Clear();
+            _herd.DespawnAll();
+            RemoveStoryAuras(player);
+            me->DespawnOrUnsummon(500ms);
+        }
+    }
+
+    void SpellHit(WorldObject*, SpellInfo const* spell) override
+    {
+        if (spell->Id == SPELL_DASH && !_watching)
+            if (Player* player = Rider())
+                me->TextEmote(urand(39444, 39451), player);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        VehicleAI::UpdateAI(diff);
+        _scheduler.Update(diff);
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+
+        _timer = 500;
+        Player* player = Rider();
+        if (!player || player->GetQuestStatus(QUEST_WOLF_AND_KODO) != QUEST_STATUS_INCOMPLETE ||
+            !player->IsAlive() || player->GetZoneId() != 14)
+        {
+            me->GetVehicleKit()->RemoveAllPassengers();
+            me->DespawnOrUnsummon();
+            return;
+        }
+        if (_watching)
+            return;
+
+        static Position const grounds[] =
+        {
+            { 1254.4f, -4779.5f, 17.3f }, { 1208.5f, -4857.9f, 15.8f }, { 1280.0f, -4906.7f, 10.5f }
+        };
+
+        for (Position const& spot : grounds)
+        {
+            if (me->GetExactDist2d(spot) > 75.0f)
+                continue;
+            if (_herd.empty())
+                for (Position const& location : grounds)
+                {
+                    SummonKodo(location, -3.0f, 0.0f);
+                    SummonKodo(location, 3.0f, float(M_PI));
+                }
+
+            if (me->GetExactDist2d(spot) < 30.0f)
+            {
+                BeginEnding(player, spot);
+                break;
+            }
+        }
+    }
+
+private:
+    Player* Rider() const
+    {
+        Player* player = ObjectAccessor::GetPlayer(*me, _rider);
+        return player && player->GetVehicleBase() == me ? player : nullptr;
+    }
+
+    void SummonKodo(Position const& center, float offset, float orientation)
+    {
+        Position pos(center.GetPositionX() + offset, center.GetPositionY(), center.GetPositionZ(), orientation);
+        if (Creature* kodo = me->SummonCreature(NPC_STORY_KODO, pos, TEMPSUMMON_TIMED_DESPAWN, 5min, 0, _rider))
+        {
+            _herd.Summon(kodo);
+            kodo->SetReactState(REACT_PASSIVE);
+            kodo->SetImmuneToAll(true);
+            kodo->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_ATTACK_UNARMED);
+        }
+    }
+
+    void BeginEnding(Player* player, Position const& center)
+    {
+        Creature* loser = nullptr;
+        Creature* winner = nullptr;
+        for (ObjectGuid const& guid : _herd)
+            if (Creature* kodo = ObjectAccessor::GetCreature(*me, guid))
+                if (kodo->GetExactDist2d(center) < 8.0f)
+                {
+                    if (kodo->GetPositionX() < center.GetPositionX())
+                        loser = kodo;
+                    else
+                        winner = kodo;
+                }
+        if (!loser || !winner)
+            return;
+
+        _watching = true;
+        player->SetClientControl(me, false);
+        me->StopMoving();
+        me->SetFacingToObject(loser);
+        me->TextEmote(39439, player);
+        _scheduler.Schedule(6s, [this, guid = loser->GetGUID()](TaskContext)
+        {
+            if (Creature* kodo = ObjectAccessor::GetCreature(*me, guid))
+            {
+                kodo->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_NONE);
+                kodo->SetStandState(UNIT_STAND_STATE_DEAD);
+                me->GetMotionMaster()->MovePoint(1, *kodo, false, 9.0f);
+            }
+            if (Player* rider = Rider())
+                me->TextEmote(39440, rider);
+        });
+        _scheduler.Schedule(10s, [this, guid = winner->GetGUID()](TaskContext)
+        {
+            me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_EAT);
+            if (Creature* kodo = ObjectAccessor::GetCreature(*me, guid))
+            {
+                kodo->CastSpell(kodo, SPELL_KODO_STUN, true);
+                kodo->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK_UNARMED);
+            }
+            if (Player* rider = Rider())
+                me->TextEmote(39441, rider);
+        });
+        _scheduler.Schedule(11s, [this](TaskContext)
+        {
+            me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_NONE);
+            me->SetStandState(UNIT_STAND_STATE_DEAD);
+        });
+        _scheduler.Schedule(14s, [this](TaskContext)
+        {
+            if (Player* rider = Rider())
+            {
+                if (rider->GetQuestStatus(QUEST_WOLF_AND_KODO) == QUEST_STATUS_INCOMPLETE)
+                    rider->KilledMonsterCredit(NPC_STORY_KODO);
+                rider->ExitVehicle();
+                rider->NearTeleportTo(_origin);
+            }
+        });
+    }
+
+    ObjectGuid _rider;
+    Position _origin;
+    SummonList _herd;
+    TaskScheduler _scheduler;
+    uint32 _timer = 1500;
+    bool _watching = false;
+};
 }
 
 void AddSC_durotar()
@@ -1751,6 +1981,9 @@ void AddSC_durotar()
     using namespace Durotar;
     new spell_voodoo();
     RegisterSpellScript(spell_zuni_lvl_1_trigger_aura);
+    RegisterCreatureAI(npc_shin_stonepillar);
+    RegisterCreatureAI(npc_shins_wolf);
+    new player_durotar_story();
     RegisterCreatureAI(npc_fizzle_darkclaw);
     RegisterCreatureAI(npc_drowned_thunder_lizard);
     RegisterCreatureAI(npc_deadeye_gladiator);
