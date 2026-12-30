@@ -25,6 +25,8 @@
 
 #include "ScriptMgr.h"
 #include "CombatAI.h"
+#include "GameObject.h"
+#include "GameObjectAI.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -36,6 +38,7 @@
 #include "TemporarySummon.h"
 #include "Vehicle.h"
 #include <array>
+#include <cmath>
 
 using namespace std::chrono_literals;
 
@@ -1506,10 +1509,10 @@ enum Endgame
     NPC_WORGEN_WARRIOR_SHIP         = 43651,
     NPC_GILNEAN_SHARPSHOOTER        = 43703,
     NPC_ENDGAME_CREDIT              = 43729,
+    NPC_GUNSHIP_ROPE                = 43793,
 
     SPELL_SUMMON_WYVERN_RIDE        = 81779, // native: credit 43729 + summon 43713 + ride-back 95869
-    SPELL_GUNSHIP_EXPLOSION_PLAYER  = 81927,
-    SPELL_GUNSHIP_EXPLOSION_WYVERN  = 81928,
+    SPELL_FINALE_EXPLOSION          = 81774,
 
     // Lorna Crowley 43566 creature_text (groups 0-6 existing, 7 = new "Attack!")
     SAY_LORNA_RAFTERS               = 0,
@@ -1589,6 +1592,63 @@ Position const SquadMidLevelPos[] =
     { -1459.38f, 3265.42f, 128.49f },
     { -1483.42f, 3250.66f, 128.58f },
     { -1485.68f, 3251.26f, 128.67f },
+};
+
+// The deck ropes go to different sides of the rafters. Each player needs a
+// separate carrier so using a rope cannot move an existing passenger.
+struct go_gilneas_gunship_rope : public GameObjectAI
+{
+    go_gilneas_gunship_rope(GameObject* object) : GameObjectAI(object) { }
+
+    bool GossipHello(Player* player) override
+    {
+        if (me->GetMapId() != 654)
+            return false;
+
+        if (player->GetQuestStatus(QUEST_ENDGAME) != QUEST_STATUS_INCOMPLETE || player->GetVehicle() ||
+            !player->IsAlive() || !player->IsWithinDistInMap(me, 8.0f))
+            return true;
+
+        if (Creature* rope = player->SummonCreature(NPC_GUNSHIP_ROPE, *me, TEMPSUMMON_TIMED_DESPAWN, 10s, 0, player->GetGUID()))
+        {
+            rope->SetDisableGravity(true);
+            rope->SetCanFly(true);
+            player->EnterVehicle(rope, 0);
+        }
+        return true;
+    }
+};
+
+struct npc_gilneas_gunship_rope : public VehicleAI
+{
+    npc_gilneas_gunship_rope(Creature* creature) : VehicleAI(creature) { }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        if (!passenger->IsPlayer() || !me->IsSummon() || me->GetMapId() != 654)
+            return;
+
+        if (!apply)
+        {
+            me->DespawnOrUnsummon(1s);
+            return;
+        }
+
+        Position const& landing = me->GetExactDist2d(&SquadMidLevelPos[1]) < me->GetExactDist2d(&SquadMidLevelPos[2])
+            ? SquadMidLevelPos[1] : SquadMidLevelPos[2];
+        Position const path[] =
+        {
+            { landing.GetPositionX(), landing.GetPositionY(), me->GetPositionZ() + 1.0f },
+            landing
+        };
+        me->GetMotionMaster()->MoveSmoothPath(1, path, std::size(path), false, true, 18.0f);
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        if (type == EFFECT_MOTION_TYPE && pointId == 1 && me->IsSummon() && me->GetMapId() == 654)
+            me->GetVehicleKit()->RemoveAllPassengers();
+    }
 };
 
 struct npc_gilneas_endgame_hippogryph : public VehicleAI
@@ -1886,7 +1946,34 @@ private:
             korm->SetImmuneToNPC(false);
             korm->SetReactState(REACT_AGGRESSIVE);
             if (Player* target = korm->SelectNearestPlayer(60.0f))
+            {
+                korm->EngageWithTarget(target);
                 korm->AI()->AttackStart(target);
+            }
+
+            // The ship is a fixed gameobject without a walkable path between
+            // floors. Bring the boarding party to the furnace with the player.
+            std::list<Creature*> squad;
+            GetSquad(squad, 200.0f);
+            squad.push_front(me);
+            uint8 slot = 0;
+            for (Creature* member : squad)
+            {
+                if (!member->IsAlive())
+                    continue;
+
+                // Staying leashed to the top deck would immediately evade here.
+                float angle = 1.6f + 0.35f * slot;
+                Position pos = { -1436.32f + 3.0f * std::cos(angle), 3229.69f + 3.0f * std::sin(angle), 105.43f };
+                member->CombatStop(true);
+                member->GetMotionMaster()->Clear();
+                member->SetHomePosition(pos);
+                member->NearTeleportTo(pos);
+                member->SetFacingToObject(korm);
+                member->EngageWithTarget(korm);
+                member->AI()->AttackStart(korm);
+                ++slot;
+            }
         }
     }
 
@@ -1905,20 +1992,23 @@ private:
     {
         if (_kormGUID.IsEmpty())
         {
-            if (Creature* korm = me->FindNearestCreature(NPC_KORM_BONEGRIND, 250.0f))
-            {
-                _kormGUID = korm->GetGUID();
-                return !korm->IsAlive();
-            }
-            return true; // already killed and despawned
+            // A previous party's respawn timer is not a kill for this run.
+            ActivateKorm();
+            return false;
         }
 
         Creature* korm = ObjectAccessor::GetCreature(*me, _kormGUID);
-        return !korm || !korm->IsAlive();
+        if (!korm)
+        {
+            _kormGUID.Clear();
+            return false;
+        }
+        return !korm->IsAlive();
     }
 
     void LaunchWyverns()
     {
+        me->CastSpell(me, SPELL_FINALE_EXPLOSION, true);
         // 81779 natively grants credit 43729, summons the wyvern and auto-rides.
         std::list<Player*> players;
         me->GetPlayerListInGrid(players, 150.0f);
@@ -1938,8 +2028,12 @@ private:
     {
         std::list<Creature*> squad;
         GetSquad(squad, 250.0f);
+        squad.push_front(me);
         for (Creature* member : squad)
         {
+            float x, y, z, orientation;
+            member->GetRespawnPosition(x, y, z, &orientation);
+            member->SetHomePosition(x, y, z, orientation);
             if (!member->IsAlive())
                 continue;
             member->AttackStop();
@@ -1994,12 +2088,6 @@ struct npc_gilneas_endgame_wyvern : public VehicleAI
         switch (pointId)
         {
             case POINT_WYVERN_LOOP:
-                // Escape start: the gunship blows behind the wyvern.
-                if (sSpellMgr->GetSpellInfo(SPELL_GUNSHIP_EXPLOSION_WYVERN))
-                    me->CastSpell(me, SPELL_GUNSHIP_EXPLOSION_WYVERN, true);
-                if (Player* player = ObjectAccessor::GetPlayer(*me, _passengerGUID))
-                    if (sSpellMgr->GetSpellInfo(SPELL_GUNSHIP_EXPLOSION_PLAYER))
-                        player->CastSpell(player, SPELL_GUNSHIP_EXPLOSION_PLAYER, true);
                 me->GetMotionMaster()->MoveSmoothPath(POINT_WYVERN_ESCAPE, WyvernEscapePath, std::size(WyvernEscapePath), false, true, 24.0f);
                 break;
             case POINT_WYVERN_ESCAPE:
@@ -2143,6 +2231,8 @@ void AddSC_gilneas_chapter_4()
     RegisterCreatureAI(npc_gilneas_glaive_thrower);
     RegisterCreatureAI(npc_gilneas_endgame_hippogryph);
     RegisterCreatureAI(npc_gilneas_endgame_controller);
+    RegisterGameObjectAI(go_gilneas_gunship_rope);
+    RegisterCreatureAI(npc_gilneas_gunship_rope);
     RegisterCreatureAI(npc_gilneas_endgame_wyvern);
     RegisterSpellScript(spell_gilneas_summon_tobias);
     RegisterSpellScript(spell_gilneas_half_burnt_torch);

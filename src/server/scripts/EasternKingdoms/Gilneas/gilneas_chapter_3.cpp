@@ -396,6 +396,82 @@ class spell_gilneas_horn_of_taldoren : public SpellScript
     }
 };
 
+// 24593 - Neither Human Nor Beast. Tal'doren Master summons three actors
+// for the player. Darius remains available as the shared quest giver.
+struct npc_gilneas_taldoren_reunion : public ScriptedAI
+{
+    npc_gilneas_taldoren_reunion(Creature* creature) : ScriptedAI(creature) { }
+
+    enum
+    {
+        NPC_DARIUS          = 37195,
+        NPC_GODFREY         = 38766,
+        NPC_GENN            = 38767,
+        NPC_LORNA           = 38768,
+        SPELL_GENN_WORGEN   = 86141,
+        SAY_DARIUS_LORNA    = 1,
+        SAY_DARIUS_QUESTION = 2,
+        SAY_DARIUS_PLEDGE   = 3
+    };
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        me->SetReactState(REACT_PASSIVE);
+        me->SetPrivateObjectOwner(summoner->GetGUID());
+        me->DespawnOrUnsummon(55s);
+        me->NearTeleportTo(-2078.3f, 1288.5f, -84.0f, 5.4f);
+
+        switch (me->GetEntry())
+        {
+            case NPC_LORNA:
+                me->GetMotionMaster()->MovePoint(0, -2071.6f, 1279.5f, -85.1f);
+                _scheduler.Schedule(2s, [this](TaskContext) { Talk(0); });
+                _scheduler.Schedule(4s, [this](TaskContext) { DariusTalk(SAY_DARIUS_LORNA); });
+                break;
+            case NPC_GODFREY:
+                me->GetMotionMaster()->MovePoint(0, -2074.8f, 1277.1f, -85.2f);
+                _scheduler.Schedule(7s, [this](TaskContext) { Talk(0); });
+                _scheduler.Schedule(29s, [this](TaskContext) { Talk(1); });
+                break;
+            case NPC_GENN:
+                me->SetWalk(true);
+                _scheduler.Schedule(11s, [this](TaskContext)
+                {
+                    me->GetMotionMaster()->MovePoint(0, -2073.8f, 1281.2f, -84.9f);
+                });
+                _scheduler.Schedule(16s, [this](TaskContext) { DariusTalk(SAY_DARIUS_QUESTION); });
+                _scheduler.Schedule(23s, [this](TaskContext) { Talk(0); });
+                _scheduler.Schedule(27s, [this](TaskContext) { DoCastSelf(SPELL_GENN_WORGEN, true); });
+                _scheduler.Schedule(32s, [this](TaskContext) { DariusTalk(SAY_DARIUS_PLEDGE); });
+                _scheduler.Schedule(41s, [this](TaskContext) { Talk(1); });
+                break;
+            default:
+                break;
+        }
+    }
+
+    void MovementInform(uint32 type, uint32 /*pointId*/) override
+    {
+        if (type == POINT_MOTION_TYPE)
+            if (Creature* darius = me->FindNearestCreature(NPC_DARIUS, 25.0f))
+                me->SetFacingToObject(darius);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+    }
+
+private:
+    void DariusTalk(uint8 line)
+    {
+        if (Creature* darius = me->FindNearestCreature(NPC_DARIUS, 25.0f))
+            darius->AI()->Talk(line, me);
+    }
+
+    TaskScheduler _scheduler;
+};
+
 // 24438 - Exodus. The carriage rides in the back of the harness. The player
 // and the evacuees occupy its seats, leaving the front two for the horses.
 enum Exodus
@@ -670,6 +746,7 @@ void AddSC_gilneas_chapter_3()
     RegisterCreatureAI(npc_gilneas_stout_mountain_horse);
     RegisterSpellScript(spell_gilneas_summon_carriage);
     RegisterCreatureAI(npc_gilneas_dark_scout);
+    RegisterCreatureAI(npc_gilneas_taldoren_reunion);
     RegisterSpellScript(spell_gilneas_king_observatory);
     RegisterSpellScript(spell_gilneas_alas_gilneas);
     RegisterSpellScript(spell_gilneas_belysras_talisman);
