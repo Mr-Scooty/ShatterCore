@@ -55,8 +55,7 @@ struct npc_deadmines_defias_watcher : public ScriptedAI
     void JustEngagedWith(Unit* /*who*/) override
     {
         _events.ScheduleEvent(EVENT_CLEAVE, 3s + 500ms);
-        if (!IsHeroic())
-            _events.ScheduleEvent(EVENT_SPECIAL_ABILITY, 7s, 10s);
+        _events.ScheduleEvent(EVENT_SPECIAL_ABILITY, 7s, 10s);
     }
 
     void Reset() override
@@ -66,8 +65,7 @@ struct npc_deadmines_defias_watcher : public ScriptedAI
             return;
 
         me->SetFullHealth();
-        if (!IsHeroic())
-            me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
     }
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
@@ -84,11 +82,8 @@ struct npc_deadmines_defias_watcher : public ScriptedAI
             me->InterruptNonMeleeSpells(true);
             DoCastSelf(SPELL_ON_FIRE, true);
             DoCastAOE(SPELL_ENERGIZE, true);
-            if (!IsHeroic())
-            {
-                me->SetPower(POWER_ENERGY, 0);
-                me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
-            }
+            me->SetPower(POWER_ENERGY, 0);
+            me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
         }
     }
 

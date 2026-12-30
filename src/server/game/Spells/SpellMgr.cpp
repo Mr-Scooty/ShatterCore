@@ -4314,6 +4314,12 @@ void SpellMgr::LoadSpellInfoCorrections()
         spellInfo->Effects[EFFECT_0].TargetARadiusEntry = sSpellRadiusStore.LookupEntry(EFFECT_RADIUS_100_YARDS);
     });
 
+    // Foe Reaper 5000 - Reaper Strike, Harvest and the pilot's Reaper Strike.
+    ApplySpellFix({ 88490, 91717, 88501, 91719, 91723, 91734 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->ConeAngle = 60.0f;
+    });
+
     // "Captain" Cookie
     // Rotten Aura
     ApplySpellFix({

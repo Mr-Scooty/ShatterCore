@@ -15,6 +15,7 @@
 * with this program. If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include "CombatAI.h"
 #include "ObjectMgr.h"
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
@@ -27,7 +28,7 @@
 #include "Map.h"
 #include "deadmines.h"
 
-namespace Deadmines::ForeReaper5000
+namespace Deadmines::FoeReaper5000
 {
 enum Texts
 {
@@ -72,10 +73,13 @@ enum Spells
     SPELL_FIXATE_TARGETING              = 91831,
 
     // Player
+    SPELL_FIXATE                        = 91830,
     SPELL_FIXATE_TAUNT                  = 91829
 };
 
-uint32 randomSlagSpells[] =
+uint32 const WorldStatePrototypeProdigy = 5718;
+
+uint32 const randomSlagSpells[] =
 {
     SPELL_SUMMON_MOLTEN_SLAG_1,
     SPELL_SUMMON_MOLTEN_SLAG_2,
@@ -145,16 +149,13 @@ class boss_foe_reaper_5000 : public CreatureScript
                     events.SetPhase(PHASE_INTRO);
                     // Start with empty batteries. Each of the four
                     // shutdowns supplies 25% via Energize (89132).
-                    if (!IsHeroic())
-                        me->SetPower(POWER_ENERGY, 0);
+                    me->SetPower(POWER_ENERGY, 0);
                 }
                 else
                 {
                     me->RemoveAurasDueToSpell(SPELL_OFF_LINE);
-                    {
-                        DoCast(me, SPELL_RED_EYES, true);
-                        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_STUNNED | UNIT_FLAG_IMMUNE_TO_PC);
-                    }
+                    DoCastSelf(SPELL_RED_EYES, true);
+                    me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_STUNNED | UNIT_FLAG_IMMUNE_TO_PC);
                 }
             }
 
@@ -167,6 +168,9 @@ class boss_foe_reaper_5000 : public CreatureScript
                 events.ScheduleEvent(EVENT_ACQUIRING_TARGET, Seconds(35));
                 if (IsHeroic())
                 {
+                    if (Creature* prototype = instance->GetCreature(DATA_PROTOTYPE_REAPER); !prototype || !prototype->IsAlive() || prototype->HealthBelowPct(90))
+                        instance->DoUpdateWorldState(WorldStatePrototypeProdigy, 1);
+
                     events.ScheduleEvent(EVENT_ANNOUNCE_DISRUPTING_FOUNDRY, Seconds(4));
                     events.ScheduleEvent(EVENT_ANNOUNCE_MOLTEN_SLAG, Seconds(6) + Milliseconds(400));
                     events.ScheduleEvent(EVENT_SUMMON_MOLTEN_SLAG, Seconds(17));
@@ -179,6 +183,7 @@ class boss_foe_reaper_5000 : public CreatureScript
                 Talk(SAY_DEATH);
                 summons.DespawnAll();
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+                instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_FIXATE);
                 if (IsHeroic())
                     if (Creature* prototypeReaper = instance->GetCreature(DATA_PROTOTYPE_REAPER))
                         prototypeReaper->DespawnOrUnsummon(0);
@@ -195,6 +200,7 @@ class boss_foe_reaper_5000 : public CreatureScript
                 _EnterEvadeMode();
                 summons.DespawnAll();
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+                instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_FIXATE);
                 if (IsHeroic())
                     if (Creature* prototypeReaper = instance->GetCreature(DATA_PROTOTYPE_REAPER))
                         prototypeReaper->DespawnOrUnsummon(0, Seconds(30));
@@ -307,9 +313,8 @@ class boss_foe_reaper_5000 : public CreatureScript
                             break;
                         case EVENT_SUMMON_MOLTEN_SLAG:
                         {
-                            uint8 i = RAND(0, 3);
                             if (Creature* bunny = me->FindNearestCreature(NPC_GENERAL_PURPOSE_DUMMY_JMF, 100.0f, true))
-                                bunny->CastSpell(bunny, randomSlagSpells[i], true);
+                                bunny->CastSpell(bunny, Trinity::Containers::SelectRandomContainerElement(randomSlagSpells), true);
                             events.Repeat(Seconds(21), Seconds(22));
                             break;
                         }
@@ -399,6 +404,27 @@ class boss_foe_reaper_5000 : public CreatureScript
         }
 };
 
+struct npc_foe_reaper_5000_prototype : public VehicleAI
+{
+    explicit npc_foe_reaper_5000_prototype(Creature* creature) : VehicleAI(creature) { }
+
+    void JustAppeared() override
+    {
+        // Vehicle installation fills the steam bar after Zero Power is applied.
+        me->SetPower(POWER_ENERGY, 0);
+        InstanceScript* instance = me->GetInstanceScript();
+        if (instance->GetBossState(DATA_FOE_REAPER_5000) != IN_PROGRESS)
+            instance->DoUpdateWorldState(WorldStatePrototypeProdigy, 0);
+    }
+
+    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
+    {
+        // A repair must not restore eligibility during this attempt.
+        if (me->HealthBelowPctDamaged(90, damage))
+            me->GetInstanceScript()->DoUpdateWorldState(WorldStatePrototypeProdigy, 1);
+    }
+};
+
 class npc_foe_reaper_5000_molten_slag : public CreatureScript
 {
     public:
@@ -446,7 +472,9 @@ class npc_foe_reaper_5000_molten_slag : public CreatureScript
                             break;
                     }
                 }
-                DoMeleeAttackIfReady();
+
+                if (UpdateVictim())
+                    DoMeleeAttackIfReady();
             }
         private:
             EventMap _events;
@@ -467,8 +495,11 @@ class spell_foe_reaper_5000_acquire_target : public SpellScriptLoader
         {
             void FilterTargets(std::list<WorldObject*>& targets)
             {
-                if (!GetCaster()->GetMap()->IsHeroic())
-                    targets.remove_if([](WorldObject const* target) { return !target->IsPlayer(); });
+                targets.remove_if([](WorldObject const* target)
+                {
+                    Player const* player = target->ToPlayer();
+                    return !player || !player->IsAlive() || player->GetVehicleBase();
+                });
 
                 if (targets.empty())
                     return;
@@ -583,8 +614,9 @@ class spell_foe_reaper_5000_fixate : public SpellScriptLoader
 void AddSC_boss_foe_reaper_5000()
 {
     using namespace Deadmines;
-    using namespace Deadmines::ForeReaper5000;
+    using namespace Deadmines::FoeReaper5000;
     new boss_foe_reaper_5000();
+    RegisterDeadminesCreatureAI(npc_foe_reaper_5000_prototype);
     new npc_foe_reaper_5000_molten_slag();
     new spell_foe_reaper_5000_acquire_target();
     new spell_foe_reaper_5000_fixate_targeting();
