@@ -18,6 +18,9 @@
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
 #include "deadmines.h"
+#include "GossipDef.h"
+#include "ObjectMgr.h"
+#include "QuestDef.h"
 #include "Spell.h"
 #include "Player.h"
 #include "WorldSession.h"
@@ -33,6 +36,40 @@
 
 namespace Deadmines
 {
+// Horatio calls over the Stormwind Communicator on entering each room.
+class at_deadmines_quest : public AreaTriggerScript
+{
+public:
+    at_deadmines_quest(char const* name, uint32 questId, uint32 bossId)
+        : AreaTriggerScript(name), _questId(questId), _bossId(bossId) { }
+
+    bool OnTrigger(Player* player, AreaTriggerEntry const* /*trigger*/) override
+    {
+        InstanceScript* instance = player->GetInstanceScript();
+        if (!player->IsAlive() || !instance || instance->GetBossState(_bossId) == DONE)
+            return false;
+
+        Quest const* quest = sObjectMgr->GetQuestTemplate(_questId);
+        if (!quest || !player->CanTakeQuest(quest, false) || !player->CanAddQuest(quest, true))
+            return false;
+
+        if (quest->IsAutoAccept())
+        {
+            player->AddQuestAndCheckCompletion(quest, player);
+            player->SetPopupQuestId(0);
+        }
+        else
+            player->SetPopupQuestId(_questId);
+
+        player->PlayerTalkClass->SendQuestGiverQuestDetails(quest, player->GetGUID(), true, quest->IsAutoAccept());
+        return true;
+    }
+
+private:
+    uint32 const _questId;
+    uint32 const _bossId;
+};
+
 enum DefiasWatcher
 {
     SPELL_ON_FIRE           = 91737,
@@ -754,6 +791,9 @@ class spell_deadmines_bloodbath : public SpellScriptLoader
 void AddSC_deadmines()
 {
     using namespace Deadmines;
+    new at_deadmines_quest("at_deadmines_the_carpenter", 27758, DATA_HELIX_GEARBREAKER);
+    new at_deadmines_quest("at_deadmines_the_machination", 27781, DATA_FOE_REAPER_5000);
+    new at_deadmines_quest("at_deadmines_the_admiral", 27785, DATA_ADMIRAL_RIPSNARL);
     RegisterDeadminesCreatureAI(npc_deadmines_defias_watcher);
     new npc_deadmines_vanessas_trap_bunny();
     new npc_deadmines_steam_valve();
