@@ -233,6 +233,7 @@ struct boss_corla_herald_of_twilight : public BossAI
     void Reset() override
     {
         _Reset();
+        me->MakeInterruptable(false);
         _killedZealots = 0;
         events.SetPhase(PHASE_OUT_OF_COMBAT);
         events.ScheduleEvent(EVENT_DRAIN_ESSENSE, 1ms, 0, PHASE_OUT_OF_COMBAT);
@@ -338,7 +339,8 @@ struct boss_corla_herald_of_twilight : public BossAI
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, NonTankTargetSelector(me)))
                     {
                         me->MakeInterruptable(true);
-                        DoCast(target, SPELL_DARK_COMMAND);
+                        if (DoCast(target, SPELL_DARK_COMMAND) != SPELL_CAST_OK)
+                            me->MakeInterruptable(false);
                     }
                     events.Repeat(25s);
                     break;
