@@ -37,7 +37,6 @@ enum Texts
 enum Events
 {
     EVENT_SMOKE_BOMB = 1,
-    EVENT_EJECT_ALL_PASSENGERS,
     EVENT_FERAL_SPIRIT_LINK,
     EVENT_PARALYTIC_VENOM
 };
@@ -45,8 +44,6 @@ enum Events
 enum Spells
 {
     SPELL_SMOKE_BOMB                    = 84768,
-    SPELL_GENERIC_EJECT_ALL_PASSENGERS  = 79737,
-    SPELL_RIDE_VEHICLE                  = 93970,
     SPELL_SLIPSTREAM                    = 85016,
     SPELL_FERAL_SPIRIT_LINK             = 84237,
     SPELL_PARALYTIC_VENOM               = 84125
@@ -238,39 +235,19 @@ struct npc_lct_wind_tunnel_landing_zone : public ScriptedAI
         if (apply)
         {
             who->SetDisableGravity(true, true);
-            if (IsHeroic())
-                _events.ScheduleEvent(EVENT_EJECT_ALL_PASSENGERS, 1s + 500ms);
-            else
-                who->m_Events.AddEventAtOffset([who, landing = me->GetGUID()]
-                {
-                    if (Unit* vehicle = who->GetVehicleBase())
-                        if (vehicle->GetGUID() == landing)
-                            who->ExitVehicle();
-                }, 1s + 500ms);
+            who->m_Events.AddEventAtOffset([who, landing = me->GetGUID()]
+            {
+                if (Unit* vehicle = who->GetVehicleBase())
+                    if (vehicle->GetGUID() == landing)
+                        who->ExitVehicle();
+            }, 1s + 500ms);
         }
         else
-            who->SetDisableGravity(false, true);
-    }
-
-    void UpdateAI(uint32 diff) override
-    {
-        _events.Update(diff);
-
-        while (uint32 eventId = _events.ExecuteEvent())
         {
-            switch (eventId)
-            {
-                case EVENT_EJECT_ALL_PASSENGERS:
-                    DoCast(me, SPELL_GENERIC_EJECT_ALL_PASSENGERS);
-                    break;
-                default:
-                    break;
-            }
+            who->SetDisableGravity(false, true);
+            DismountAtGround(who, me->GetPosition());
         }
     }
-
-private:
-    EventMap _events;
 };
 
 class SlipstreamEvent : public BasicEvent
@@ -281,7 +258,7 @@ class SlipstreamEvent : public BasicEvent
         bool Execute(uint64 /*time*/, uint32 /*diff*/) override
         {
             if (Creature* windtunnel = ObjectAccessor::GetCreature(*_owner, _windTunnelGUID))
-                if (windtunnel->GetMap()->IsHeroic() || _owner->GetVehicleBase() == windtunnel)
+                if (_owner->GetVehicleBase() == windtunnel)
                     windtunnel->CastSpell(_owner, SPELL_SLIPSTREAM);
             return true;
         }
@@ -326,15 +303,14 @@ struct npc_lct_wind_tunnel : public ScriptedAI
             who->m_Events.AddEvent(new SlipstreamEvent(who, me->GetGUID()), who->m_Events.CalculateTime(500));
             // A missing destination or interrupted transfer must not strand
             // a rider in the first vehicle with gravity disabled.
-            if (!IsHeroic())
-                who->m_Events.AddEventAtOffset([who, source = me->GetGUID()]
-                {
-                    if (Unit* vehicle = who->GetVehicleBase())
-                        if (vehicle->GetGUID() == source)
-                            who->ExitVehicle();
-                }, 5s);
+            who->m_Events.AddEventAtOffset([who, source = me->GetGUID()]
+            {
+                if (Unit* vehicle = who->GetVehicleBase())
+                    if (vehicle->GetGUID() == source)
+                        who->ExitVehicle();
+            }, 5s);
         }
-        else if (!IsHeroic())
+        else
         {
             who->RemoveAurasDueToSpell(SPELL_SLIPSTREAM, me->GetGUID());
             who->SetDisableGravity(false, true);
