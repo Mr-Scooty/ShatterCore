@@ -1718,6 +1718,7 @@ enum TrainingDummy
     NPC_TARGET_DUMMY                           = 2673,
     NPC_SPELL_PRACTICE_CREDIT                  = 44175,
     NPC_LEARN_JUDGEMENT_CREDIT                 = 44420,
+    QUEST_WAYS_OF_THE_LIGHT                    = 10069,
     QUEST_THE_POWER_OF_THE_LIGHT_ANVILMAR      = 24528,
     QUEST_THE_POWER_OF_THE_LIGHT_NORTHSHIRE    = 26918,
     QUEST_THE_LIGHTS_POWER                     = 26966,
@@ -1767,7 +1768,8 @@ struct npc_training_dummy : NullCreatureAI
                     // These lessons track learning Judgement separately from practising it.
                     // The trainer can teach it before the player accepts the lesson.
                     if (spell->Id == SPELL_JUDGEMENT && player->HasSpell(SPELL_JUDGEMENT) &&
-                        (player->GetQuestStatus(QUEST_THE_POWER_OF_THE_LIGHT_ANVILMAR) == QUEST_STATUS_INCOMPLETE ||
+                        (player->GetQuestStatus(QUEST_WAYS_OF_THE_LIGHT) == QUEST_STATUS_INCOMPLETE ||
+                         player->GetQuestStatus(QUEST_THE_POWER_OF_THE_LIGHT_ANVILMAR) == QUEST_STATUS_INCOMPLETE ||
                          player->GetQuestStatus(QUEST_THE_POWER_OF_THE_LIGHT_NORTHSHIRE) == QUEST_STATUS_INCOMPLETE ||
                          player->GetQuestStatus(QUEST_THE_LIGHTS_POWER) == QUEST_STATUS_INCOMPLETE ||
                          player->GetQuestStatus(QUEST_THE_WAY_OF_THE_SUNWALKERS) == QUEST_STATUS_INCOMPLETE))
