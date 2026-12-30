@@ -75,10 +75,14 @@ public:
             switch (waypointId)
             {
                 case 0:
-                    me->SetUInt32Value(UNIT_FIELD_BYTES_1, 0);
-                    if (GameObject* Cage = me->FindNearestGameObject(GO_CAGE, 20))
-                        Cage->SetGoState(GO_STATE_ACTIVE);
+                    me->SetStandState(UNIT_STAND_STATE_STAND);
+                    if (GameObject* cage = me->FindNearestGameObject(GO_CAGE, 10.0f))
+                        cage->SetGoState(GO_STATE_ACTIVE);
                     Talk(SAY_START, player);
+                    break;
+                case 1:
+                    if (GameObject* cage = me->FindNearestGameObject(GO_CAGE, 10.0f))
+                        cage->SetGoState(GO_STATE_READY);
                     break;
                 case 5:
                     Talk(SAY_PROGRESS1, player);
@@ -88,23 +92,20 @@ public:
                     me->SetFacingTo(4.762841f);
                     break;
                 case 18:
+                    Talk(SAY_PROGRESS3, player);
+                    if (Creature* headhunter = me->SummonCreature(NPC_MUMMIFIED_HEADHUNTER, 7627.084f, -7532.538f, 152.129f, 1.0827f, TEMPSUMMON_TIMED_DESPAWN_OUT_OF_COMBAT, 60000))
                     {
-                        Talk(SAY_PROGRESS3, player);
-                        Creature* Summ1 = me->SummonCreature(NPC_MUMMIFIED_HEADHUNTER, 7627.083984f, -7532.538086f, 152.128616f, 1.082733f, TEMPSUMMON_DEAD_DESPAWN, 0);
-                        Creature* Summ2 = me->SummonCreature(NPC_SHADOWPINE_ORACLE, 7620.432129f, -7532.550293f, 152.454865f, 0.827478f, TEMPSUMMON_DEAD_DESPAWN, 0);
-                        if (Summ1 && Summ2)
-                        {
-                            Summ1->Attack(me, true);
-                            Summ2->Attack(player, true);
-                        }
-                        AttackStart(Summ1);
+                        headhunter->AI()->AttackStart(me);
+                        AttackStart(headhunter);
                     }
+                    if (Creature* oracle = me->SummonCreature(NPC_SHADOWPINE_ORACLE, 7620.432f, -7532.550f, 152.455f, 0.8275f, TEMPSUMMON_TIMED_DESPAWN_OUT_OF_COMBAT, 60000))
+                        oracle->AI()->AttackStart(player);
                     break;
                 case 19:
-                    me->SetWalk(false);
+                    SetRun(true);
                     break;
                 case 25:
-                    me->SetWalk(true);
+                    SetRun(false);
                     break;
                 case 30:
                     player->GroupEventHappens(QUEST_ESCAPE_FROM_THE_CATACOMBS, me);
@@ -116,17 +117,19 @@ public:
                 case 33:
                     me->SetFacingTo(5.858011f);
                     Talk(SAY_END2, player);
-                    Creature* CaptainHelios = me->FindNearestCreature(NPC_CAPTAIN_HELIOS, 50);
-                    if (CaptainHelios)
-                        CaptainHelios->AI()->Talk(SAY_CAPTAIN_ANSWER, player);
+                    break;
+                case 34:
+                    // The escort path pauses for Lilatha's report at point 33.
+                    if (Creature* captain = me->FindNearestCreature(NPC_CAPTAIN_HELIOS, 50.0f))
+                        captain->AI()->Talk(SAY_CAPTAIN_ANSWER, player);
                     break;
             }
         }
 
         void Reset() override
         {
-            if (GameObject* Cage = me->FindNearestGameObject(GO_CAGE, 20))
-                Cage->SetGoState(GO_STATE_READY);
+            if (GameObject* cage = me->FindNearestGameObject(GO_CAGE, 10.0f))
+                cage->SetGoState(GO_STATE_READY);
         }
 
         void QuestAccept(Player* player, Quest const* quest) override
@@ -134,7 +137,7 @@ public:
             if (quest->GetQuestId() == QUEST_ESCAPE_FROM_THE_CATACOMBS)
             {
                 me->SetFaction(FACTION_ESCORTEE_N_NEUTRAL_PASSIVE);
-                Start(true, false, player->GetGUID());
+                Start(true, false, player->GetGUID(), quest);
             }
         }
     };
