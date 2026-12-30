@@ -1562,7 +1562,7 @@ void World::LoadConfigSettings(bool reload)
     m_int_configs[CONFIG_GUILD_UNDELETABLE_LEVEL] = sConfigMgr->GetIntDefault("Guild.UndeletableLevel", 4);
     rate_values[RATE_XP_QUEST_GUILD_MODIFIER] = sConfigMgr->GetFloatDefault("Guild.XPQuestModifier", 0.25f);
     rate_values[RATE_XP_BASEKILL_GUILD_MODIFIER] = sConfigMgr->GetFloatDefault("Guild.XPBaseKillModifier", 4.0f);
-    rate_values[RATE_XP_HEROIC_DUNGEON_GUILD_MODIFIER] = sConfigMgr->GetFloatDefault("Guild.XPHeroicDungeonModifier", 1.25f);
+    rate_values[RATE_XP_HEROIC_DUNGEON_GUILD_MODIFIER] = sConfigMgr->GetFloatDefault("Guild.XPHeroicDungeonModifier", 1.5f);
     rate_values[RATE_XP_HEROIC_RAID_GUILD_MODIFIER] = sConfigMgr->GetFloatDefault("Guild.XPHeroicRaidModifier", 1.0f);
     rate_values[RATE_XP_HONOR_EARNED_GUILD_MODIFIER] = sConfigMgr->GetFloatDefault("Guild.XPHonorEarnedModifier", 10.0f);
     m_int_configs[CONFIG_GUILD_XP_REWARD_ARENA] = sConfigMgr->GetIntDefault("Guild.XPRewardInArena", 138800);

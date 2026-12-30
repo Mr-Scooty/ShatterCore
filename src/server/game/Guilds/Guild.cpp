@@ -3827,8 +3827,11 @@ void Guild::CompleteChallenge(uint8 challengeType, Player* source)
         return;
 
     _currChallengeCount[challengeType]++;
-    uint64 gold = GetLevel() >= sWorld->getIntConfig(CONFIG_GUILD_MAX_LEVEL) ? _challengeGoldMaxLevel[challengeType] : _challengeGold[challengeType];
-    uint32 xp = GetLevel() >= sWorld->getIntConfig(CONFIG_GUILD_MAX_LEVEL) ? _challengeXp[challengeType] : 0;
+    bool const maxLevel = GetLevel() >= sWorld->getIntConfig(CONFIG_GUILD_MAX_LEVEL);
+    uint32 const xp = maxLevel ? 0 : _challengeXp[challengeType];
+    uint32 gold = 0;
+    if (GetLevel() >= 5) // Cash Flow, rank 1
+        gold = maxLevel ? _challengeGoldMaxLevel[challengeType] : _challengeGold[challengeType];
 
     WorldPackets::Guild::GuildChallengeCompleted completed;
 
@@ -3848,11 +3851,8 @@ void Guild::CompleteChallenge(uint8 challengeType, Player* source)
     SaveToDB(); // Save xp
 
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
-    uint64 money = gold * 10000;
-    if (money / 10000 != gold)
-        money = std::numeric_limits<uint64>::max();
-
-    _ModifyBankMoney(trans, money, true, false);
+    if (gold)
+        _ModifyBankMoney(trans, uint64(gold) * GOLD, true);
 
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_GUILD_CHALLENGE);
     stmt->setUInt32(0, _currChallengeCount[GUILD_CHALLENGE_TYPE_DUNGEON]);
@@ -3890,8 +3890,12 @@ void Guild::GiveXP(uint32 xp, Player* source, bool rewardedByChallenge)
     if (GetLevel() >= sWorld->getIntConfig(CONFIG_GUILD_MAX_LEVEL))
         xp = 0; // SMSG_GUILD_XP_GAIN is always sent, even for no gains
 
-    if (GetLevel() < GUILD_EXPERIENCE_UNCAPPED_LEVEL)
-        xp = std::min(xp, sWorld->getIntConfig(CONFIG_GUILD_DAILY_XP_CAP) - uint32(_todayExperience));
+    // Weekly challenge XP is earned on top of the daily allowance.
+    if (!rewardedByChallenge && GetLevel() < GUILD_EXPERIENCE_UNCAPPED_LEVEL)
+    {
+        uint32 const cap = sWorld->getIntConfig(CONFIG_GUILD_DAILY_XP_CAP);
+        xp = _todayExperience < cap ? std::min(xp, cap - uint32(_todayExperience)) : 0;
+    }
 
     _experience += xp;
 
@@ -3900,13 +3904,7 @@ void Guild::GiveXP(uint32 xp, Player* source, bool rewardedByChallenge)
     source->SendDirectMessage(&data);
 
     if (!rewardedByChallenge)
-    {
         _todayExperience += xp;
-
-        WorldPacket data(SMSG_GUILD_XP_GAIN, 8);
-        data << uint64(xp);
-        source->GetSession()->SendPacket(&data);
-    }
 
     if (Member* member = GetMember(source->GetGUID()))
         member->AddActivity(xp);

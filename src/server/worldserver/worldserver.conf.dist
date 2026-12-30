@@ -4051,7 +4051,7 @@ Guild.DailyXPCap = 7807500
 #
 #    Guild.XPBaseKillModifier
 #        Description: Multiplier for guild experience gained from killing dungeon bosses
-#        Default:     0.25
+#        Default:     4.0
 #
 
 Guild.XPBaseKillModifier = 4.0
@@ -4059,10 +4059,10 @@ Guild.XPBaseKillModifier = 4.0
 #
 #    Guild.XPHeroicDungeonModifier
 #        Description: Multiplier for guild additional experience gained from killing dungeon bosses on heroic difficulty
-#        Default:     1.25
+#        Default:     1.5
 #
 
-Guild.XPHeroicDungeonModifier = 1.25
+Guild.XPHeroicDungeonModifier = 1.5
 
 #
 #    Guild.XPHeroicRaidModifier
