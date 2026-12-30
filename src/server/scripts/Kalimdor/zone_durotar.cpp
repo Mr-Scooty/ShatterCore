@@ -19,6 +19,7 @@
 #include "CombatAI.h"
 #include "CreatureAIImpl.h"
 #include "GameObject.h"
+#include "GameObjectAI.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
@@ -377,6 +378,9 @@ struct npc_darkspear_voljin : public PassiveAI
             case 24775: case 24781: case 24787: case 26277:
                 StartVision(player);
                 break;
+            case QUEST_ANCIENT_ENEMY:
+                SpeakWithThrall();
+                break;
             default:
                 break;
         }
@@ -384,16 +388,61 @@ struct npc_darkspear_voljin : public PassiveAI
 
     bool GossipSelect(Player* player, uint32 menu, uint32 option) override
     {
-        if (menu != 11126 || option != 0)
+        if (menu != 11126 || option > 1)
             return false;
         CloseGossipMenuFor(player);
-        StartVision(player);
+        if (option == 0)
+            StartVision(player);
+        else if (player->GetQuestRewardStatus(QUEST_ANCIENT_ENEMY))
+            SpeakWithThrall();
         return true;
     }
 
     void UpdateAI(uint32 diff) override { _scheduler.Update(diff); }
 
 private:
+    void SpeakWithThrall()
+    {
+        if (_playing)
+            return;
+
+        _playing = true;
+        me->Say(38876, nullptr);
+        _scheduler.Schedule(6s, [this](TaskContext) { me->Say(38878, nullptr); });
+        _scheduler.Schedule(13s, [this](TaskContext) { me->Say(38877, nullptr); });
+        _scheduler.Schedule(19s, [this](TaskContext)
+        {
+            if (Creature* thrall = me->SummonCreature(38939, Position(-1321.6f, -5610.0f, 25.5f, 0.0f), TEMPSUMMON_TIMED_DESPAWN, 80s))
+            {
+                thrall->SetFacingToObject(me);
+                me->SetFacingToObject(thrall);
+            }
+        });
+        struct Speech { uint32 Text; bool Thrall; Seconds Duration; };
+        static constexpr Speech dialogue[] =
+        {
+            { 42871, true, 4s }, { 38880, false, 5s }, { 38879, true, 7s }, { 38882, false, 12s },
+            { 38881, true, 6s }, { 38883, true, 8s }, { 38884, true, 9s }, { 43775, true, 10s },
+            { 43776, true, 6s }, { 38885, false, 6s }, { 38888, true, 4s }, { 38887, false, 5s },
+            { 38889, false, 5s }, { 38890, false, 8s }, { 43777, false, 6s }, { 43778, false, 6s }
+        };
+        Seconds delay = 20s;
+        for (Speech const& line : dialogue)
+        {
+            _scheduler.Schedule(delay, [this, line](TaskContext)
+            {
+                if (Creature* actor = line.Thrall ? me->FindNearestCreature(38939, 20.0f) : me)
+                    actor->Say(line.Text, nullptr);
+            });
+            delay += line.Duration;
+        }
+        _scheduler.Schedule(delay, [this](TaskContext)
+        {
+            me->SetFacingTo(me->GetHomePosition().GetOrientation());
+            _playing = false;
+        });
+    }
+
     void SetVision(bool visible)
     {
         for (uint32 entry : { NPC_VISION_GARROSH, NPC_VISION_VOLJIN })
@@ -750,6 +799,374 @@ class spell_spitescale_territorial_fetish : public SpellScript
 
     ObjectGuid _flag;
 };
+
+enum SeaWitch
+{
+    NPC_VOLJIN_BATTLE       = 38225,
+    NPC_ZARJIRA             = 38306,
+    NPC_MANIFESTATION       = 38302,
+    NPC_VANIRA              = 38437,
+    NPC_ZUNI_BATTLE         = 38423,
+    NPC_SEA_FIRE            = 38542,
+    GO_FIRST_BRAZIER        = 202215,
+    SPELL_FIRE_OF_THE_SEAS  = 72250,
+    SPELL_FREEZING_TOUCH    = 73004,
+    SPELL_ENERGY_BEAM       = 73294,
+    SPELL_STAMP_OUT         = 73296,
+    SPELL_VANIRA_RECALL     = 73334
+};
+
+// Keep the encounter on Vol'jin so that the epilogue continues after Zar'jira dies.
+struct npc_voljin_sea_witch : public PassiveAI
+{
+    explicit npc_voljin_sea_witch(Creature* creature) : PassiveAI(creature), _summons(me) { }
+
+    bool GossipSelect(Player* player, uint32 menu, uint32 option) override
+    {
+        if (menu != 11020 || option != 0)
+            return false;
+
+        CloseGossipMenuFor(player);
+        if (player->GetQuestStatus(QUEST_ANCIENT_ENEMY) != QUEST_STATUS_INCOMPLETE)
+            return true;
+
+        if (_phase == Idle && Actor(NPC_ZARJIRA) && Actor(NPC_ZUNI_BATTLE) && Actor(NPC_VANIRA))
+        {
+            _phase = Intro;
+            me->setActive(true);
+            me->Yell(38318, player);
+            _scheduler.Schedule(7s, [this](TaskContext)
+            {
+                if (Creature* witch = Actor(NPC_ZARJIRA))
+                    witch->Yell(38294, nullptr);
+            });
+            _scheduler.Schedule(13s, [this](TaskContext)
+            {
+                Approach(me, -714.0f, -5587.0f);
+                Approach(Actor(NPC_VANIRA), -724.0f, -5596.0f);
+                Approach(Actor(NPC_ZUNI_BATTLE), -719.0f, -5599.0f);
+            });
+            _scheduler.Schedule(19s, [this](TaskContext)
+            {
+                _phase = Fighting;
+                if (Creature* witch = Actor(NPC_ZARJIRA))
+                    witch->SetImmuneToAll(false);
+            });
+            _scheduler.Schedule(24s, [this](TaskContext)
+            {
+                if (Creature* vanira = Actor(NPC_VANIRA))
+                    vanira->Yell(38826, nullptr);
+                for (float x : { -717.0f, -726.0f })
+                    if (Creature* spirit = me->SummonCreature(NPC_MANIFESTATION, Position(x, -5591.0f, 25.6f, 0.0f), TEMPSUMMON_TIMED_OR_DEAD_DESPAWN, 60s))
+                    {
+                        _summons.Summon(spirit);
+                        if (Player* target = Participant())
+                            spirit->AI()->AttackStart(target);
+                    }
+            });
+            _scheduler.Schedule(32s, [this](TaskContext)
+            {
+                _phase = Fires;
+                Freeze(Actor(NPC_ZUNI_BATTLE));
+                Ignite(true);
+                me->Yell(38825, nullptr);
+            });
+        }
+
+        if (_phase != Idle && _phase != Finished)
+            player->KilledMonsterCredit(NPC_VOLJIN_BATTLE);
+        return true;
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (_phase != Fires || action < GO_FIRST_BRAZIER || action >= GO_FIRST_BRAZIER + 3)
+            return;
+
+        ObjectGuid& guid = _fires[action - GO_FIRST_BRAZIER];
+        if (guid.IsEmpty())
+            return;
+        if (Creature* fire = ObjectAccessor::GetCreature(*me, guid))
+            fire->DespawnOrUnsummon();
+        guid.Clear();
+
+        uint32 remaining = 0;
+        for (ObjectGuid const& fire : _fires)
+            if (!fire.IsEmpty())
+                ++remaining;
+
+        if (remaining)
+        {
+            if (Creature* witch = Actor(NPC_ZARJIRA))
+                witch->Yell(remaining == 2 ? 38821 : 38819, nullptr);
+            return;
+        }
+
+        Thaw();
+        _phase = Weakened;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_phase == Idle)
+            return;
+
+        _scheduler.Update(diff);
+        if (_phase == Idle || _phase == Finished)
+            return;
+
+        _elapsed += diff;
+        if (_tick > diff)
+        {
+            _tick -= diff;
+            return;
+        }
+
+        _tick = 2000;
+        Creature* witch = Actor(NPC_ZARJIRA);
+        if (!witch || !Participant() || _elapsed >= 300000)
+        {
+            EndBattle();
+            return;
+        }
+
+        if (_phase != Fighting && _phase != Weakened && _phase != FinalBlow)
+            return;
+
+        me->SetFacingToObject(witch);
+        me->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK1H);
+        witch->SetFacingToObject(me);
+        witch->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK_UNARMED);
+        // Vol'jin is level 83 and the witch is level 5. Scale his blows so
+        // that the player can fight the spirits and both freezes can play.
+        if (_phase == FinalBlow)
+        {
+            _phase = Finished;
+            witch->SetUnkillable(false);
+            Unit::Kill(me, witch);
+            Victory();
+            return;
+        }
+
+        Unit::DealDamage(me, witch, witch->CountPctFromMaxHealth(6));
+        if (_phase == Weakened && witch->HealthBelowPct(20))
+            ZuniSacrifice();
+    }
+
+private:
+    enum Stage { Idle, Intro, Fighting, Fires, Weakened, Sacrifice, FinalBlow, Finished };
+
+    Creature* Actor(uint32 entry) const { return me->FindNearestCreature(entry, 85.0f); }
+
+    Player* Participant() const
+    {
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, 85.0f);
+        for (Player* player : players)
+            if (player->IsAlive() && player->GetQuestStatus(QUEST_ANCIENT_ENEMY) == QUEST_STATUS_INCOMPLETE)
+                return player;
+        return nullptr;
+    }
+
+    static void Approach(Creature* actor, float x, float y)
+    {
+        if (actor)
+        {
+            actor->SetWalk(false);
+            actor->GetMotionMaster()->MovePoint(1, x, y, 25.5f, false);
+        }
+    }
+
+    void Freeze(Creature* actor)
+    {
+        if (actor)
+            if (Creature* witch = Actor(NPC_ZARJIRA))
+                witch->AddAura(SPELL_FREEZING_TOUCH, actor);
+    }
+
+    void Ignite(bool clickable)
+    {
+        if (Creature* witch = Actor(NPC_ZARJIRA))
+            witch->SetImmuneToAll(true, true);
+        Freeze(Actor(NPC_VANIRA));
+        for (uint32 i = 0; i < 3; ++i)
+            if (GameObject* brazier = me->FindNearestGameObject(GO_FIRST_BRAZIER + i, 80.0f))
+                if (Creature* fire = me->SummonCreature(NPC_SEA_FIRE, *brazier, TEMPSUMMON_MANUAL_DESPAWN))
+                {
+                    _summons.Summon(fire);
+                    _fires[i] = fire->GetGUID();
+                    fire->SetImmuneToAll(true);
+                    if (!clickable)
+                        fire->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+                    fire->CastSpell(fire, SPELL_FIRE_OF_THE_SEAS, true);
+                    fire->CastSpell(fire, SPELL_ENERGY_BEAM, true);
+                }
+    }
+
+    void Thaw()
+    {
+        for (Creature* ally : { me, Actor(NPC_VANIRA), Actor(NPC_ZUNI_BATTLE) })
+            if (ally)
+                ally->RemoveAurasDueToSpell(SPELL_FREEZING_TOUCH);
+        if (Creature* witch = Actor(NPC_ZARJIRA))
+        {
+            witch->RemoveAurasDueToSpell(SPELL_ENERGY_BEAM);
+            witch->SetImmuneToAll(false);
+        }
+    }
+
+    void ZuniSacrifice()
+    {
+        _phase = Sacrifice;
+        Freeze(me);
+        Ignite(false);
+        if (Creature* zuni = Actor(NPC_ZUNI_BATTLE))
+        {
+            zuni->Yell(39043, nullptr);
+            Approach(zuni, -709.0f, -5577.0f);
+        }
+        _scheduler.Schedule(3s, [this](TaskContext)
+        {
+            if (Creature* witch = Actor(NPC_ZARJIRA))
+                witch->Yell(39045, nullptr);
+        });
+        _scheduler.Schedule(5s, [this](TaskContext)
+        {
+            if (Creature* zuni = Actor(NPC_ZUNI_BATTLE))
+                zuni->SetStandState(UNIT_STAND_STATE_DEAD);
+            if (Creature* vanira = Actor(NPC_VANIRA))
+                vanira->Yell(39044, nullptr);
+            _summons.DespawnAll();
+            Thaw();
+            _phase = FinalBlow;
+        });
+    }
+
+    void Victory()
+    {
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, 85.0f);
+        for (Player* player : players)
+            if (player->GetQuestStatus(QUEST_ANCIENT_ENEMY) == QUEST_STATUS_INCOMPLETE)
+            {
+                player->KilledMonsterCredit(NPC_VOLJIN_BATTLE);
+                player->KilledMonsterCredit(NPC_ZARJIRA);
+            }
+
+        me->Say(38829, nullptr);
+        Approach(Actor(NPC_VANIRA), -710.0f, -5578.0f);
+        _scheduler.Schedule(5s, [this](TaskContext)
+        {
+            me->Say(38833, nullptr);
+            if (Creature* vanira = Actor(NPC_VANIRA))
+                vanira->SetStandState(UNIT_STAND_STATE_KNEEL);
+        });
+        _scheduler.Schedule(12s, [this](TaskContext) { me->Say(38834, nullptr); });
+        _scheduler.Schedule(17s, [this](TaskContext) { me->GetMotionMaster()->MoveTargetedHome(); });
+        Seconds delay = 18s;
+        for (uint32 line : { 38835, 38836, 38837 })
+        {
+            _scheduler.Schedule(delay, [this, line](TaskContext)
+            {
+                if (Creature* vanira = Actor(NPC_VANIRA))
+                    vanira->Say(line, nullptr);
+            });
+            delay += 6s;
+        }
+        _scheduler.Schedule(42s, [this](TaskContext) { EndBattle(); });
+    }
+
+    void EndBattle()
+    {
+        _scheduler.CancelAll();
+        _summons.DespawnAll();
+        _fires = {};
+        Thaw();
+        if (Creature* witch = Actor(NPC_ZARJIRA))
+        {
+            witch->SetImmuneToAll(true);
+            witch->CombatStop(true);
+            witch->SetFullHealth();
+        }
+        for (Creature* ally : { me, Actor(NPC_VANIRA), Actor(NPC_ZUNI_BATTLE) })
+            if (ally)
+            {
+                ally->SetStandState(UNIT_STAND_STATE_STAND);
+                ally->GetMotionMaster()->MoveTargetedHome();
+            }
+
+        me->setActive(false);
+        _phase = Idle;
+        _elapsed = 0;
+    }
+
+    Stage _phase = Idle;
+    uint32 _tick = 0;
+    uint32 _elapsed = 0;
+    std::array<ObjectGuid, 3> _fires;
+    SummonList _summons;
+    TaskScheduler _scheduler;
+};
+
+struct npc_zarjira : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void JustAppeared() override
+    {
+        me->SetUnkillable(true);
+        me->SetFullHealth();
+        me->SetImmuneToAll(true);
+    }
+
+    void JustDied(Unit*) override { me->DespawnOrUnsummon(5s, 40s); }
+};
+
+struct npc_fire_of_the_seas : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void SpellHit(WorldObject* caster, SpellInfo const* spell) override
+    {
+        if (spell->Id != SPELL_STAMP_OUT || !caster->IsPlayer() ||
+            caster->ToPlayer()->GetQuestStatus(QUEST_ANCIENT_ENEMY) != QUEST_STATUS_INCOMPLETE)
+            return;
+        if (Creature* leader = me->FindNearestCreature(NPC_VOLJIN_BATTLE, 80.0f))
+            for (uint32 i = 0; i < 3; ++i)
+                if (me->FindNearestGameObject(GO_FIRST_BRAZIER + i, 1.0f))
+                {
+                    leader->AI()->DoAction(GO_FIRST_BRAZIER + i);
+                    return;
+                }
+    }
+};
+
+struct go_spitescale_brazier : public GameObjectAI
+{
+    using GameObjectAI::GameObjectAI;
+
+    bool GossipHello(Player* player) override
+    {
+        if (player->GetQuestStatus(QUEST_ANCIENT_ENEMY) == QUEST_STATUS_INCOMPLETE)
+            if (Creature* fire = me->FindNearestCreature(NPC_SEA_FIRE, 1.0f))
+                player->CastSpell(fire, SPELL_STAMP_OUT, true);
+        return true;
+    }
+};
+
+struct npc_vanira_recall : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    bool GossipSelect(Player* player, uint32 menu, uint32 option) override
+    {
+        if (menu != 11107 || option != 0 || player->GetQuestStatus(QUEST_ANCIENT_ENEMY) != QUEST_STATUS_COMPLETE)
+            return false;
+        CloseGossipMenuFor(player);
+        me->CastSpell(player, SPELL_VANIRA_RECALL, true);
+        return true;
+    }
+};
 }
 
 void AddSC_durotar()
@@ -757,6 +1174,11 @@ void AddSC_durotar()
     using namespace Durotar;
     new spell_voodoo();
     RegisterSpellScript(spell_zuni_lvl_1_trigger_aura);
+    RegisterCreatureAI(npc_voljin_sea_witch);
+    RegisterCreatureAI(npc_zarjira);
+    RegisterCreatureAI(npc_fire_of_the_seas);
+    RegisterGameObjectAI(go_spitescale_brazier);
+    RegisterCreatureAI(npc_vanira_recall);
     RegisterCreatureAI(npc_lost_bloodtalon);
     RegisterSpellScript(spell_echo_isles_raptor_rope);
     RegisterCreatureAI(npc_echo_isles_swiftclaw);
