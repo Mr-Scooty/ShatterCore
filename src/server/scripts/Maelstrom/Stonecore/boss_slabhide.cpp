@@ -37,7 +37,7 @@ enum Spells
     SPELL_SAND_BLAST                = 80807,
     SPELL_STALACTITE_SUMMON         = 80656,
     SPELL_COOLDOWN_5S               = 95323,
-    SPELL_CRYSTAL_STORM_PERIODIC    = 92305,
+    SPELL_CRYSTAL_STORM_READY       = 92306,
     SPELL_CRYSTAL_STORM             = 92265,
 
     // Lava Fissure
@@ -46,6 +46,7 @@ enum Spells
 
     // Stalactite Trigger
     SPELL_STALACTITE_SUMMON_TRIGGER = 81028,
+    SPELL_STALACTITE_SUMMON_MISSILE = 80650,
     SPELL_STALACTITE_SHADE          = 80654,
     SPELL_STALACTITE_MISSILE        = 80643,
     SPELL_STALACTITE_MISSILE_HC     = 92653,
@@ -66,6 +67,7 @@ enum Events
     EVENT_SAND_BLAST,
     EVENT_AIR_PHASE,
     EVENT_LAND,
+    EVENT_CRYSTAL_STORM,
     EVENT_ATTACK,
 
     // Lava Fissure
@@ -100,7 +102,7 @@ Position const SlabhideLandPos = { 1282.7f, 1229.77f, 247.155f, 3.82227f };
 
 struct boss_slabhide : public BossAI
 {
-    boss_slabhide(Creature* creature) : BossAI(creature, DATA_SLABHIDE), _isFlying(false) { }
+    boss_slabhide(Creature* creature) : BossAI(creature, DATA_SLABHIDE) { }
 
     void InitializeAI() override
     {
@@ -119,12 +121,6 @@ struct boss_slabhide : public BossAI
         }
     }
 
-    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
-    {
-        if (IsHeroic() && _isFlying && damage >= me->GetHealth())
-            damage = me->GetHealth() - 1;
-    }
-
     void JustEngagedWith(Unit* who) override
     {
         BossAI::JustEngagedWith(who);
@@ -134,7 +130,7 @@ struct boss_slabhide : public BossAI
         events.ScheduleEvent(EVENT_HANDLE_ROCK_WALLS, 4s);
         events.ScheduleEvent(EVENT_LAVA_FISSURE, 6s, 8s);
         events.ScheduleEvent(EVENT_SAND_BLAST, 8s, 10s);
-        events.ScheduleEvent(EVENT_AIR_PHASE, IsHeroic() ? 10s : 12s + 500ms);
+        events.ScheduleEvent(EVENT_AIR_PHASE, 12s + 500ms);
     }
 
     void EnterEvadeMode(EvadeReason /*why*/) override
@@ -188,7 +184,6 @@ struct boss_slabhide : public BossAI
                 me->SetReactState(REACT_AGGRESSIVE);
                 break;
             case POINT_SLABHIDE_MIDDLE:
-                _isFlying = true;
                 me->GetMotionMaster()->MoveTakeoff(POINT_SLABHIDE_IN_AIR, SlabhideInAirPos);
                 break;
             case POINT_SLABHIDE_IN_AIR:
@@ -198,11 +193,10 @@ struct boss_slabhide : public BossAI
                 events.ScheduleEvent(EVENT_LAND, 8s);
                 break;
             case POINT_SLABHIDE_LAND:
-                _isFlying = false;
                 me->SetDisableGravity(false);
                 me->SetHover(false);
                 DoCastSelf(SPELL_COOLDOWN_5S);
-                events.ScheduleEvent(EVENT_ATTACK, 1s + 200ms);
+                events.ScheduleEvent(IsHeroic() ? EVENT_CRYSTAL_STORM : EVENT_ATTACK, 1s + 200ms);
                 break;
             default:
                 break;
@@ -248,12 +242,17 @@ struct boss_slabhide : public BossAI
                 case EVENT_LAND:
                     me->GetMotionMaster()->MoveLand(POINT_SLABHIDE_LAND, SlabhideMiddlePos);
                     break;
+                case EVENT_CRYSTAL_STORM:
+                    // Keep Slabhide in the middle so the cover stays between him
+                    // and the players throughout the 2.5s cast and 6s channel.
+                    DoCastSelf(SPELL_CRYSTAL_STORM_READY, true);
+                    DoCastSelf(SPELL_CRYSTAL_STORM);
+                    events.ScheduleEvent(EVENT_ATTACK, 8500ms);
+                    break;
                 case EVENT_ATTACK:
                     events.ScheduleEvent(EVENT_LAVA_FISSURE, 6s, 8s);
                     events.ScheduleEvent(EVENT_SAND_BLAST, 8s, 10s);
                     me->SetReactState(REACT_AGGRESSIVE);
-                    if (IsHeroic())
-                        DoCast(me, SPELL_CRYSTAL_STORM_PERIODIC);
                     break;
                 default:
                     break;
@@ -278,8 +277,6 @@ private:
         for (GameObject* go : listStalactite)
             go->Delete();
     }
-
-    bool _isFlying;
 };
 
 struct npc_slabhide_lava_fissure : public NullCreatureAI
@@ -371,6 +368,25 @@ class spell_slabhide_stalactite_summon : public SpellScript
 {
     void SetDest(SpellDestination& dest)
     {
+        // Scatter the boss volley across the floor. A ring at maximum
+        // range leaves no cover inside Crystal Storm.
+        if (GetSpellInfo()->Id == SPELL_STALACTITE_SUMMON_MISSILE)
+        {
+            Unit* caster = GetCaster();
+            float radius = GetSpellInfo()->Effects[EFFECT_0].CalcRadius(caster);
+            Position pos = caster->GetPosition();
+            for (uint8 attempt = 0; attempt < 5; ++attempt)
+            {
+                Position point = caster->GetRandomPoint(caster->GetPosition(), radius);
+                // Avoid placing the landing marker below the cavern floor.
+                if (std::abs(point.GetPositionZ() - SlabhideMiddlePos.GetPositionZ()) > 5.0f)
+                    continue;
+
+                pos.Relocate(point);
+                break;
+            }
+            dest.Relocate(pos);
+        }
         dest.RelocateOffset({ 0.0f, 0.0f, 55.0f, 0.0f });
     }
 
@@ -401,25 +417,6 @@ class spell_slabhide_stalactite_dest_relocation : public SpellScript
         OnDestinationTargetSelect.Register(&spell_slabhide_stalactite_dest_relocation::SetDest, EFFECT_0, TARGET_DEST_CASTER);
     }
 };
-
-class spell_slabhide_crystal_storm_periodic : public SpellScript
-{
-    bool Validate(SpellInfo const* /*spellInfo*/) override
-    {
-        return ValidateSpellInfo({ SPELL_CRYSTAL_STORM });
-    }
-
-    void HandleDummy(SpellEffIndex /*eff*/)
-    {
-        if (Unit* caster = GetCaster())
-            caster->CastSpell(caster, SPELL_CRYSTAL_STORM);
-    }
-
-    void Register() override
-    {
-        OnEffectHitTarget.Register(&spell_slabhide_crystal_storm_periodic::HandleDummy, EFFECT_0, SPELL_EFFECT_APPLY_AURA);
-    }
-};
 }
 
 void AddSC_boss_slabhide()
@@ -432,5 +429,4 @@ void AddSC_boss_slabhide()
     RegisterSpellScript(spell_slabhide_stalactite);
     RegisterSpellScript(spell_slabhide_stalactite_summon);
     RegisterSpellScript(spell_slabhide_stalactite_dest_relocation);
-    RegisterSpellScript(spell_slabhide_crystal_storm_periodic);
 }
