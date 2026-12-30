@@ -16,6 +16,8 @@
  */
 
 #include "ScriptMgr.h"
+#include "SpellInfo.h"
+#include "SpellScript.h"
 #include "QuestDef.h"
 #include "ScriptedGossip.h"
 #include "TaskScheduler.h"
@@ -683,6 +685,289 @@ private:
     TaskScheduler _scheduler;
     bool _celebrating = false;
 };
+
+enum Kharanos
+{
+    QUEST_FORCED_TO_WATCH       = 313,
+    QUEST_PUSHING_FORWARD       = 25792,
+    QUEST_STRIKE_FROM_ABOVE     = 25841,
+    QUEST_RAMS_ON_THE_LAM       = 25905,
+    NPC_DUNSTAN                 = 40991,
+    NPC_LEWIN                   = 40994,
+    NPC_VALGRUM                 = 41056,
+    NPC_OBSERVATION_BOT         = 41052,
+    NPC_CONSTRICTION_TOTEM      = 41202,
+    NPC_RETREAT_NORTH           = 41372,
+    NPC_RETREAT_SOUTH           = 41373,
+    NPC_RAM_RECOVERED           = 43064,
+    SPELL_BURNING               = 61171,
+    SPELL_BOMB_EXPLOSION        = 65779,
+    SPELL_LAUNCH_PERSONNEL      = 77393,
+    SPELL_VLD_PARACHUTE         = 77404,
+    SPELL_RECALL_RAM            = 80464
+};
+
+struct npc_grizzled_den_mountaineer : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    bool GossipSelect(Player* player, uint32 menu, uint32 option) override
+    {
+        if (option || menu < 11455 || menu > 11457)
+            return false;
+
+        CloseGossipMenuFor(player);
+        if (player->GetQuestStatus(QUEST_FORCED_TO_WATCH) != QUEST_STATUS_INCOMPLETE ||
+            player->GetReqKillOrCastCurrentCount(QUEST_FORCED_TO_WATCH, me->GetEntry()))
+            return true;
+
+        switch (me->GetEntry())
+        {
+            case NPC_DUNSTAN: me->Say(41005, player); break;
+            case NPC_LEWIN:   me->Say(41006, player); break;
+            case NPC_VALGRUM: me->Say(41008, player); break;
+            default: return false;
+        }
+
+        if (!me->FindNearestCreature(NPC_OBSERVATION_BOT, 6.0f))
+            me->SummonCreature(NPC_OBSERVATION_BOT, me->GetRandomNearPosition(2.0f), TEMPSUMMON_TIMED_DESPAWN, 30s);
+        player->KilledMonsterCredit(me->GetEntry());
+        return true;
+    }
+};
+
+// 77314 Burn Constriction Totem, 77488 Signal Flare
+class spell_dun_morogh_frostmane_objective : public SpellScript
+{
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        Player* player = GetCaster()->ToPlayer();
+        Creature* target = GetHitCreature();
+        if (!player || !target)
+            return;
+
+        switch (target->GetEntry())
+        {
+            case NPC_CONSTRICTION_TOTEM:
+                if (player->GetQuestStatus(QUEST_PUSHING_FORWARD) != QUEST_STATUS_INCOMPLETE || target->HasAura(SPELL_BURNING))
+                    return;
+                target->CastSpell(target, SPELL_BURNING, true);
+                target->DespawnOrUnsummon(2s, 30s);
+                break;
+            case NPC_RETREAT_NORTH:
+            case NPC_RETREAT_SOUTH:
+                if (player->GetQuestStatus(QUEST_STRIKE_FROM_ABOVE) != QUEST_STATUS_INCOMPLETE)
+                    return;
+                for (uint32 delay : { 1500, 2200, 2900 })
+                    target->m_Events.AddEventAtOffset([target] { target->CastSpell(target, SPELL_BOMB_EXPLOSION, true); }, Milliseconds(delay));
+                break;
+            default:
+                return;
+        }
+        player->KilledMonsterCredit(target->GetEntry());
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget.Register(&spell_dun_morogh_frostmane_objective::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
+// Both spells knock the caster away from itself. Use a single directed arc
+// from either platform to Slamp, keeping the DBC parachute timer and credit.
+class spell_dun_morogh_personnel_launcher : public SpellScript
+{
+    void HandleLaunch(SpellEffIndex effIndex)
+    {
+        Player* player = GetHitPlayer();
+        if (!player)
+            return;
+
+        PreventHitDefaultEffect(effIndex);
+        if (GetSpellInfo()->Id != SPELL_LAUNCH_PERSONNEL)
+            return;
+
+        Position const landing(-5691.5f, -920.0f, 398.4f, 4.0f);
+        player->GetMotionMaster()->MoveJump(landing, player->GetExactDist2d(landing) / 14.5f, 120.0f, EVENT_JUMP, true);
+        player->m_Events.AddEventAtOffset([player]
+        {
+            player->RemoveAurasDueToSpell(SPELL_VLD_PARACHUTE);
+            player->RemoveAurasDueToSpell(SPELL_LAUNCH_PERSONNEL);
+        }, 16s);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget.Register(&spell_dun_morogh_personnel_launcher::HandleLaunch, EFFECT_FIRST_FOUND, SPELL_EFFECT_KNOCK_BACK);
+    }
+};
+
+struct npc_amberstill_stolen_ram : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void Reset() override { _returning = false; }
+
+    void ReceiveEmote(Player* player, uint32 emote) override
+    {
+        if (_returning || emote != TEXT_EMOTE_WHISTLE || player->GetQuestStatus(QUEST_RAMS_ON_THE_LAM) != QUEST_STATUS_INCOMPLETE ||
+            !me->IsWithinDistInMap(player, 10.0f))
+            return;
+
+        _returning = true;
+        player->CastSpell(me, SPELL_RECALL_RAM, true);
+        player->KilledMonsterCredit(NPC_RAM_RECOVERED);
+        me->SetWalk(false);
+        me->GetMotionMaster()->MovePoint(1, -5550.0f, -1325.0f, 399.0f);
+        me->DespawnOrUnsummon(12s, 30s);
+    }
+
+private:
+    bool _returning = false;
+};
+
+enum Amberstill
+{
+    QUEST_RAID_NIGHT            = 25932,
+    NPC_RANCH_RAIDER            = 41603,
+    NPC_AMBERSTILL_RAM          = 41604,
+    NPC_RANCH_MOUNTAINEER       = 41611,
+    NPC_AMBERSTILL_RAID_CREDIT  = 42169,
+    SPELL_RAIDER_STEALTH        = 77780
+};
+
+struct npc_sergeant_flinthammer : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void QuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == QUEST_RAID_NIGHT)
+            BeginRaid(player);
+    }
+
+    void MoveInLineOfSight(Unit* who) override
+    {
+        // A player returning after a failed defense can restart it at the sergeant.
+        if (!_active && who->IsPlayer() && who->IsAlive() && me->IsWithinDistInMap(who, 12.0f) &&
+            who->ToPlayer()->GetQuestStatus(QUEST_RAID_NIGHT) == QUEST_STATUS_INCOMPLETE)
+            BeginRaid(who->ToPlayer());
+    }
+
+    void SummonedCreatureDies(Creature* summon, Unit* /*killer*/) override
+    {
+        if (!_active || summon->GetEntry() != NPC_RANCH_RAIDER || ++_dead != 4)
+            return;
+
+        _scheduler.CancelAll();
+        for (ObjectGuid const& guid : _raiders)
+            if (Creature* raider = ObjectAccessor::GetCreature(*me, guid))
+                if (raider->IsAlive())
+                {
+                    raider->SetReactState(REACT_PASSIVE);
+                    raider->CombatStop(true);
+                    raider->GetMotionMaster()->MovePoint(1, -5610.0f, -1280.0f, 391.7f);
+                    raider->DespawnOrUnsummon(8s);
+                }
+
+        me->Yell(41529);
+        std::list<Player*> participants;
+        me->GetPlayerListInGrid(participants, 65.0f);
+        for (Player* player : participants)
+            if (player->GetQuestStatus(QUEST_RAID_NIGHT) == QUEST_STATUS_INCOMPLETE)
+                player->KilledMonsterCredit(NPC_AMBERSTILL_RAID_CREDIT);
+        _scheduler.Schedule(10s, [this](TaskContext) { EndRaid(); });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+        if (UpdateVictim())
+            DoMeleeAttackIfReady();
+    }
+
+private:
+    Creature* Defender() const { return me->FindNearestCreature(NPC_RANCH_MOUNTAINEER, 30.0f); }
+
+    void BeginRaid(Player* player)
+    {
+        if (_active)
+            return;
+        _active = true;
+        _dead = 0;
+        me->Say(41525, player);
+        _scheduler.Schedule(3s, [this](TaskContext)
+        {
+            if (Creature* guard = Defender())
+                guard->Say(41521);
+        });
+        _scheduler.Schedule(5s, [this](TaskContext) { me->Say(41526); });
+        _scheduler.Schedule(9s, [this](TaskContext)
+        {
+            me->Say(41527);
+            for (int i = -2; i <= 2; ++i)
+            {
+                Position origin(-5565.0f, -1323.0f + i * 3.0f, 398.8f, 0.0f);
+                if (Creature* raider = me->SummonCreature(NPC_RANCH_RAIDER, origin, TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 120s))
+                {
+                    _raiders.push_back(raider->GetGUID());
+                    raider->SetReactState(REACT_PASSIVE);
+                    raider->SetImmuneToAll(true);
+                    raider->CastSpell(raider, SPELL_RAIDER_STEALTH, true);
+                    raider->GetMotionMaster()->MovePoint(1, -5548.0f, -1317.0f + i * 3.0f, 398.8f);
+                }
+            }
+            me->SummonCreature(NPC_AMBERSTILL_RAM, Position(-5547.0f, -1316.0f, 398.8f, 3.1f), TEMPSUMMON_TIMED_DESPAWN, 30s);
+        });
+        _scheduler.Schedule(12s, [this](TaskContext)
+        {
+            if (Creature* guard = Defender())
+                guard->Say(41522);
+        });
+        _scheduler.Schedule(15s, [this](TaskContext) { me->Yell(41528); });
+        _scheduler.Schedule(18s, [this](TaskContext)
+        {
+            if (Creature* guard = Defender())
+                guard->Yell(41523);
+        });
+        _scheduler.Schedule(20s, [this](TaskContext)
+        {
+            Creature* guard = Defender();
+            if (guard)
+                guard->Yell(41524);
+
+            bool shouted = false;
+            for (ObjectGuid const& guid : _raiders)
+                if (Creature* raider = ObjectAccessor::GetCreature(*me, guid))
+                {
+                    if (!shouted)
+                    {
+                        raider->Yell(41519);
+                        shouted = true;
+                    }
+                    raider->RemoveAurasDueToSpell(SPELL_RAIDER_STEALTH);
+                    raider->SetImmuneToAll(false);
+                    raider->SetReactState(REACT_AGGRESSIVE);
+                    raider->AI()->AttackStart(guard ? guard : me);
+                }
+        });
+        _scheduler.Schedule(110s, [this](TaskContext) { EndRaid(); });
+    }
+
+    void EndRaid()
+    {
+        _active = false;
+        for (ObjectGuid const& guid : _raiders)
+            if (Creature* raider = ObjectAccessor::GetCreature(*me, guid))
+                raider->DespawnOrUnsummon();
+        _raiders.clear();
+    }
+
+    TaskScheduler _scheduler;
+    std::vector<ObjectGuid> _raiders;
+    bool _active = false;
+    uint8 _dead = 0;
+};
 }
 
 void AddSC_dun_morogh()
@@ -690,6 +975,11 @@ void AddSC_dun_morogh()
     using namespace DunMorogh;
     new npc_frozen_mountaineer();
     new npc_sanitron_500();
+    RegisterCreatureAI(npc_sergeant_flinthammer);
+    RegisterCreatureAI(npc_grizzled_den_mountaineer);
+    RegisterSpellScript(spell_dun_morogh_frostmane_objective);
+    RegisterSpellScript(spell_dun_morogh_personnel_launcher);
+    RegisterCreatureAI(npc_amberstill_stolen_ram);
     RegisterCreatureAI(npc_brewnall_jarvi_shadowstep);
     RegisterCreatureAI(npc_iceflow_razlo_crushcog);
     RegisterCreatureAI(npc_iceflow_mekkatorque);
