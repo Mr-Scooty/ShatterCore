@@ -316,7 +316,7 @@ class spell_gilneas_prison_periodic_dummy : public SpellScript
 ## Quest 14159 - The Rebel Lord's Arsenal
 ######*/
 
-enum TheRebelLordsArsena
+enum TheRebelLordsArsenal
 {
     PHASE_ID_SUMMON         = 170,
     PHASE_ID_WOUND          = 171,
@@ -329,7 +329,7 @@ enum TheRebelLordsArsena
 
     EVENT_COSMETIC_ATTACK   = 1,
     EVENT_JUMP_TO_PLAYER,
-    EVENT_SHOOT_JOSIAH
+    POINT_JOSIAH_LANDING
 };
 
 static Position const JosiahJumpPos = { -1796.63f, 1427.73f, 12.4624f };
@@ -344,6 +344,22 @@ struct npc_josiah_avery : public PassiveAI
         PhasingHandler::AddPhase(me, PHASE_ID_WOUND, true);
         _playerGuid = summoner->GetGUID();
         _events.ScheduleEvent(EVENT_COSMETIC_ATTACK, 500ms);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != EFFECT_MOTION_TYPE || id != POINT_JOSIAH_LANDING || !me->IsAlive())
+            return;
+
+        if (Creature* lorna = me->FindNearestCreature(NPC_LORNA_CROWLEY, 30.0f, true))
+        {
+            // Summon Josiah creates a private worgen. Let Lorna target this one
+            // for the triggered shot without making it visible to other players.
+            ObjectGuid const owner = me->GetPrivateObjectOwner();
+            me->SetPrivateObjectOwner(lorna->GetGUID());
+            lorna->CastSpell(me, SPELL_SHOOT_INSTAKILL, true);
+            me->SetPrivateObjectOwner(owner);
+        }
     }
 
     void JustDied(Unit* /*killer*/) override
@@ -371,12 +387,7 @@ struct npc_josiah_avery : public PassiveAI
                     }
                     break;
                 case EVENT_JUMP_TO_PLAYER:
-                    me->GetMotionMaster()->MoveJump(JosiahJumpPos, 10.0f, 14.18636f);
-                    _events.ScheduleEvent(EVENT_SHOOT_JOSIAH, 500ms);
-                    break;
-                case EVENT_SHOOT_JOSIAH:
-                    if (Creature* lorna = me->FindNearestCreature(NPC_LORNA_CROWLEY, 30.0f, true))
-                        lorna->CastSpell(me, SPELL_SHOOT_INSTAKILL, true);
+                    me->GetMotionMaster()->MoveJump(JosiahJumpPos, 10.0f, 14.18636f, POINT_JOSIAH_LANDING);
                     break;
                 default:
                     break;

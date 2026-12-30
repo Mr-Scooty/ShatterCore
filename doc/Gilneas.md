@@ -35,7 +35,8 @@ Only one line should be available from the instructor handoff. Learn the ability
 | --- | --- | --- |
 | Merchant Square | 14078, 14091, 14093, 14094, 14098, 14099 | Knock on doors, let the residents run out, collect the supplies and finish the defense. Follow the class line above. |
 | Prison | 24930, 14157, 28850, 14154, 26129 | Stay on the roof with Crowley. Check for waves of runts and credit after about two minutes. |
-| The bite and the rescue | 14159, 14204, 14214, 14293, 14294 | Watch Josiah's attack. Use the mastiff to uncover lurkers. On Greymane's horse use Rescue Krennan near the tree and ride back to Godfrey. |
+| The bite | 14159, 14204 | Turn in The Rebel Lord's Arsenal. Check that Josiah bites you and leaps toward you. Lorna should shoot him as he lands, and his body should disappear after about five seconds. Check for Worgen Bite and accept From the Shadows from Lorna. Use the mastiff to uncover lurkers. |
+| The rescue | 14214, 14293, 14294 | On Greymane's horse use Rescue Krennan near the tree and ride back to Godfrey. |
 | Cathedral | 14212, 14218, 14221, 14222 | Throw torches during the ride, reach Tobias, use the cannon, and finish Last Stand. Watch for the movie and stocks scene. |
 | Duskhaven | 14375, 14313, 14320, 14321, 14336 | Speak to the king after the scene. Turn in at the crate, look for the assassin, and return through the invasion transition. |
 | Allen Farmstead | 14347, 14348, 14366, 14367, 14368, 14369, 14382, 14386 | Let Liam shoot the kegs, save all three children, kill the machinists and aim catapults at both ships. Use the whistle on Thyala. |
