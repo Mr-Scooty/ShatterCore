@@ -41,6 +41,7 @@ EndContentData */
 #include "Player.h"
 #include "ScriptedEscortAI.h"
 #include "ScriptedGossip.h"
+#include "SmartAI.h"
 #include "SpellAuraEffects.h"
 #include "SpellScript.h"
 #include "TemporarySummon.h"
@@ -837,6 +838,69 @@ struct go_bristlelimb_cage : GameObjectAI
         return true;
     }
 };
+
+// 17587 - A Hearty Thanks! Keep the youngling's SmartAI combat dialogue.
+struct npc_azuremyst_draenei_youngling : SmartAI
+{
+    using SmartAI::SmartAI;
+
+    void JustAppeared() override
+    {
+        SmartAI::JustAppeared();
+        _opponent.Clear();
+        _offerTimer = 0;
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER);
+    }
+
+    void SpellHit(WorldObject* caster, SpellInfo const* spell) override
+    {
+        SmartAI::SpellHit(caster, spell);
+
+        // All seven class versions of Gift of the Naaru share this family flag.
+        if (!caster->IsPlayer() || !(spell->SpellFamilyFlags[2] & 0x80000000) || me->IsFullHealth() || _offerTimer)
+            return;
+
+        if (Unit* victim = me->GetVictim())
+            if (victim->IsCreature() && !victim->IsControlledByPlayer())
+                _opponent = victim->GetGUID();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        SmartAI::UpdateAI(diff);
+
+        if (_offerTimer)
+        {
+            if (_offerTimer <= diff)
+            {
+                _offerTimer = 0;
+                me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER);
+            }
+            else
+                _offerTimer -= diff;
+        }
+
+        // The player may land the killing blow. A different creature dying
+        // nearby or the original opponent evading must not unlock the quest.
+        if (_opponent.IsEmpty())
+            return;
+
+        Creature* opponent = ObjectAccessor::GetCreature(*me, _opponent);
+        if (opponent && opponent->IsAlive() && me->IsInCombatWith(opponent))
+            return;
+
+        _opponent.Clear();
+        if (opponent && opponent->isDead() && me->IsAlive())
+        {
+            me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER);
+            _offerTimer = 60 * IN_MILLISECONDS;
+        }
+    }
+
+private:
+    ObjectGuid _opponent;
+    uint32 _offerTimer = 0;
+};
 }
 
 void AddSC_azuremyst_isle()
@@ -852,4 +916,5 @@ void AddSC_azuremyst_isle()
     RegisterSpellScript(spell_inoculate_nestlewood_owlkin);
     RegisterCreatureAI(npc_stillpine_captive);
     RegisterGameObjectAI(go_bristlelimb_cage);
+    RegisterCreatureAI(npc_azuremyst_draenei_youngling);
 }
