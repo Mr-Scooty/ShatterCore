@@ -26,8 +26,10 @@
 #include "CreatureAIImpl.h"
 #include "CreatureTextMgr.h"
 #include "GridNotifiersImpl.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
+#include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellScript.h"
 #include "Vehicle.h"
@@ -2468,7 +2470,7 @@ public:
 
     class spell_q28813_get_our_boys_back_dummy_SpellScript : public SpellScript
     {
-             bool Validate(SpellInfo const* /*spellInfo*/) override
+        bool Validate(SpellInfo const* /*spellInfo*/) override
         {
             return ValidateSpellInfo({ SPELL_RENEWED_LIFE });
         }
@@ -2477,11 +2479,14 @@ public:
         {
             Unit* caster = GetCaster();
 
-            if (Creature* injuredStormwindInfantry = caster->FindNearestCreature(NPC_INJURED_STORMWIND_INFANTRY, 5.0f, true))
-            {
-                injuredStormwindInfantry->SetCreatorGUID(caster->GetGUID());
-                injuredStormwindInfantry->CastSpell(injuredStormwindInfantry, SPELL_RENEWED_LIFE, true);
-            }
+            // The dummy effect targets the caster. Spellclick supplied the soldier as the original target.
+            Creature* soldier = ObjectAccessor::GetCreature(*caster, GetSpell()->m_targets.GetOrigUnitTargetGUID());
+            if (!soldier || soldier->GetEntry() != NPC_INJURED_STORMWIND_INFANTRY || !soldier->IsAlive() ||
+                !soldier->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK) || !caster->IsWithinDistInMap(soldier, INTERACTION_DISTANCE))
+                return;
+
+            soldier->SetCreatorGUID(caster->GetGUID());
+            soldier->CastSpell(soldier, SPELL_RENEWED_LIFE, true);
         }
 
         void Register() override
