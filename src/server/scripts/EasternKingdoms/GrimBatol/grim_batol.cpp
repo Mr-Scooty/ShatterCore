@@ -162,11 +162,10 @@ enum BatteredRedDrake
 
     SAY_WHISPER_BOMBARDMENT                 = 0,
     SAY_ANNOUNCE_BOMBARDMENT                = 1,
+    SAY_HELP_BROOD                          = 2,
 
     SPLINE_CHAIN_BOMBARDMENT                = 1,
     SPLINE_CHAIN_ESCAPE_BOMBARDMENT         = 2,
-    SPLINE_CHAIN_BOMBARDMENT_NORMAL         = 3,
-    SPLINE_CHAIN_ESCAPE_NORMAL              = 4,
 
     POINT_EJECT_PLAYER                      = 1
 };
@@ -177,14 +176,13 @@ struct npc_grim_batol_battered_red_drake: public VehicleAI
 
     void JustAppeared() override
     {
-        if (!me->GetMap()->IsHeroic() && _instance->GetData(DATA_BATTERED_RED_DRAKE_STATE) == STATE_FREED)
+        if (_instance->GetData(DATA_BATTERED_RED_DRAKE_STATE) == STATE_FREED)
         {
             FreeDrake();
             return;
         }
 
-        if (!me->GetMap()->IsHeroic())
-            me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
         me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
         DoCastSelf(SPELL_NET);
     }
@@ -193,8 +191,11 @@ struct npc_grim_batol_battered_red_drake: public VehicleAI
     {
         me->RemoveAurasDueToSpell(SPELL_NET);
         me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
-        if (!me->GetMap()->IsHeroic())
+        if (_instance->GetData(DATA_BATTERED_RED_DRAKE_STATE) == STATE_FREED)
             me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        else
+            Talk(SAY_HELP_BROOD);
+
         DoCastSelf(SPELL_BOMBING_RUN_PROTECTION_TRIGGER);
         me->SetDisableGravity(true, false, false);
     }
@@ -214,7 +215,7 @@ struct npc_grim_batol_battered_red_drake: public VehicleAI
         // Soften them Up counts kills made by a drake. The credit spells
         // target passenger zero and share credit with the nearby party.
         Creature* creature = victim->ToCreature();
-        if (me->GetMap()->IsHeroic() || !creature || !creature->GetSpawnId() || creature->IsDungeonBoss())
+        if (!creature || !creature->GetSpawnId() || creature->IsDungeonBoss())
             return;
 
         switch (creature->GetEntry())
@@ -316,12 +317,10 @@ struct npc_grim_batol_battered_red_drake: public VehicleAI
                     }
                     break;
                 case EVENT_FLY_BOMBARDMENT:
-                    me->GetMotionMaster()->MoveAlongSplineChain(POINT_EJECT_PLAYER,
-                        me->GetMap()->IsHeroic() ? SPLINE_CHAIN_BOMBARDMENT : SPLINE_CHAIN_BOMBARDMENT_NORMAL, false);
+                    me->GetMotionMaster()->MoveAlongSplineChain(POINT_EJECT_PLAYER, SPLINE_CHAIN_BOMBARDMENT, false);
                     break;
                 case EVENT_FLY_AWAY:
-                    me->GetMotionMaster()->MoveAlongSplineChain(0,
-                        me->GetMap()->IsHeroic() ? SPLINE_CHAIN_ESCAPE_BOMBARDMENT : SPLINE_CHAIN_ESCAPE_NORMAL, false);
+                    me->GetMotionMaster()->MoveAlongSplineChain(0, SPLINE_CHAIN_ESCAPE_BOMBARDMENT, false);
                     me->DespawnOrUnsummon(6s + 700ms);
                     break;
                 default:
