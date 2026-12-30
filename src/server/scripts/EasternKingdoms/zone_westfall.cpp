@@ -36,7 +36,10 @@ namespace Westfall
 enum WestfallQuest
 {
     QUEST_MURDER_WAS_THE_CASE_THAT_THEY_GAVE_ME = 26209,
-    QUEST_LOUS_PARTING_THOUGHTS                 = 26232
+    QUEST_LIVIN_THE_LIFE                       = 26228,
+    QUEST_LOUS_PARTING_THOUGHTS                = 26232,
+    QUEST_ITS_ALIVE                            = 26257,
+    QUEST_FEEDING_THE_HUNGRY                   = 26271
 };
 
 enum WestfallCreature
@@ -46,6 +49,8 @@ enum WestfallCreature
     NPC_WEST_PLAINS_DRIFTER           = 42391,
     NPC_TRANSIENT                     = 42383,
     NPC_THUG                          = 42387,
+    NPC_LOUS_HOUSE                    = 42500,
+    NPC_INACTIVE_HARVEST_GOLEM        = 42381,
     MPC_LOUS_PARTING_THOUGHTS_TRIGGER = 42562,
     NPC_SMALL_TIME_HUSTLER            = 42390,
     NPC_MERCENARY                     = 42656,
@@ -170,8 +175,12 @@ class spell_westfall_wake_harvest_golem : public SpellScript
     SpellCastResult CheckTarget()
     {
         Unit* target = GetExplTargetUnit();
-        if (!target || !target->IsCreature())
+        if (!target || target->GetEntry() != NPC_INACTIVE_HARVEST_GOLEM || !target->IsAlive())
             return SPELL_FAILED_BAD_TARGETS;
+
+        Player* player = GetCaster()->ToPlayer();
+        if (!player || player->GetQuestStatus(QUEST_ITS_ALIVE) != QUEST_STATUS_INCOMPLETE || player->GetVehicle())
+            return SPELL_FAILED_CANT_DO_THAT_RIGHT_NOW;
 
         return SPELL_CAST_OK;
     }
@@ -198,6 +207,17 @@ class spell_westfall_wake_harvest_golem : public SpellScript
 
 class spell_westfall_quest_credit_jangolode_event : public SpellScript
 {
+    // TARGET_UNIT_MASTER looks up a charmer or owner. The figure's
+    // summoner is the player who used the crate.
+    void SelectPassenger(WorldObject*& target)
+    {
+        TempSummon* figure = GetCaster()->ToTempSummon();
+        Unit* summoner = figure ? figure->GetSummoner() : nullptr;
+        Player* player = summoner ? summoner->ToPlayer() : nullptr;
+        Unit* house = player ? player->GetVehicleBase() : nullptr;
+        target = house && house->GetEntry() == NPC_LOUS_HOUSE && player->GetQuestStatus(QUEST_LIVIN_THE_LIFE) == QUEST_STATUS_INCOMPLETE ? player : nullptr;
+    }
+
     void HandleScriptEffect(SpellEffIndex /*effIndex*/)
     {
         GetHitUnit()->ExitVehicle();
@@ -205,6 +225,8 @@ class spell_westfall_quest_credit_jangolode_event : public SpellScript
 
     void Register() override
     {
+        OnObjectTargetSelect.Register(&spell_westfall_quest_credit_jangolode_event::SelectPassenger, EFFECT_0, TARGET_UNIT_MASTER);
+        OnObjectTargetSelect.Register(&spell_westfall_quest_credit_jangolode_event::SelectPassenger, EFFECT_1, TARGET_UNIT_MASTER);
         OnEffectHitTarget.Register(&spell_westfall_quest_credit_jangolode_event::HandleScriptEffect, EFFECT_1, SPELL_EFFECT_SCRIPT_EFFECT);
     }
 };
@@ -265,8 +287,12 @@ struct npc_westfall_hobo_witness : public ScriptedAI
 {
     npc_westfall_hobo_witness(Creature* creature) : ScriptedAI(creature), _bribeFailed(false), _hoboRage(false), _flee(false) { }
 
-    bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 gossipListId) override
+    bool GossipSelect(Player* player, uint32 menuId, uint32 gossipListId) override
     {
+        if (menuId != GOSSIP_MENU_ID_HOBO || player->GetQuestStatus(QUEST_MURDER_WAS_THE_CASE_THAT_THEY_GAVE_ME) != QUEST_STATUS_INCOMPLETE ||
+            !me->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP) || (gossipListId == OPTION_PAY && player->GetMoney() < 2))
+            return true;
+
         uint8 clueGainChance = 0;
         switch (gossipListId)
         {
@@ -307,6 +333,8 @@ struct npc_westfall_hobo_witness : public ScriptedAI
         me->SetFacingToObject(player);
 
         uint16 slot = player->FindQuestSlot(QUEST_MURDER_WAS_THE_CASE_THAT_THEY_GAVE_ME);
+        if (slot >= MAX_QUEST_LOG_SIZE)
+            return;
         
         if (player->GetQuestSlotCounter(slot, CLUE1) == 0)
         {
@@ -983,7 +1011,7 @@ struct npc_westfall_lous_parting_thoughts_trigger : public ScriptedAI
 
     void SetGUID(ObjectGuid const& guid, int32 /*id*/) override
     {
-        if (!_eventInvokerGUID.IsEmpty())
+        if (_eventInvokerGUID || _resetting)
             return;
 
         _eventInvokerGUID = guid;
@@ -997,10 +1025,11 @@ struct npc_westfall_lous_parting_thoughts_trigger : public ScriptedAI
         {
             _thugDeathCount++;
 
-            if (_thugDeathCount >= 4)
+            if (_thugDeathCount == _summons.size())
             {
+                _resetting = true;
                 _events.ScheduleEvent(EVENT_THUG_CREDIT, 0s);
-                DoAction(ACTION_THUG_RESET);
+                _events.RescheduleEvent(EVENT_SUMMON_THUGS, 60s);
             }
         }
     }
@@ -1010,28 +1039,55 @@ struct npc_westfall_lous_parting_thoughts_trigger : public ScriptedAI
         switch (action)
         {
             case ACTION_THUG_RESET:
-                _events.ScheduleEvent(EVENT_SUMMON_THUGS, 60s);
+                // One evading thug resets the whole group. A separate
+                // respawn timer per thug would duplicate the next wave.
+                if (!_resetting)
+                {
+                    _resetting = true;
+                    _events.ScheduleEvent(EVENT_THUG_RESET, 0s);
+                }
                 break;
         }
     }
 
     void JustAppeared() override
     {
+        _events.Reset();
         _events.ScheduleEvent(EVENT_SUMMON_THUGS, 0s);
     }
 
     void UpdateAI(uint32 diff) override
     {
         _events.Update(diff);
+        if (_eventInvokerGUID && !_resetting)
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, _eventInvokerGUID);
+            if (!player || !player->IsAlive() || !me->IsWithinDistInMap(player, 75.0f) ||
+                player->GetQuestStatus(QUEST_LOUS_PARTING_THOUGHTS) != QUEST_STATUS_INCOMPLETE)
+                DoAction(ACTION_THUG_RESET);
+        }
+
         while (uint32 eventId = _events.ExecuteEvent())
         {
             switch (eventId)
             {
+                case EVENT_THUG_RESET:
+                    _events.Reset();
+                    _eventInvokerGUID.Clear();
+                    for (ObjectGuid const& guid : _summons)
+                        if (Creature* thug = ObjectAccessor::GetCreature(*me, guid))
+                            thug->DespawnOrUnsummon();
+                    _events.ScheduleEvent(EVENT_SUMMON_THUGS, 5s);
+                    break;
                 case EVENT_SUMMON_THUGS:
-                    _summons[0] = me->SummonCreature(NPC_THUG, ThugPos[0], TEMPSUMMON_CORPSE_TIMED_DESPAWN, 60s)->GetGUID();
-                    _summons[1] = me->SummonCreature(NPC_THUG, ThugPos[1], TEMPSUMMON_CORPSE_TIMED_DESPAWN, 60s)->GetGUID();
-                    _summons[2] = me->SummonCreature(NPC_THUG, ThugPos[2], TEMPSUMMON_CORPSE_TIMED_DESPAWN, 60s)->GetGUID();
-                    _summons[3] = me->SummonCreature(NPC_THUG, ThugPos[3], TEMPSUMMON_CORPSE_TIMED_DESPAWN, 60s)->GetGUID();
+                    _resetting = false;
+                    for (size_t i = 0; i < _summons.size(); ++i)
+                    {
+                        if (Creature* thug = me->SummonCreature(NPC_THUG, ThugPos[i], TEMPSUMMON_CORPSE_TIMED_DESPAWN, 60s))
+                            _summons[i] = thug->GetGUID();
+                        else
+                            DoAction(ACTION_THUG_RESET);
+                    }
                     _eventInvokerGUID = ObjectGuid::Empty;
                     _thugDeathCount = 0;
                     break;
@@ -1190,6 +1246,7 @@ private:
     ObjectGuid _eventInvokerGUID;
     std::array<ObjectGuid, 4> _summons;
     uint32 _thugDeathCount;
+    bool _resetting = true;
 };
 
 enum SmallTimeEvent
@@ -1292,8 +1349,7 @@ enum WestFallStewSpell
 
 enum WestFallStewEvent
 {
-    EVENT_START = 1,
-    EVENT_MOVE_TO_STEW,
+    EVENT_MOVE_TO_STEW = 1,
     EVENT_RETURN_TO_HOME
 };
 
@@ -1306,13 +1362,13 @@ enum WestFallText
     SAY_NPC_WEST_PLAINS_DRIFTER_FOLLOWER = 6     
 };
 
-struct npc_westfall_westfall_stew: public ScriptedAI
+struct npc_westfall_westfall_stew : public ScriptedAI
 {
     npc_westfall_westfall_stew(Creature* creature) : ScriptedAI(creature) { }
 
     void IsSummonedBy(Unit* summoner) override
     {
-        if (!summoner)
+        if (!summoner || !summoner->IsPlayer() || summoner->ToPlayer()->GetQuestStatus(QUEST_FEEDING_THE_HUNGRY) != QUEST_STATUS_INCOMPLETE)
             return;
 
         std::vector<Creature*> homelessCitizens;
@@ -1323,68 +1379,74 @@ struct npc_westfall_westfall_stew: public ScriptedAI
         me->GetCreatureListWithEntryInGrid(homelessCitizens, NPC_WEST_PLAINS_DRIFTER_FOLLOWER, 8.f);
         for (Creature* homelessCitizen : homelessCitizens)
         {
-            if (homelessCitizen->HasAura(SPELL_FULL_BELLY))
-                continue;
-
-            homelessCitizen->AI()->SetGUID(me->GetGUID());
+            if (homelessCitizen->IsAIEnabled())
+                homelessCitizen->AI()->SetGUID(me->GetGUID());
         }
     }
-
-private:
-    EventMap _events;
 };
 
 struct npc_westfall_homless_stormwind_citizen : public ScriptedAI
 {
-    npc_westfall_homless_stormwind_citizen(Creature* creature) : ScriptedAI(creature) { }
+    explicit npc_westfall_homless_stormwind_citizen(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _events.Reset();
+        _stew.Clear();
+    }
 
     void SetGUID(ObjectGuid const& guid, int32 /*id*/) override
     {
-        if (!_westfallStewGUID.IsEmpty())
+        if (_stew || !me->IsAlive() || me->IsInCombat() || me->HasAura(SPELL_FULL_BELLY))
             return;
 
-        _westfallStewGUID = guid;
-
-        _events.ScheduleEvent(EVENT_START, 0);
+        _stew = guid;
+        me->SetStandState(UNIT_STAND_STATE_STAND);
+        me->RemoveAurasDueToSpell(SPELL_COSMETIC_SLEEP);
+        _events.ScheduleEvent(EVENT_MOVE_TO_STEW, 2s);
+        // Release the reservation even if movement to the bowl is interrupted.
+        _events.ScheduleEvent(EVENT_RETURN_TO_HOME, 20s);
     }
 
-    void MovementInform(uint32 MotionType, uint32 PointId) override
+    void MovementInform(uint32 type, uint32 pointId) override
     {
-        if ((MotionType == POINT_MOTION_TYPE) && (PointId == 1))
+        if (type != POINT_MOTION_TYPE || pointId != EVENT_MOVE_TO_STEW || !_stew)
+            return;
+
+        Creature* bowl = ObjectAccessor::GetCreature(*me, _stew);
+        _stew.Clear();
+        _events.RescheduleEvent(EVENT_RETURN_TO_HOME, 5500ms);
+        if (!bowl || !bowl->IsSummon() || !me->IsWithinDistInMap(bowl, 4.0f))
+            return;
+
+        me->CastSpell(me, SPELL_FULL_BELLY, true);
+        if (Unit* summoner = bowl->ToTempSummon()->GetSummoner())
+            if (Player* player = summoner->ToPlayer())
+                if (player->GetQuestStatus(QUEST_FEEDING_THE_HUNGRY) == QUEST_STATUS_INCOMPLETE)
+                    player->KilledMonsterCredit(NPC_WESTFALL_STEW);
+
+        if (roll_chance_i(50))
         {
-            me->CastSpell(me, SPELL_FULL_BELLY);
-
-            if (Creature* stew = ObjectAccessor::GetCreature(*me, _westfallStewGUID))
+            switch (me->GetEntry())
             {
-                if (Unit* summoner = stew->ToTempSummon()->GetSummoner())
-                    if (Player* player = summoner->ToPlayer())
-                        player->KilledMonsterCredit(NPC_WESTFALL_STEW);
-
-                if (roll_chance_i(50))
-                {
-                    switch (me->GetEntry())
-                    {
-                        case NPC_HOMELESS_STORMWIND_CITIZEN_1:
-                            Talk(SAY_NPC_HOMELESS_STORMWIND_CITIZEN_1, stew);
-                            break;
-                        case NPC_HOMELESS_STORMWIND_CITIZEN_2:
-                            Talk(SAY_NPC_HOMELESS_STORMWIND_CITIZEN_2, stew);
-                            break;
-                        case NPC_TRANSIENT:
-                            Talk(SAY_NPC_TRANSIENT, stew);
-                            break;
-                        case NPC_WEST_PLAINS_DRIFTER:
-                            Talk(SAY_NPC_WEST_PLAINS_DRIFTER, stew);
-                            break;
-                        case NPC_WEST_PLAINS_DRIFTER_FOLLOWER:
-                            Talk(SAY_NPC_WEST_PLAINS_DRIFTER_FOLLOWER, stew);
-                            break;
-                        default:
-                            break;
-                    }
-                }
+                case NPC_HOMELESS_STORMWIND_CITIZEN_1:
+                    Talk(SAY_NPC_HOMELESS_STORMWIND_CITIZEN_1, bowl);
+                    break;
+                case NPC_HOMELESS_STORMWIND_CITIZEN_2:
+                    Talk(SAY_NPC_HOMELESS_STORMWIND_CITIZEN_2, bowl);
+                    break;
+                case NPC_TRANSIENT:
+                    Talk(SAY_NPC_TRANSIENT, bowl);
+                    break;
+                case NPC_WEST_PLAINS_DRIFTER:
+                    Talk(SAY_NPC_WEST_PLAINS_DRIFTER, bowl);
+                    break;
+                case NPC_WEST_PLAINS_DRIFTER_FOLLOWER:
+                    Talk(SAY_NPC_WEST_PLAINS_DRIFTER_FOLLOWER, bowl);
+                    break;
+                default:
+                    break;
             }
-            _events.ScheduleEvent(EVENT_RETURN_TO_HOME, 5s + 500ms);
         }
     }
 
@@ -1393,157 +1455,40 @@ struct npc_westfall_homless_stormwind_citizen : public ScriptedAI
         _events.Update(diff);
         while (uint32 eventId = _events.ExecuteEvent())
         {
-            switch (eventId)
+            if (eventId == EVENT_MOVE_TO_STEW)
             {
-                case EVENT_START:
+                if (Creature* bowl = ObjectAccessor::GetCreature(*me, _stew))
                 {
-                    me->SetStandState(UNIT_STAND_STATE_STAND);
-                
-                    if (me->HasAura(SPELL_COSMETIC_SLEEP))
-                        me->RemoveAurasDueToSpell(SPELL_COSMETIC_SLEEP);
-                
-                    _events.ScheduleEvent(EVENT_MOVE_TO_STEW, 2s);
-                    break;
+                    float x, y, z;
+                    bowl->GetContactPoint(me, x, y, z, 0.2f);
+                    me->GetMotionMaster()->MovePoint(EVENT_MOVE_TO_STEW, x, y, z);
+                    continue;
                 }
-                case EVENT_MOVE_TO_STEW:
-                {
-                    Creature* stew = ObjectAccessor::GetCreature(*me, _westfallStewGUID);
-                    if (stew)
-                    {
-                        float x, y, z;
-                        stew->GetContactPoint(me, x, y, z, 0.2f);
-                        me->GetMotionMaster()->MovePoint(1, x, y, z);
-                    }
-                    else
-                        me->GetMotionMaster()->MoveTargetedHome();
-                    break;
-                }
-                case EVENT_RETURN_TO_HOME:
-                {
-                    me->GetMotionMaster()->MoveTargetedHome();
-                    break;
-                }
-                default:
-                    break;
             }
+
+            Reset();
+            if (!me->IsInCombat())
+                me->GetMotionMaster()->MoveTargetedHome();
         }
 
-        if (!UpdateVictim())
-            return;
-
-        DoMeleeAttackIfReady();
+        if (UpdateVictim())
+            DoMeleeAttackIfReady();
     }
 
 private:
     EventMap _events;
-    ObjectGuid _westfallStewGUID;
+    ObjectGuid _stew;
 };
 
-struct npc_westfall_west_plains_drifter : public ScriptedAI
+struct npc_westfall_west_plains_drifter : public npc_westfall_homless_stormwind_citizen
 {
-    npc_westfall_west_plains_drifter(Creature* creature) : ScriptedAI(creature) { }
+    using npc_westfall_homless_stormwind_citizen::npc_westfall_homless_stormwind_citizen;
 
     void JustSummoned(Creature* summon) override
     {
         if (summon->GetEntry() == NPC_HOBO_CART)
             summon->SetDisplayId(DISPLAY_HOBO_CART);
     }
-
-    void SetGUID(ObjectGuid const& guid, int32 /*id*/) override
-    {
-        if (!_westfallStewGUID.IsEmpty())
-            return;
-
-        _westfallStewGUID = guid;
-        _events.ScheduleEvent(EVENT_START, 0);
-    }
-
-    void MovementInform(uint32 motionType, uint32 pointId) override
-    {
-        if (motionType != POINT_MOTION_TYPE || pointId != 1)
-            return;
-
-        me->CastSpell(me, SPELL_FULL_BELLY);
-
-        if (Creature* stew = ObjectAccessor::GetCreature(*me, _westfallStewGUID))
-        {
-            // Should never happen, unless the stew has been spawned via db which indicates dirty db data
-            if (!stew->IsSummon())
-                return;
-
-            if (Unit* summoner = stew->ToTempSummon()->GetSummoner())
-                if (Player* player = summoner->ToPlayer())
-                    player->KilledMonsterCredit(NPC_WESTFALL_STEW);
-
-            if (roll_chance_i(50))
-            {
-                switch (me->GetEntry())
-                {
-                    case NPC_HOMELESS_STORMWIND_CITIZEN_1:
-                        Talk(SAY_NPC_HOMELESS_STORMWIND_CITIZEN_1, stew);
-                        break;
-                    case NPC_HOMELESS_STORMWIND_CITIZEN_2:
-                        Talk(SAY_NPC_HOMELESS_STORMWIND_CITIZEN_2, stew);
-                        break;
-                    case NPC_TRANSIENT:
-                        Talk(SAY_NPC_TRANSIENT, stew);
-                        break;
-                    case NPC_WEST_PLAINS_DRIFTER:
-                        Talk(SAY_NPC_WEST_PLAINS_DRIFTER, stew);
-                        break;
-                    case NPC_WEST_PLAINS_DRIFTER_FOLLOWER:
-                        Talk(SAY_NPC_WEST_PLAINS_DRIFTER_FOLLOWER, stew);
-                        break;
-                    default:
-                        break;
-                }
-            }
-        }
-        _events.ScheduleEvent(EVENT_RETURN_TO_HOME, 5s + 500ms);
-    }
-
-    void UpdateAI(uint32 diff) override
-    {
-        _events.Update(diff);
-        while (uint32 eventId = _events.ExecuteEvent())
-        {
-            switch (eventId)
-            {
-                case EVENT_START:
-                    me->SetStandState(UNIT_STAND_STATE_STAND);
-                
-                    if (me->HasAura(SPELL_COSMETIC_SLEEP))
-                        me->RemoveAurasDueToSpell(SPELL_COSMETIC_SLEEP);
-                
-                    _events.ScheduleEvent(EVENT_MOVE_TO_STEW, 2s);
-                    break;
-                case EVENT_MOVE_TO_STEW:
-                    if (Creature* stew = ObjectAccessor::GetCreature(*me, _westfallStewGUID))
-                    {
-                        float x, y, z;
-                        stew->GetContactPoint(me, x, y, z, 0.2f);
-                        me->GetMotionMaster()->MovePoint(1, x, y, z);
-                    }
-                    else
-                        me->GetMotionMaster()->MoveTargetedHome();
-                    break;
-                case EVENT_RETURN_TO_HOME:
-                    me->GetMotionMaster()->MoveTargetedHome();
-                    break;
-                default:
-                    break;
-            }
-        }
-
-        if (!UpdateVictim())
-            return;
-
-        DoMeleeAttackIfReady();
-    }
-
-private:
-    EventMap _events;
-    ObjectGuid _westfallStewGUID;
 };
 
 class spell_westfall_sniper_fire_proc : public AuraScript
