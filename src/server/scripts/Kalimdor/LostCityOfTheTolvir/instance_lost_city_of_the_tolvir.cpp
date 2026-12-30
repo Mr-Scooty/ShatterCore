@@ -126,8 +126,7 @@ class instance_lost_city_of_the_tolvir : public InstanceMapScript
                         instance->SetZoneWeather(ZONE_ID_LOST_CITY, WEATHER_STATE_HEAVY_RAIN, 1.0f);
 
                     // The platform stays accessible after the storm clears.
-                    if (!defeated || !instance->IsHeroic())
-                        instance->SummonCreatureGroup(SUMMON_GROUP_WIND_TUNNEL);
+                    instance->SummonCreatureGroup(SUMMON_GROUP_WIND_TUNNEL);
                 }
             }
 
@@ -137,7 +136,7 @@ class instance_lost_city_of_the_tolvir : public InstanceMapScript
                 // The navmesh runs on the street 35 yards below the platform.
                 // Stay on the open deck, including the six landing projections.
                 Position const center{ -10948.60f, -1400.09f, 35.6f };
-                if (instance->IsHeroic() || std::abs(from.GetPositionZ() - center.GetPositionZ()) > 4.0f ||
+                if (std::abs(from.GetPositionZ() - center.GetPositionZ()) > 4.0f ||
                     std::abs(to.GetPositionZ() - center.GetPositionZ()) > 4.0f ||
                     from.GetExactDist2d(center) > 54.0f || to.GetExactDist2d(center) > 54.0f || !IsSiamatEnabled())
                     return false;
