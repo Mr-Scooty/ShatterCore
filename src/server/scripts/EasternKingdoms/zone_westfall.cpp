@@ -22,6 +22,7 @@
 #include "CreatureAIImpl.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
+#include "PassiveAI.h"
 #include "ScriptedCreature.h"
 #include "ScriptedGossip.h"
 #include "SpellAuraEffects.h"
@@ -39,7 +40,10 @@ enum WestfallQuest
     QUEST_LIVIN_THE_LIFE                       = 26228,
     QUEST_LOUS_PARTING_THOUGHTS                = 26232,
     QUEST_ITS_ALIVE                            = 26257,
-    QUEST_FEEDING_THE_HUNGRY                   = 26271
+    QUEST_FEEDING_THE_HUNGRY                   = 26271,
+    QUEST_THE_DAWNING_OF_A_NEW_DAY             = 26297,
+    QUEST_A_VISION_OF_THE_PAST                 = 26320,
+    QUEST_RISE_OF_THE_BROTHERHOOD              = 26322
 };
 
 enum WestfallCreature
@@ -1491,6 +1495,118 @@ struct npc_westfall_west_plains_drifter : public npc_westfall_homless_stormwind_
     }
 };
 
+// Each scene belongs to the quest holder. Look the player up again between
+// lines, including when they leave the map or abandon the quest.
+struct WestfallScene : public PassiveAI
+{
+    WestfallScene(Creature* creature, uint32 quest) : PassiveAI(creature), _quest(quest) { }
+
+    static void PrepareActor(Creature* actor)
+    {
+        actor->SetReactState(REACT_PASSIVE);
+        actor->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_NOT_SELECTABLE);
+        actor->SetUInt32Value(UNIT_NPC_FLAGS, 0);
+    }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (summoner && summoner->IsPlayer())
+            _player = summoner->GetGUID();
+
+        PrepareActor(me);
+        me->setActive(true);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        Player* player = ObjectAccessor::GetPlayer(*me, _player);
+        if (player && player->IsAlive() && player->GetQuestStatus(_quest) == QUEST_STATUS_INCOMPLETE && InScene(player))
+        {
+            if (_delay > Milliseconds(diff))
+            {
+                _delay -= Milliseconds(diff);
+                return;
+            }
+
+            _delay = Next(player, _step++);
+            if (_delay > 0ms)
+                return;
+        }
+
+        Finish(player);
+        me->DespawnOrUnsummon();
+    }
+
+    virtual bool InScene(Player* player) const { return me->IsWithinDistInMap(player, 45.0f); }
+    virtual Milliseconds Next(Player* player, uint8 step) = 0;
+    virtual void Finish(Player* player) = 0;
+
+private:
+    ObjectGuid _player;
+    uint32 const _quest;
+    Milliseconds _delay = 500ms;
+    uint8 _step = 0;
+};
+
+enum MoonbrookRally
+{
+    SPELL_SUMMON_SHADOWY_FIGURE = 79551,
+    SPELL_BANNER_OF_THE_BROTHERHOOD = 79553
+};
+
+class at_westfall_moonbrook_rally : public AreaTriggerScript
+{
+public:
+    at_westfall_moonbrook_rally() : AreaTriggerScript("at_westfall_moonbrook_rally") { }
+
+    bool OnTrigger(Player* player, AreaTriggerEntry const* /*trigger*/) override
+    {
+        if (player->IsAlive() && player->GetQuestStatus(QUEST_THE_DAWNING_OF_A_NEW_DAY) == QUEST_STATUS_INCOMPLETE
+            && !player->HasAura(SPELL_SUMMON_SHADOWY_FIGURE))
+            player->CastSpell(player, SPELL_SUMMON_SHADOWY_FIGURE, true);
+
+        return true;
+    }
+};
+
+struct npc_westfall_moonbrook_rally : public WestfallScene
+{
+    npc_westfall_moonbrook_rally(Creature* creature) : WestfallScene(creature, QUEST_THE_DAWNING_OF_A_NEW_DAY) { }
+
+    Milliseconds Next(Player* player, uint8 step) override
+    {
+        if (step <= 8)
+        {
+            Talk(step, player);
+            return step == 5 ? 9s : 6s;
+        }
+
+        if (step == 9)
+        {
+            DoCastSelf(SPELL_BANNER_OF_THE_BROTHERHOOD, true);
+            std::list<Creature*> crowd;
+            for (uint32 entry : { NPC_HOMELESS_STORMWIND_CITIZEN_1, NPC_HOMELESS_STORMWIND_CITIZEN_2,
+                NPC_WEST_PLAINS_DRIFTER, NPC_TRANSIENT, NPC_SMALL_TIME_HUSTLER })
+                me->GetCreatureListWithEntryInGrid(crowd, entry, 25.0f);
+
+            for (Creature* spectator : crowd)
+                if (spectator->IsAlive() && !spectator->IsInCombat())
+                    spectator->HandleEmoteCommand(EMOTE_ONESHOT_CHEER);
+
+            return 4s;
+        }
+
+        player->KilledMonsterCredit(me->GetEntry());
+        return 0ms;
+    }
+
+    void Finish(Player* player) override
+    {
+        if (player)
+            player->RemoveAurasDueToSpell(SPELL_SUMMON_SHADOWY_FIGURE);
+    }
+};
+
 class spell_westfall_sniper_fire_proc : public AuraScript
 {
     bool CheckProc(ProcEventInfo& eventInfo)
@@ -1572,4 +1688,6 @@ void AddSC_westfall()
     RegisterCreatureAI(npc_westfall_west_plains_drifter);
     RegisterSpellScript(spell_westfall_sniper_fire_proc);
     RegisterSpellScript(spell_westfall_sniper_fire);
+    new at_westfall_moonbrook_rally();
+    RegisterCreatureAI(npc_westfall_moonbrook_rally);
 }
