@@ -1167,6 +1167,67 @@ struct npc_vanira_recall : public PassiveAI
         return true;
     }
 };
+
+struct npc_injured_razor_hill_grunt : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void JustAppeared() override
+    {
+        if (!me->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER))
+            return;
+
+        _scheduler.CancelAll();
+        _owner.Clear();
+        _scheduler.Schedule(2s, 5s, [this](TaskContext context)
+        {
+            Talk(0);
+            context.Repeat(6s, 25s);
+        });
+    }
+
+    void QuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == 25179)
+            Rescue(player);
+    }
+
+    bool GossipHello(Player* player) override
+    {
+        if (player->GetQuestStatus(25179) != QUEST_STATUS_INCOMPLETE)
+            return false;
+        Rescue(player);
+        return true;
+    }
+
+    void UpdateAI(uint32 diff) override { _scheduler.Update(diff); }
+
+private:
+    void Rescue(Player* player)
+    {
+        if (!_owner.IsEmpty())
+            return;
+        _owner = player->GetGUID();
+        _scheduler.CancelAll();
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP | UNIT_NPC_FLAG_QUESTGIVER);
+        player->CastSpell(me, 73705, true);
+        me->RemoveAurasDueToSpell(75511);
+        me->SetStandState(UNIT_STAND_STATE_STAND);
+        me->Say(urand(39299, 39302), player);
+        player->KilledMonsterCredit(me->GetEntry());
+        me->GetMotionMaster()->MoveFollow(player, 2.0f, frand(1.6f, 4.6f));
+        _scheduler.Schedule(20s, [this](TaskContext)
+        {
+            if (Player* rescuer = ObjectAccessor::GetPlayer(*me, _owner))
+                me->Say(urand(39303, 39306), rescuer);
+            me->GetMotionMaster()->MovePoint(1, 238.0f, -4838.0f, 15.0f);
+            me->DespawnOrUnsummon(8s, 10s);
+        });
+    }
+
+    TaskScheduler _scheduler;
+    ObjectGuid _owner;
+};
 }
 
 void AddSC_durotar()
@@ -1174,6 +1235,7 @@ void AddSC_durotar()
     using namespace Durotar;
     new spell_voodoo();
     RegisterSpellScript(spell_zuni_lvl_1_trigger_aura);
+    RegisterCreatureAI(npc_injured_razor_hill_grunt);
     RegisterCreatureAI(npc_voljin_sea_witch);
     RegisterCreatureAI(npc_zarjira);
     RegisterCreatureAI(npc_fire_of_the_seas);
