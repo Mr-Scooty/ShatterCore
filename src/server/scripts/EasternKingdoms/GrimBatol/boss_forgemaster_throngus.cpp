@@ -19,6 +19,7 @@
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
 #include "SpellScript.h"
+#include "SpellMgr.h"
 #include "SpellAuraEffects.h"
 #include "PassiveAI.h"
 #include "Player.h"
@@ -40,7 +41,8 @@ enum Spells
     SPELL_FLAMING_SHIELD                            = 90819,
     SPELL_BURNING_DUAL_BLADES                       = 74981,
     SPELL_DISORIENTING_ROAR                         = 74976,
-    SPELL_BURNING_FLAMES                            = 90759,
+    SPELL_BURNING_BLADES                            = 90759,
+    SPELL_BURNING_FLAMES                            = 90764,
     SPELL_ENCUMBERED                                = 75007,
     SPELL_IMPALING_SLAM                             = 75056,
     SPELL_GLANCING_BLOWS                            = 74909,
@@ -141,15 +143,12 @@ struct boss_forgemaster_throngus : public BossAI
             {
                 std::unordered_set<int8> availableWeaponSet = { WEAPON_PERSONAL_PHALANX, WEAPON_MACE, WEAPON_DUAL_BLADES };
 
-                // Normal uses all three weapons in random order before starting a new set.
-                if (!IsHeroic())
-                {
-                    if (_usedWeapons.size() == availableWeaponSet.size())
-                        _usedWeapons.clear();
+                // Use each weapon once per set, with no repeats across sets.
+                if (_usedWeapons.size() == availableWeaponSet.size())
+                    _usedWeapons.clear();
 
-                    for (int8 weapon : _usedWeapons)
-                        availableWeaponSet.erase(weapon);
-                }
+                for (int8 weapon : _usedWeapons)
+                    availableWeaponSet.erase(weapon);
 
                 if (_lastWeapon != WEAPON_TO_BE_DECIDED)
                     availableWeaponSet.erase(_lastWeapon);
@@ -157,8 +156,7 @@ struct boss_forgemaster_throngus : public BossAI
                 uint8 selectedWeapon = Trinity::Containers::SelectRandomContainerElement(availableWeaponSet);
 
                 _lastWeapon = selectedWeapon;
-                if (!IsHeroic())
-                    _usedWeapons.insert(selectedWeapon);
+                _usedWeapons.insert(selectedWeapon);
 
                 switch (selectedWeapon)
                 {
@@ -177,7 +175,7 @@ struct boss_forgemaster_throngus : public BossAI
                         Talk(SAY_ANNOUNCE_DUAL_BLADES);
                         events.RescheduleEvent(EVENT_DISORIENTING_ROAR, 5s);
                         if (IsHeroic())
-                            DoCastSelf(SPELL_BURNING_FLAMES, true);
+                            DoCastSelf(SPELL_BURNING_BLADES, true);
                         break;
                     case WEAPON_MACE:
                         DoCastSelf(SPELL_ENCUMBERED, true);
@@ -216,6 +214,13 @@ struct boss_forgemaster_throngus : public BossAI
 
     void JustSummoned(Creature* summon) override
     {
+        // Fire Patch is a missile and may arrive after the encounter has ended.
+        if (instance->GetBossState(DATA_FORGEMASTER_THRONGUS) != IN_PROGRESS)
+        {
+            summon->DespawnOrUnsummon(1ms);
+            return;
+        }
+
         summons.Summon(summon);
 
         switch (summon->GetEntry())
@@ -259,7 +264,7 @@ struct boss_forgemaster_throngus : public BossAI
                     {
                         summons.DespawnEntry(NPC_FIXATE_STALKER);
                         DoCastAOE(SPELL_PERSONAL_PHALANX_SUMMON_FIXATE_TRIGGER, true);
-                        events.Repeat(IsHeroic() ? 8s + 500ms : 10s);
+                        events.Repeat(10s);
                     }
                     break;
                 case EVENT_FIXATE_EFFECT:
@@ -296,11 +301,9 @@ struct boss_forgemaster_throngus : public BossAI
 private:
     void ClearPlayerEffects()
     {
-        if (IsHeroic())
-            return;
-
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_IMPALING_SLAM);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DISORIENTING_ROAR);
+        instance->DoRemoveAurasDueToSpellOnPlayers(sSpellMgr->GetSpellIdForDifficulty(SPELL_IMPALING_SLAM, me));
+        instance->DoRemoveAurasDueToSpellOnPlayers(sSpellMgr->GetSpellIdForDifficulty(SPELL_DISORIENTING_ROAR, me));
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BURNING_FLAMES);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_GLANCING_BLOWS);
     }
 
@@ -321,8 +324,7 @@ class spell_throngus_mighty_stomp : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (!GetCaster()->GetMap()->IsHeroic())
-            FilterThrongusTargets(GetCaster(), targets);
+        FilterThrongusTargets(GetCaster(), targets);
     }
 
     void HandleHit(SpellEffIndex effIndex)
@@ -332,7 +334,7 @@ class spell_throngus_mighty_stomp : public SpellScript
             target->CastSpell(target, GetSpellInfo()->Effects[effIndex].TriggerSpell, true);
     }
 
-    void Register()
+    void Register() override
     {
         OnObjectAreaTargetSelect.Register(&spell_throngus_mighty_stomp::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
         OnEffectHitTarget.Register(&spell_throngus_mighty_stomp::HandleHit, EFFECT_0, SPELL_EFFECT_FORCE_CAST);
@@ -432,8 +434,7 @@ class spell_throngus_personal_phalanx_aoe : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (!GetCaster()->GetMap()->IsHeroic())
-            FilterThrongusTargets(GetCaster(), targets);
+        FilterThrongusTargets(GetCaster(), targets);
 
         if (targets.empty())
             return;
@@ -524,7 +525,7 @@ class spell_throngus_impaling_slam : public AuraScript
     void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         Unit* target = GetTarget();
-        if (Unit* vehicle = target->GetVehicleBase(); vehicle && (target->GetMap()->IsHeroic() || vehicle->GetGUID() == GetCasterGUID()))
+        if (Unit* vehicle = target->GetVehicleBase(); vehicle && vehicle->GetGUID() == GetCasterGUID())
             target->ExitVehicle();
     }
 
