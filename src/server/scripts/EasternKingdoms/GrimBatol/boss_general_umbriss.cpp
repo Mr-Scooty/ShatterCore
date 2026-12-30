@@ -38,6 +38,7 @@ enum Spells
     SPELL_BLITZ_SUMMON_TRIGGER          = 74668,
     SPELL_BLITZ                         = 74670,
     SPELL_BLITZ_DAMAGE                  = 74675,
+    SPELL_BLITZ_DAMAGE_HC               = 90251,
     SPELL_GROUND_SIEGE_SUMMON_TRIGGER   = 74640,
     SPELL_GROUND_SIEGE                  = 74634,
     SPELL_SUMMON_SKARDYN                = 74859,
@@ -175,12 +176,10 @@ struct boss_general_umbriss : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        bool frenzy = IsHeroic() ? me->HealthBelowPct(30) : int64(me->GetHealth()) - damage <= me->CountPctFromMaxHealth(30);
-        if (!_frenzyCasted && frenzy)
+        if (!_frenzyCasted && int64(me->GetHealth()) - damage <= me->CountPctFromMaxHealth(30))
         {
             _frenzyCasted = true;
-            if (!IsHeroic())
-                events.CancelEvent(EVENT_SUMMON_SKARDYN);
+            events.CancelEvent(EVENT_SUMMON_SKARDYN);
 
             DoCastSelf(SPELL_FRENZY, true);
         }
@@ -194,7 +193,7 @@ struct boss_general_umbriss : public BossAI
 
     void SpellHitTarget(WorldObject* target, SpellInfo const* spell) override
     {
-        if (!IsHeroic() && spell->Id == SPELL_BLITZ_DAMAGE)
+        if (spell->Id == SPELL_BLITZ_DAMAGE || spell->Id == SPELL_BLITZ_DAMAGE_HC)
             PauseChaseForKnockback(me, target, scheduler);
     }
 
@@ -204,7 +203,7 @@ struct boss_general_umbriss : public BossAI
     // the original chase underneath so it resumes if the tank moves.
     void MovementInform(uint32 type, uint32 id) override
     {
-        if (IsHeroic() || type != POINT_MOTION_TYPE || id != EVENT_CHARGE)
+        if (type != POINT_MOTION_TYPE || id != EVENT_CHARGE)
             return;
 
         // Wait for the charge movement generator to finish before
@@ -258,7 +257,7 @@ struct boss_general_umbriss : public BossAI
             {
                 case EVENT_BLEEDING_WOUND:
                     DoCastVictim(SPELL_BLEEDING_WOUND);
-                    events.Repeat(IsHeroic() ? Seconds(10) + Milliseconds(500) : Seconds(25));
+                    events.Repeat(25s);
                     break;
                 case EVENT_BLITZ:
                     DoCastAOE(SPELL_BLITZ_SUMMON_TRIGGER, true);
@@ -270,17 +269,14 @@ struct boss_general_umbriss : public BossAI
                     break;
                 case EVENT_SUMMON_SKARDYN:
                     summons.RemoveNotExisting();
-                    if (!IsHeroic() || (!summons.HasEntry(NPC_MALIGNANT_TROGG) && !summons.HasEntry(NPC_TROGG_DWELLER)))
-                    {
-                        Talk(SAY_SUMMON_SKARDYN);
-                        DoCastAOE(SPELL_SUMMON_SKARDYN); // sends a event but since event_scripts does not support multiple spawns...
-                        // Keeping the Malignant Trogg under control prevents a second
-                        // one spawning, but the three dwellers still join each wave.
-                        if (IsHeroic() || !HasLivingMalignantTrogg())
-                            SummonTrogg(NPC_MALIGNANT_TROGG, MalignantTroggSummonPosition, MalignantTroggMovePosition);
-                        for (uint8 i = 0; i < 3; ++i)
-                            SummonTrogg(NPC_TROGG_DWELLER, TroggDwellerSummonPositions[i], TroggDwellerMovePositions[i]);
-                    }
+                    Talk(SAY_SUMMON_SKARDYN);
+                    DoCastAOE(SPELL_SUMMON_SKARDYN);
+                    // Keeping the Malignant Trogg under control prevents a second
+                    // one spawning, but the three dwellers still join each wave.
+                    if (!HasLivingMalignantTrogg())
+                        SummonTrogg(NPC_MALIGNANT_TROGG, MalignantTroggSummonPosition, MalignantTroggMovePosition);
+                    for (uint8 i = 0; i < 3; ++i)
+                        SummonTrogg(NPC_TROGG_DWELLER, TroggDwellerSummonPositions[i], TroggDwellerMovePositions[i]);
                     events.Repeat(Seconds(23));
                     break;
                 default:
@@ -295,7 +291,8 @@ private:
     {
         for (ObjectGuid guid : summons)
             if (Creature* trogg = me->GetMap()->GetCreature(guid))
-                if (trogg->GetEntry() == NPC_MALIGNANT_TROGG && trogg->IsAlive())
+                if (trogg->IsAlive() && (trogg->GetEntry() == NPC_MALIGNANT_TROGG ||
+                    (trogg->GetEntry() == NPC_TROGG_DWELLER && trogg->HasAura(SPELL_MODGUDS_MALICE_HC))))
                     return true;
 
         return false;
@@ -307,13 +304,8 @@ private:
         if (!trogg)
             return;
 
-        if (IsHeroic())
-            trogg->GetMotionMaster()->MovePoint(POINT_SKARDYN_SUMMON, landing, false);
-        else
-        {
-            trogg->SetReactState(REACT_PASSIVE);
-            trogg->GetMotionMaster()->MoveJumpWithGravity(landing, 19.0f, 19.29f, POINT_SKARDYN_SUMMON);
-        }
+        trogg->SetReactState(REACT_PASSIVE);
+        trogg->GetMotionMaster()->MoveJumpWithGravity(landing, 19.0f, 19.29f, POINT_SKARDYN_SUMMON);
     }
 
     bool _frenzyCasted;
@@ -328,7 +320,7 @@ struct npc_umbriss_skardyn : public ScriptedAI
 
     void MovementInform(uint32 type, uint32 pointId) override
     {
-        if (pointId == POINT_SKARDYN_SUMMON && (type == POINT_MOTION_TYPE || (!IsHeroic() && type == EFFECT_MOTION_TYPE)))
+        if (pointId == POINT_SKARDYN_SUMMON && type == EFFECT_MOTION_TYPE)
             _events.ScheduleEvent(EVENT_ATTACK_PLAYER, Milliseconds(1));
     }
 
@@ -369,8 +361,7 @@ struct npc_umbriss_skardyn : public ScriptedAI
             switch (eventId)
             {
                 case EVENT_ATTACK_PLAYER:
-                    if (!IsHeroic())
-                        me->SetReactState(REACT_AGGRESSIVE);
+                    me->SetReactState(REACT_AGGRESSIVE);
                     if (Player* player = me->SelectNearestPlayer(100.0f))
                         me->AI()->AttackStart(player);
                     break;
@@ -394,9 +385,6 @@ private:
 // the corresponding attack before making that player summon the marker.
 static void FilterAttackTargets(Unit* caster, std::list<WorldObject*>& targets, float range)
 {
-    if (caster->GetMap()->IsHeroic())
-        return;
-
     targets.remove_if([caster, range](WorldObject* target)
     {
         Player* player = target->ToPlayer();
@@ -465,13 +453,9 @@ class spell_umbriss_bleeding_wound : public AuraScript
         if (!owner)
             return;
 
-        bool const heroic = owner->GetMap()->IsHeroic();
-        if (heroic ? owner->GetHealthPct() >= 90.0f : owner->HealthAbovePct(90))
+        if (owner->HealthAbovePct(90))
         {
-            // Removing the aura stops future ticks. The current tick still
-            // deals damage unless its default action is also cancelled.
-            if (!heroic)
-                PreventDefaultAction();
+            PreventDefaultAction();
             aurEff->GetBase()->Remove();
         }
     }
