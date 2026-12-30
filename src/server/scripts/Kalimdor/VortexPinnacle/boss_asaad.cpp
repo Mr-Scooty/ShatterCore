@@ -20,6 +20,7 @@
 #include "InstanceScript.h"
 #include "Map.h"
 #include "MotionMaster.h"
+#include "MoveSpline.h"
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
 #include "Player.h"
@@ -678,7 +679,10 @@ class spell_asaad_static_cling : public SpellScript
         targets.remove_if([](WorldObject const* target)
         {
             Player const* player = target->ToPlayer();
-            return (!player || player->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR));
+            // A server-controlled jump follows a parabolic spline without
+            // the falling flags that the client sends during a jump.
+            return !player || player->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR)
+                || (!player->movespline->Finalized() && player->movespline->isParabolic());
         });
     }
 
