@@ -45,6 +45,7 @@
 #include <algorithm>
 #include <cstdarg>
 #include <sstream>
+#include <unordered_set>
 
 BossBoundaryData::~BossBoundaryData()
 {
@@ -627,12 +628,26 @@ void InstanceScript::DoSendNotifyToInstance(char const* format, ...)
 // Update Achievement Criteria for all players in instance
 void InstanceScript::DoUpdateAchievementCriteria(AchievementCriteriaTypes type, uint32 miscValue1 /*= 0*/, uint32 miscValue2 /*= 0*/, Unit* unit /*= nullptr*/)
 {
-    Map::PlayerList const& PlayerList = instance->GetPlayers();
+    std::unordered_set<ObjectGuid::LowType> creditedGuilds;
+    for (MapReference const& ref : instance->GetPlayers())
+    {
+        Player* player = ref.GetSource();
+        if (!player)
+            continue;
 
-    if (!PlayerList.isEmpty())
-        for (Map::PlayerList::const_iterator i = PlayerList.begin(); i != PlayerList.end(); ++i)
-            if (Player* player = i->GetSource())
-                player->UpdateAchievementCriteria(type, miscValue1, miscValue2, 0, unit);
+        player->UpdateAchievementCriteria(type, miscValue1, miscValue2, 0, unit);
+
+        // Player skips group criteria. Scripted victories such as Ozumat's
+        // escape have a spell credit instead of a guild kill criterion.
+        if (type != ACHIEVEMENT_CRITERIA_TYPE_BE_SPELL_TARGET && type != ACHIEVEMENT_CRITERIA_TYPE_BE_SPELL_TARGET2)
+            continue;
+
+        Group* group = player->GetGroup();
+        if (group && !player->IsGameMaster() && group->IsGuildGroupFor(player))
+            if (Guild* guild = player->GetGuild())
+                if (creditedGuilds.insert(guild->GetId()).second)
+                    guild->UpdateAchievementCriteria(type, miscValue1, miscValue2, 0, unit, player);
+    }
 }
 
 // Remove Auras due to Spell on all players in instance
