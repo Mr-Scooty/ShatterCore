@@ -252,17 +252,6 @@ inline AI* GetThroneOfTheTodesAI(T* obj)
     return GetInstanceAI<AI>(obj, TotTScriptName);
 }
 
-template <class AI, class T>
-inline AI* GetNormalThroneOfTheTidesAI(T* obj)
-{
-    if (obj->GetMap()->IsHeroic())
-        return nullptr;
-
-    return GetInstanceAI<AI>(obj, TotTScriptName);
-}
-
-#define RegisterNormalThroneOfTheTidesCreatureAI(ai_name) RegisterCreatureAIWithFactory(ai_name, GetNormalThroneOfTheTidesAI)
-
 #define RegisterThroneOfTheTidesCreatureAI(ai_name) RegisterCreatureAIWithFactory(ai_name, GetThroneOfTheTodesAI)
 }
 

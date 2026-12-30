@@ -400,8 +400,7 @@ class spell_tott_void_rip : public SpellScript
     {
         // The rip suspends players above the watcher until they drop
         // into the following Ground Pound.
-        if (!GetCaster()->GetMap()->IsHeroic())
-            dest.RelocateOffset({ 0.0f, 0.0f, 5.0f, 0.0f });
+        dest.RelocateOffset({ 0.0f, 0.0f, 5.0f, 0.0f });
     }
 
     void Register() override
@@ -412,11 +411,6 @@ class spell_tott_void_rip : public SpellScript
 
 class spell_tott_bubble_shield : public AuraScript
 {
-    bool Load() override
-    {
-        return !GetUnitOwner()->GetMap()->IsHeroic();
-    }
-
     bool Validate(SpellInfo const* /*spell*/) override
     {
         return ValidateSpellInfo({ SPELL_BUBBLE_SHIELD_DAMAGE });
@@ -635,7 +629,7 @@ void AddSC_throne_of_the_tides()
     RegisterThroneOfTheTidesCreatureAI(npc_tott_ozumat_vehicle_big);
     RegisterThroneOfTheTidesCreatureAI(npc_tott_lady_nazjar);
     RegisterSpellScript(spell_tott_trigger_murloc);
-    RegisterNormalThroneOfTheTidesCreatureAI(npc_tott_faceless_watcher);
+    RegisterThroneOfTheTidesCreatureAI(npc_tott_faceless_watcher);
     RegisterSpellScript(spell_tott_void_rip);
     RegisterSpellScript(spell_tott_bubble_shield);
     RegisterGameObjectAI(go_tott_defense_system);

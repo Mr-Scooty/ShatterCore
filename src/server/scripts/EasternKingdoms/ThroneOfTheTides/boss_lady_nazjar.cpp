@@ -155,7 +155,7 @@ Position const LadyNazjarAddJumpPositions[] =
 
 struct boss_lady_nazjar : public BossAI
 {
-    boss_lady_nazjar(Creature* creature) : BossAI(creature, DATA_LADY_NAZJAR), _waterspoutPhaseCount(0), _killedAdds(0), _isInTransition(false) { }
+    boss_lady_nazjar(Creature* creature) : BossAI(creature, DATA_LADY_NAZJAR), _waterspoutPhaseCount(0), _isInTransition(false) { }
 
     void JustEngagedWith(Unit* who) override
     {
@@ -165,7 +165,7 @@ struct boss_lady_nazjar : public BossAI
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
         events.ScheduleEvent(EVENT_SUMMON_GEYSER, 11s, 16s);
         events.ScheduleEvent(EVENT_FUNGAL_SPORES, 13s, 19s);
-        events.ScheduleEvent(EVENT_SHOCK_BLAST, 13s, IsHeroic() ? 16s : 13s);
+        events.ScheduleEvent(EVENT_SHOCK_BLAST, 13s);
     }
 
     void Reset() override
@@ -173,7 +173,6 @@ struct boss_lady_nazjar : public BossAI
         _Reset();
         _isInTransition = false;
         _waterspoutPhaseCount = 0;
-        _killedAdds = 0;
         _wave.clear();
         me->MakeInterruptable(false);
     }
@@ -215,7 +214,7 @@ struct boss_lady_nazjar : public BossAI
         {
             case NPC_GEYSER:
                 summon->CastSpell(summon, SPELL_GEYSER_VISUAL);
-                summon->m_Events.AddEvent(new GeyserEruptionEvent(summon), summon->m_Events.CalculateTime(IsHeroic() ? 6000 : 5000));
+                summon->m_Events.AddEvent(new GeyserEruptionEvent(summon), summon->m_Events.CalculateTime(5000));
                 break;
             case NPC_WATERSPOUT:
                 summon->CastSpell(summon, SPELL_WATERSPOUT_TARGETING);
@@ -235,22 +234,19 @@ struct boss_lady_nazjar : public BossAI
     {
         if (summon->GetEntry() == NPC_NAZJAR_HONOR_GUARD || summon->GetEntry() == NPC_NAZJAR_TEMPEST_WITCH)
         {
-            // Surviving adds from a timed-out wave can still die during
-            // the next Waterspout. Only count the current wave.
-            if (!IsHeroic() && !_wave.erase(summon->GetGUID()))
-                return;
+            if (IsHeroic() && killer && killer->GetEntry() == NPC_GEYSER)
+                instance->DoUpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_BE_SPELL_TARGET, SPELL_ACHIEVEMENT_OLD_FAITHFUL, 0, summon);
 
-            ++_killedAdds;
-            if (_killedAdds == 3 && me->HasAura(SPELL_WATERSPOUT_SHIELD))
+            // Old Faithful also counts survivors of a timed-out wave, but
+            // only deaths from the current wave should end this shield.
+            if (_wave.erase(summon->GetGUID()) && _wave.empty())
             {
+                me->InterruptNonMeleeSpells(true, SPELL_WATERSPOUT_SHIELD);
                 me->RemoveAurasDueToSpell(SPELL_WATERSPOUT_SHIELD);
                 me->RemoveAurasDueToSpell(SPELL_WATERSPOUT_SUMMON_1);
                 me->RemoveAurasDueToSpell(SPELL_WATERSPOUT_SUMMON_2);
                 events.RescheduleEvent(EVENT_REENGAGE, 1ms);
             }
-
-            if (killer && killer->GetEntry() == NPC_GEYSER)
-                instance->DoUpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_BE_SPELL_TARGET, SPELL_ACHIEVEMENT_OLD_FAITHFUL, 0, summon);
         }
     }
 
@@ -262,31 +258,19 @@ struct boss_lady_nazjar : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (!IsHeroic())
-        {
-            if (_waterspoutPhaseCount >= 2 || _isInTransition)
-                return;
+        if (_waterspoutPhaseCount >= 2 || _isInTransition)
+            return;
 
-            uint32 const threshold = me->CountPctFromMaxHealth(_waterspoutPhaseCount ? 30 : 60);
-            if (me->GetHealth() > threshold && damage < me->GetHealth() - threshold)
-                return;
+        uint32 const threshold = me->CountPctFromMaxHealth(_waterspoutPhaseCount ? 30 : 60);
+        if (me->GetHealth() > threshold && damage < me->GetHealth() - threshold)
+            return;
 
-            // A single hit can cross both thresholds. Finish one wave
-            // at a time and let a lethal hit after the last wave through.
-            damage = me->GetHealth() > threshold ? me->GetHealth() - threshold : 0;
-            me->SetReactState(REACT_PASSIVE);
-            me->AttackStop();
-            _wave.clear();
-        }
-        else
-        {
-            if (damage >= me->GetHealth() && (_waterspoutPhaseCount < 2 || _isInTransition))
-                damage = me->GetHealth() - 1;
-
-            if (!((me->HealthBelowPctDamaged(60, damage) && _waterspoutPhaseCount == 0)
-                || (me->HealthBelowPctDamaged(30, damage) && _waterspoutPhaseCount == 1)))
-                return;
-        }
+        // A single hit can cross both thresholds. Finish one wave
+        // at a time and let a lethal hit after the last wave through.
+        damage = me->GetHealth() > threshold ? me->GetHealth() - threshold : 0;
+        me->SetReactState(REACT_PASSIVE);
+        me->AttackStop();
+        _wave.clear();
 
         _isInTransition = true;
         events.Reset();
@@ -300,15 +284,13 @@ struct boss_lady_nazjar : public BossAI
             DoCastSelf(SPELL_WATERSPOUT_SUMMON_2);
         }
         DoCastSelf(SPELL_WATERSPOUT_SHIELD);
-        events.ScheduleEvent(EVENT_REENGAGE, IsHeroic() ? 61500ms : 60s);
+        events.ScheduleEvent(EVENT_REENGAGE, 61500ms);
 
-        _killedAdds = 0;
         for (uint8 i = 0; i < 3; i++)
         {
             if (Creature* invader = DoSummon((i == 0 ? NPC_NAZJAR_HONOR_GUARD : NPC_NAZJAR_TEMPEST_WITCH), LadyNazjarAddPositions[i], 4 * IN_MILLISECONDS))
             {
-                if (!IsHeroic())
-                    _wave.insert(invader->GetGUID());
+                _wave.insert(invader->GetGUID());
                 invader->SetReactState(REACT_PASSIVE);
                 invader->SetDisableGravity(true);
                 invader->SendSetPlayHoverAnim(true);
@@ -350,7 +332,7 @@ struct boss_lady_nazjar : public BossAI
                 case EVENT_SHOCK_BLAST:
                     me->MakeInterruptable(true);
                     DoCastVictim(SPELL_SHOCK_BLAST);
-                    events.Repeat(IsHeroic() ? 15s : 13s, IsHeroic() ? 16s : 13s);
+                    events.Repeat(13s);
                     break;
                 case EVENT_REENGAGE:
                     _wave.clear();
@@ -362,13 +344,13 @@ struct boss_lady_nazjar : public BossAI
                     instance->SetData(DATA_LADY_NAZJAR_GEYSERS, NOT_STARTED);
                     events.ScheduleEvent(EVENT_SUMMON_GEYSER, 11s, 16s);
                     events.ScheduleEvent(EVENT_FUNGAL_SPORES, 13s, 19s);
-                    events.ScheduleEvent(EVENT_SHOCK_BLAST, 13s, IsHeroic() ? 16s : 13s);
+                    events.ScheduleEvent(EVENT_SHOCK_BLAST, 13s);
                     break;
                 default:
                     break;
             }
 
-            if (!IsHeroic() && me->HasUnitState(UNIT_STATE_CASTING))
+            if (me->HasUnitState(UNIT_STATE_CASTING))
                 return;
         }
         DoMeleeAttackIfReady();
@@ -388,7 +370,6 @@ private:
     }
 
     uint8 _waterspoutPhaseCount;
-    uint8 _killedAdds;
     bool _isInTransition;
     GuidSet _wave;
 };
@@ -516,20 +497,12 @@ class spell_nazjar_waterspout_targeting : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (targets.empty())
-            return;
-
-        InstanceScript* instance = GetCaster()->GetInstanceScript();
-        if (!instance)
-            return;
-
-        if (Creature* nazjar = instance->GetCreature(DATA_LADY_NAZJAR))
+        // The target spell has a map-wide radius. Choose a direction
+        // from players in the chamber, including when Naz'jar is passive.
+        targets.remove_if([caster = GetCaster()](WorldObject const* obj)
         {
-            targets.remove_if([nazjar](WorldObject const* obj)->bool
-            {
-                return nazjar->GetVictim() == obj;
-            });
-        }
+            return !obj->IsPlayer() || !caster->IsWithinDistInMap(obj, 60.0f);
+        });
 
         if (!targets.empty())
             Trinity::Containers::RandomResize(targets, 1);
