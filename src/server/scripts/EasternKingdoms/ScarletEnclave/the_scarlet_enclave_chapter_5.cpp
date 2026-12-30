@@ -16,6 +16,7 @@
  */
 
 #include "ScriptMgr.h"
+#include "CreatureAIImpl.h"
 #include "GameObject.h"
 #include "Map.h"
 #include "MotionMaster.h"
@@ -31,29 +32,16 @@
 
 namespace TheScarletEnclave::Chapter3
 {
-#define LESS_MOB // if you do not have a good server and do not want it to be laggy as hell
-//Light of Dawn
+// Light of Dawn
 enum mograine
 {
-#ifdef LESS_MOB
-    ENCOUNTER_DK_NUMBER               = 5,  // how many player queue to start the quest, or -
-    ENCOUNTER_DK_TIMER                = 10, // *every 5 minutes. These have to be done in instance data
-    ENCOUNTER_DEFENDER_NUMBER         = 10, // how many of defender
-    ENCOUNTER_EARTHSHATTER_NUMBER     = 1, // how many of earthshatter
-    ENCOUNTER_ABOMINATION_NUMBER      = 2,  // how many of abomination
-    ENCOUNTER_BEHEMOTH_NUMBER         = 1,  // how many of behemoth
-    ENCOUNTER_GHOUL_NUMBER            = 5, // how many of ghoul
-    ENCOUNTER_WARRIOR_NUMBER          = 1,  // how many of warrior
-#else
-    ENCOUNTER_DK_NUMBER               = 5,  // how many player queue to start the quest, or -
-    ENCOUNTER_DK_TIMER                = 10, // *every 5 minutes. These have to be done in instance data
-    ENCOUNTER_DEFENDER_NUMBER         = 20, // how many of defender
-    ENCOUNTER_EARTHSHATTER_NUMBER     = 20, // how many of earthshatter
-    ENCOUNTER_ABOMINATION_NUMBER      = 3,  // how many of abomination
-    ENCOUNTER_BEHEMOTH_NUMBER         = 2,  // how many of behemoth
-    ENCOUNTER_GHOUL_NUMBER            = 10, // how many of ghoul
-    ENCOUNTER_WARRIOR_NUMBER          = 2,  // how many of warrior
-#endif
+    QUEST_THE_LIGHT_OF_DAWN           = 12801,
+    ENCOUNTER_DEFENDER_NUMBER         = 20,
+    ENCOUNTER_EARTHSHATTER_NUMBER     = 1,  // Rimblat is a named defender.
+    ENCOUNTER_ABOMINATION_NUMBER      = 3,
+    ENCOUNTER_BEHEMOTH_NUMBER         = 2,
+    ENCOUNTER_GHOUL_NUMBER            = 10,
+    ENCOUNTER_WARRIOR_NUMBER          = 2,
     ENCOUNTER_TOTAL_DAWN              = 300,  // Total number
     ENCOUNTER_TOTAL_SCOURGE           = 10000,
 
@@ -346,9 +334,11 @@ public:
                 me->Mount(25279);
                 me->SetVisible(true);
 
-                sWorldStateMgr->SetValue(WORLD_STATE_SHOW_FORCES_REMAINING, 0, false, me->GetMap());
-                //sWorldStateMgr->SetValue(WORLD_STATE_SHOW_MINUTES_UNTIL_BATTLE, 0, false, me->GetMap());
-                sWorldStateMgr->SetValue(WORLD_STATE_BATTLE_IN_PROGRESS, 0, false, me->GetMap());
+                if (!me->IsSummon())
+                {
+                    sWorldStateMgr->SetValue(WORLD_STATE_SHOW_FORCES_REMAINING, 0, false, me->GetMap());
+                    sWorldStateMgr->SetValue(WORLD_STATE_BATTLE_IN_PROGRESS, 0, false, me->GetMap());
+                }
 
                 if (Creature* temp = ObjectAccessor::GetCreature(*me, uiTirionGUID))
                     temp->setDeathState(JUST_DIED);
@@ -438,9 +428,8 @@ public:
         }
 
         void MoveInLineOfSight(Unit* who) override
-
         {
-            if (!who)
+            if (!bIsBattle || !who)
                 return;
 
             if (me->IsValidAttackTarget(who))
@@ -482,7 +471,11 @@ public:
                     NPCChangeTarget(uiThassarianGUID);
 
                     me->Dismount();
-                    me->CastSpell(me, SPELL_THE_MIGHT_OF_MOGRAINE, true); // need to fix, on player only
+                    // The spell is a friendly area aura centred on Darion.
+                    DoCastSelf(SPELL_THE_MIGHT_OF_MOGRAINE, true);
+                    sWorldStateMgr->SetValue(WORLD_STATE_FORCES_OF_THE_LIGHT_REMAINING, uiTotal_dawn, false, me->GetMap());
+                    sWorldStateMgr->SetValue(WORLD_STATE_FORCES_OF_THE_SCOURGE_REMAINING, uiTotal_scourge, false, me->GetMap());
+                    sWorldStateMgr->SetValue(WORLD_STATE_SHOW_FORCES_REMAINING, 1, false, me->GetMap());
 
                     if (Creature* temp = ObjectAccessor::GetCreature(*me, uiKoltiraGUID))
                         temp->Dismount();
@@ -590,7 +583,6 @@ public:
                             break;
 
                         case 1:  // just delay
-                            //sWorldStateMgr->SetValue(WORLD_STATE_SHOW_FORCES_REMAINING, 1, false, me->GetMap());
                             sWorldStateMgr->SetValue(WORLD_STATE_SHOW_MINUTES_UNTIL_BATTLE, 0, false, me->GetMap());
                             sWorldStateMgr->SetValue(WORLD_STATE_BATTLE_IN_PROGRESS, 1, false, me->GetMap());
                             me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
@@ -613,77 +605,17 @@ public:
                             JumpToNextStep(3000);
                             break;
 
-                        case 4: // summon ghoul
-                            // Dunno whats the summon spell, so workaround
-                            DoCast(me, 33271); // shack effect
-                            uiPhase_timer = 500;
-                            if (uiSummon_counter < ENCOUNTER_GHOUL_NUMBER)
-                            {
-                                Unit* temp = me->SummonCreature(NPC_ACHERUS_GHOUL, (me->GetPositionX() - 20) + rand32() % 40, (me->GetPositionY() - 20) + rand32() % 40, me->GetPositionZ(), 0, TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 300000);
-                                temp->SetWalk(false);
-                                temp->SetFaction(FACTION_UNDEAD_SCOURGE_3);
-                                uiGhoulGUID[uiSummon_counter] = temp->GetGUID();
-                                ++uiSummon_counter;
-                            }
-                            else
-                            {
-                                uiSummon_counter = 0;
-                                ++uiStep;
-                            }
+                        case 4:
+                            RaiseScourge(uiGhoulGUID, NPC_ACHERUS_GHOUL);
                             break;
-
-                        case 5: // summon abomination
-                            DoCast(me, 33271); // shack effect
-                            uiPhase_timer = 500;
-                            if (uiSummon_counter < ENCOUNTER_ABOMINATION_NUMBER)
-                            {
-                                Unit* temp = me->SummonCreature(NPC_RAMPAGING_ABOMINATION, (me->GetPositionX() - 20) + rand32() % 40, (me->GetPositionY() - 20) + rand32() % 40, me->GetPositionZ(), 0, TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 300000);
-                                temp->SetWalk(false);
-                                temp->SetFaction(FACTION_UNDEAD_SCOURGE_3);
-                                uiAbominationGUID[uiSummon_counter] = temp->GetGUID();
-                                ++uiSummon_counter;
-                            }
-                            else
-                            {
-                                uiSummon_counter = 0;
-                                ++uiStep;
-                            }
+                        case 5:
+                            RaiseScourge(uiAbominationGUID, NPC_RAMPAGING_ABOMINATION);
                             break;
-
-                        case 6: // summon warrior
-                            DoCast(me, 33271); // shack effect
-                            uiPhase_timer = 500;
-                            if (uiSummon_counter < ENCOUNTER_WARRIOR_NUMBER)
-                            {
-                                Unit* temp = me->SummonCreature(NPC_WARRIOR_OF_THE_FROZEN_WASTES, (me->GetPositionX() - 20) + rand32() % 40, (me->GetPositionY() - 20) + rand32() % 40, me->GetPositionZ(), 0, TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 300000);
-                                temp->SetWalk(false);
-                                temp->SetFaction(FACTION_UNDEAD_SCOURGE_3);
-                                uiWarriorGUID[uiSummon_counter] = temp->GetGUID();
-                                ++uiSummon_counter;
-                            }
-                            else
-                            {
-                                uiSummon_counter = 0;
-                                ++uiStep;
-                            }
+                        case 6:
+                            RaiseScourge(uiWarriorGUID, NPC_WARRIOR_OF_THE_FROZEN_WASTES);
                             break;
-
-                        case 7: // summon warrior
-                            DoCast(me, 33271); // shack effect
-                            uiPhase_timer = 500;
-                            if (uiSummon_counter < ENCOUNTER_BEHEMOTH_NUMBER)
-                            {
-                                Unit* temp = me->SummonCreature(NPC_FLESH_BEHEMOTH, (me->GetPositionX() - 20) + rand32() % 40, (me->GetPositionY() - 20) + rand32() % 40, me->GetPositionZ(), 0, TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 300000);
-                                temp->SetWalk(false);
-                                temp->SetFaction(FACTION_UNDEAD_SCOURGE_3);
-                                uiBehemothGUID[uiSummon_counter] = temp->GetGUID();
-                                ++uiSummon_counter;
-                            }
-                            else
-                            {
-                                uiSummon_counter = 0;
-                                ++uiStep;
-                            }
+                        case 7:
+                            RaiseScourge(uiBehemothGUID, NPC_FLESH_BEHEMOTH);
                             break;
 
                         case 8: // summon announce
@@ -966,21 +898,22 @@ public:
 
                                 if (fLichPositionX && fLichPositionY)
                                 {
-                                    Unit* temp = me->SummonCreature(NPC_DEFENDER_OF_THE_LIGHT, LightofDawnLoc[0].GetPositionWithOffset({ float(rand32() % 10), float(rand32() % 10), 0.0f, 0.0f }), TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 10000);
-                                    temp->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_ATTACK_UNARMED);
-                                    temp->SetWalk(false);
-                                    temp->SetSpeedRate(MOVE_RUN, 2.0f);
-                                    temp->SetFaction(me->GetFaction());
-                                    temp->GetMotionMaster()->MovePoint(0, fLichPositionX, fLichPositionY, fLichPositionZ);
-                                    uiDefenderGUID[0] = temp->GetGUID();
+                                    auto charge = [&](uint32 entry, ObjectGuid& guid)
+                                    {
+                                        Position pos = LightofDawnLoc[0].GetPositionWithOffset({ frand(0.0f, 10.0f), frand(0.0f, 10.0f), 0.0f, 0.0f });
+                                        if (Creature* defender = me->SummonCreature(entry, pos, TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 10000))
+                                        {
+                                            defender->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_ATTACK_UNARMED);
+                                            defender->SetWalk(false);
+                                            defender->SetSpeedRate(MOVE_RUN, 2.0f);
+                                            defender->SetFaction(me->GetFaction());
+                                            defender->GetMotionMaster()->MovePoint(0, fLichPositionX, fLichPositionY, fLichPositionZ);
+                                            guid = defender->GetGUID();
+                                        }
+                                    };
 
-                                    temp = me->SummonCreature(NPC_RIMBLAT_EARTHSHATTER, LightofDawnLoc[0].GetPositionWithOffset({ float(rand32() % 10), float(rand32() % 10), 0.0f, 0.0f }), TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 10000);
-                                    temp->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_ATTACK_UNARMED);
-                                    temp->SetWalk(false);
-                                    temp->SetSpeedRate(MOVE_RUN, 2.0f);
-                                    temp->SetFaction(me->GetFaction());
-                                    temp->GetMotionMaster()->MovePoint(0, fLichPositionX, fLichPositionY, fLichPositionZ);
-                                    uiEarthshatterGUID[0] = temp->GetGUID();
+                                    charge(NPC_DEFENDER_OF_THE_LIGHT, uiDefenderGUID[0]);
+                                    charge(NPC_RIMBLAT_EARTHSHATTER, uiEarthshatterGUID[0]);
                                 }
                                 if (Creature* temp = ObjectAccessor::GetCreature(*me, uiMaxwellGUID))
                                 {
@@ -1262,20 +1195,23 @@ public:
                             break;
 
                         case 71:
-                            //if (GameObject* go = ObjectAccessor::GetGameObject(*me, uiDawnofLightGUID)) // Turn off dawn of light
-                            //    go->SetPhaseMask(0, true);
+                            for (auto const& ref : me->GetMap()->GetPlayers())
                             {
-                                // search players with in 50 yards for quest credit
-                                Map::PlayerList const& PlayerList = me->GetMap()->GetPlayers();
-                                if (!PlayerList.isEmpty())
-                                {
-                                    for (Map::PlayerList::const_iterator i = PlayerList.begin(); i != PlayerList.end(); ++i)
-                                        if (i->GetSource()->IsAlive() && me->IsWithinDistInMap(i->GetSource(), 50))
-                                            i->GetSource()->CastSpell(i->GetSource(), SPELL_THE_LIGHT_OF_DAWN_Q, false);
-                                }
+                                Player* player = ref.GetSource();
+                                if (player && player->IsAlive() && me->IsWithinDistInMap(player, 50.0f) &&
+                                    player->GetQuestStatus(QUEST_THE_LIGHT_OF_DAWN) == QUEST_STATUS_INCOMPLETE)
+                                    player->CastSpell(player, SPELL_THE_LIGHT_OF_DAWN_Q, true);
                             }
-                            me->SetVisible(false); // respawns another Darion for quest turn in
-                            me->SummonCreature(NPC_HIGHLORD_DARION_MOGRAINE, me->GetPositionX(), me->GetPositionY(), me->GetPositionZ(), 0, TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 180000);
+
+                            // The quest giver at the chapel must not start another siege.
+                            if (Creature* turnIn = me->SummonCreature(NPC_HIGHLORD_DARION_MOGRAINE, *me, TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 180000))
+                            {
+                                turnIn->Dismount();
+                                turnIn->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+                                me->SetVisible(false);
+                            }
+                            else
+                                me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER);
                             JumpToNextStep(1000);
                             break;
 
@@ -1379,7 +1315,8 @@ public:
                 if (uiFight_duration <= diff)
                 {
                     bIsBattle = false;
-                    uiFight_duration = 300000;
+                    sWorldStateMgr->SetValue(WORLD_STATE_SHOW_FORCES_REMAINING, 0, false, me->GetMap());
+                    sWorldStateMgr->SetValue(WORLD_STATE_BATTLE_IN_PROGRESS, 0, false, me->GetMap());
 
                     if (me->HasAura(SPELL_THE_MIGHT_OF_MOGRAINE))
                         me->RemoveAurasDueToSpell(SPELL_THE_MIGHT_OF_MOGRAINE);
@@ -1388,7 +1325,8 @@ public:
                     me->InterruptNonMeleeSpells(false);
                     me->SetWalk(false);
 
-                    EngagementOver();
+                    if (me->IsEngaged())
+                        EngagementOver();
 
                     for (uint8 i = 0; i < ENCOUNTER_DEFENDER_NUMBER; ++i)
                         DespawnNPC(uiDefenderGUID[i]);
@@ -1492,107 +1430,89 @@ public:
                         }
         }
 
+        template <size_t N>
+        void RaiseScourge(ObjectGuid (&guids)[N], uint32 entry)
+        {
+            DoCastSelf(33271);
+            uiPhase_timer = 500;
+            if (uiSummon_counter == N)
+            {
+                uiSummon_counter = 0;
+                ++uiStep;
+                return;
+            }
+
+            Position pos = me->GetPositionWithOffset({ frand(-20.0f, 20.0f), frand(-20.0f, 20.0f), 0.0f, 0.0f });
+            if (Creature* soldier = me->SummonCreature(entry, pos, TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 360000))
+            {
+                soldier->SetWalk(false);
+                soldier->SetFaction(FACTION_UNDEAD_SCOURGE_3);
+                guids[uiSummon_counter] = soldier->GetGUID();
+            }
+            ++uiSummon_counter;
+        }
+
+        void SummonedCreatureDies(Creature* summon, Unit* /*killer*/) override
+        {
+            if (!bIsBattle)
+                return;
+
+            switch (summon->GetEntry())
+            {
+                case NPC_DEFENDER_OF_THE_LIGHT:
+                    if (uiTotal_dawn)
+                        sWorldStateMgr->SetValue(WORLD_STATE_FORCES_OF_THE_LIGHT_REMAINING, --uiTotal_dawn, false, me->GetMap());
+                    // Tirion intervenes after the defenders take heavy losses. Keep the timer for sparse groups.
+                    if (uiTotal_dawn <= ENCOUNTER_TOTAL_DAWN - 100 && uiFight_duration > 5000)
+                        uiFight_duration = 5000;
+                    break;
+                case NPC_ACHERUS_GHOUL:
+                case NPC_RAMPAGING_ABOMINATION:
+                case NPC_WARRIOR_OF_THE_FROZEN_WASTES:
+                case NPC_FLESH_BEHEMOTH:
+                    if (uiTotal_scourge)
+                        sWorldStateMgr->SetValue(WORLD_STATE_FORCES_OF_THE_SCOURGE_REMAINING, --uiTotal_scourge, false, me->GetMap());
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        void Reinforce(ObjectGuid& guid, uint32 entry, bool defender)
+        {
+            if (Creature* soldier = ObjectAccessor::GetCreature(*me, guid))
+                if (soldier->IsAlive())
+                    return;
+
+            Position pos = LightofDawnLoc[0].GetPositionWithOffset({ frand(0.0f, 30.0f), frand(0.0f, 30.0f), 0.0f, 0.0f });
+            if (Creature* soldier = me->SummonCreature(entry, pos, TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 300000))
+            {
+                soldier->SetFaction(defender ? FACTION_SCARLET_CRUSADE : FACTION_UNDEAD_SCOURGE_3);
+                guid = soldier->GetGUID();
+                if (defender)
+                    AddThreat(soldier, 0.0f);
+            }
+        }
+
         void SpawnNPC()
         {
-            Unit* temp = nullptr;
+            for (ObjectGuid& guid : uiGhoulGUID)
+                Reinforce(guid, NPC_ACHERUS_GHOUL, false);
+            for (ObjectGuid& guid : uiAbominationGUID)
+                Reinforce(guid, NPC_RAMPAGING_ABOMINATION, false);
+            for (ObjectGuid& guid : uiWarriorGUID)
+                Reinforce(guid, NPC_WARRIOR_OF_THE_FROZEN_WASTES, false);
+            for (ObjectGuid& guid : uiBehemothGUID)
+                Reinforce(guid, NPC_FLESH_BEHEMOTH, false);
+            for (ObjectGuid& guid : uiDefenderGUID)
+                Reinforce(guid, NPC_DEFENDER_OF_THE_LIGHT, true);
+            for (ObjectGuid& guid : uiEarthshatterGUID)
+                Reinforce(guid, NPC_RIMBLAT_EARTHSHATTER, true);
 
-            // Death
-            for (uint8 i = 0; i < ENCOUNTER_GHOUL_NUMBER; ++i)
-            {
-                temp = ObjectAccessor::GetCreature(*me, uiGhoulGUID[i]);
-                if (!temp)
-                {
-                    temp = me->SummonCreature(NPC_ACHERUS_GHOUL, LightofDawnLoc[0].GetPositionWithOffset({ float(rand32() % 30), float(rand32() % 30), 0.0f, 0.0f }), TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 300000);
-                    temp->SetFaction(FACTION_UNDEAD_SCOURGE_3);
-                    uiGhoulGUID[i] = temp->GetGUID();
-                }
-            }
-            for (uint8 i = 0; i < ENCOUNTER_ABOMINATION_NUMBER; ++i)
-            {
-                temp = ObjectAccessor::GetCreature(*me, uiAbominationGUID[i]);
-                if (!temp)
-                {
-                    temp = me->SummonCreature(NPC_WARRIOR_OF_THE_FROZEN_WASTES, LightofDawnLoc[0].GetPositionWithOffset({ float(rand32() % 30), float(rand32() % 30), 0.0f, 0.0f }), TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 300000);
-                    temp->SetFaction(FACTION_UNDEAD_SCOURGE_3);
-                    uiAbominationGUID[i] = temp->GetGUID();
-                }
-            }
-            for (uint8 i = 0; i < ENCOUNTER_WARRIOR_NUMBER; ++i)
-            {
-                temp = ObjectAccessor::GetCreature(*me, uiWarriorGUID[i]);
-                if (!temp)
-                {
-                    temp = me->SummonCreature(NPC_RAMPAGING_ABOMINATION, LightofDawnLoc[0].GetPositionWithOffset({ float(rand32() % 30), float(rand32() % 30), 0.0f, 0.0f }), TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 300000);
-                    temp->SetFaction(FACTION_UNDEAD_SCOURGE_3);
-                    uiWarriorGUID[i] = temp->GetGUID();
-                }
-            }
-            for (uint8 i = 0; i < ENCOUNTER_BEHEMOTH_NUMBER; ++i)
-            {
-                temp = ObjectAccessor::GetCreature(*me, uiBehemothGUID[i]);
-                if (!temp)
-                {
-                    temp = me->SummonCreature(NPC_FLESH_BEHEMOTH, LightofDawnLoc[0].GetPositionWithOffset({ float(rand32() % 30), float(rand32() % 30), 0.0f, 0.0f }), TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 300000);
-                    temp->SetFaction(FACTION_UNDEAD_SCOURGE_3);
-                    uiBehemothGUID[i] = temp->GetGUID();
-                }
-            }
-
-            // Dawn
-            for (uint8 i = 0; i < ENCOUNTER_DEFENDER_NUMBER; ++i)
-            {
-                temp = ObjectAccessor::GetCreature(*me, uiDefenderGUID[i]);
-                if (!temp)
-                {
-                    temp = me->SummonCreature(NPC_DEFENDER_OF_THE_LIGHT, LightofDawnLoc[0].GetPositionWithOffset({ float(rand32() % 30), float(rand32() % 30), 0.0f, 0.0f }), TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 300000);
-                    temp->SetFaction(FACTION_SCARLET_CRUSADE);
-                    AddThreat(temp, 0.0f);
-                    uiDefenderGUID[i] = temp->GetGUID();
-                }
-            }
-            for (uint8 i = 0; i < ENCOUNTER_EARTHSHATTER_NUMBER; ++i)
-            {
-                temp = ObjectAccessor::GetCreature(*me, uiEarthshatterGUID[i]);
-                if (!temp)
-                {
-                    temp = me->SummonCreature(NPC_RIMBLAT_EARTHSHATTER, LightofDawnLoc[0].GetPositionWithOffset({ float(rand32() % 30), float(rand32() % 30), 0.0f, 0.0f }), TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 300000);
-                    temp->SetFaction(FACTION_SCARLET_CRUSADE);
-                    AddThreat(temp, 0.0f);
-                    uiEarthshatterGUID[i] = temp->GetGUID();
-                }
-            }
-            temp = ObjectAccessor::GetCreature(*me, uiKorfaxGUID);
-            if (!temp)
-            {
-                temp = me->SummonCreature(NPC_KORFAX_CHAMPION_OF_THE_LIGHT, LightofDawnLoc[0].GetPositionWithOffset({ float(rand32() % 30), float(rand32() % 30), 0.0f, 0.0f }), TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 600000);
-                temp->SetFaction(FACTION_SCARLET_CRUSADE);
-                AddThreat(temp, 0.0f);
-                uiKorfaxGUID = temp->GetGUID();
-            }
-            temp = ObjectAccessor::GetCreature(*me, uiMaxwellGUID);
-            if (!temp)
-            {
-                temp = me->SummonCreature(NPC_LORD_MAXWELL_TYROSUS, LightofDawnLoc[0].GetPositionWithOffset({ float(rand32() % 30), float(rand32() % 30), 0.0f, 0.0f }), TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 600000);
-                temp->SetFaction(FACTION_SCARLET_CRUSADE);
-                AddThreat(temp, 0.0f);
-                uiMaxwellGUID = temp->GetGUID();
-            }
-            temp = ObjectAccessor::GetCreature(*me, uiEligorGUID);
-            if (!temp)
-            {
-                temp = me->SummonCreature(NPC_COMMANDER_ELIGOR_DAWNBRINGER, LightofDawnLoc[0].GetPositionWithOffset({ float(rand32() % 30), float(rand32() % 30), 0.0f, 0.0f }), TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 600000);
-                temp->SetFaction(FACTION_SCARLET_CRUSADE);
-                AddThreat(temp, 0.0f);
-                uiEligorGUID = temp->GetGUID();
-            }
-            temp = ObjectAccessor::GetCreature(*me, uiRayneGUID);
-            if (!temp)
-            {
-                temp = me->SummonCreature(NPC_RAYNE, LightofDawnLoc[0].GetPositionWithOffset({ float(rand32() % 30), float(rand32() % 30), 0.0f, 0.0f }), TEMPSUMMON_TIMED_OR_CORPSE_DESPAWN, 300000);
-                temp->SetFaction(FACTION_SCARLET_CRUSADE);
-                AddThreat(temp, 0.0f);
-                uiRayneGUID = temp->GetGUID();
-            }
+            Reinforce(uiKorfaxGUID, NPC_KORFAX_CHAMPION_OF_THE_LIGHT, true);
+            Reinforce(uiMaxwellGUID, NPC_LORD_MAXWELL_TYROSUS, true);
+            Reinforce(uiEligorGUID, NPC_COMMANDER_ELIGOR_DAWNBRINGER, true);
+            Reinforce(uiRayneGUID, NPC_RAYNE, true);
         }
 
         void DespawnNPC(ObjectGuid pGUID)
@@ -1605,6 +1525,12 @@ public:
                 }
         }
 
+        bool CanStartBattle(Player const* player)
+        {
+            return !me->IsSummon() && !uiStep && !HasEscortState(STATE_ESCORT_ESCORTING) && !me->IsEngaged() &&
+                player->GetQuestStatus(QUEST_THE_LIGHT_OF_DAWN) == QUEST_STATUS_INCOMPLETE;
+        }
+
         bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 gossipListId) override
         {
             uint32 const action = player->PlayerTalkClass->GetGossipOptionAction(gossipListId);
@@ -1613,8 +1539,14 @@ public:
             {
                 case GOSSIP_ACTION_INFO_DEF + 1:
                     CloseGossipMenuFor(player);
-                    uiStep = 1;
-                    Start(true, true, player->GetGUID());
+                    if (CanStartBattle(player))
+                    {
+                        uiStep = 1;
+                        // This is a shared battle, including players who join after the charge.
+                        SetDespawnAtFar(false);
+                        me->setActive(true);
+                        Start(true, true);
+                    }
                     break;
             }
             return true;
@@ -1625,8 +1557,8 @@ public:
             if (me->IsQuestGiver())
                 player->PrepareQuestMenu(me->GetGUID());
 
-            if (player->GetQuestStatus(12801) == QUEST_STATUS_INCOMPLETE)
-                AddGossipItemFor(player, GOSSIP_ICON_CHAT, "I am ready.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
+            if (CanStartBattle(player))
+                AddGossipItemFor(player, Player::GetDefaultGossipMenuForSource(me), 0, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
 
             SendGossipMenuFor(player, player->GetGossipTextId(me), me->GetGUID());
 
