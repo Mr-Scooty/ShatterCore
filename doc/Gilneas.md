@@ -19,6 +19,8 @@ The two Gilneas quest categories (4714 and 4755) contain 118 records. Fourteen a
 
 Only one line should be available from the instructor handoff. Learn the ability from the trainer at level 3. Attack Bloodfang Worgen for the damage lessons and heal wounded guards for the healing lessons.
 
+For the hunter lesson, accept *Steady Shot* from Huntsman Blake and select *Train me.* Check that the trainer window opens, that Steady Shot requires level 3 and that a single purchase teaches the spell. Use it twice on Bloodfang Worgen, then return to Blake for *Safety in Numbers*.
+
 | Class | Introduction | Ability | Safety in Numbers |
 | --- | --- | --- | --- |
 | Warrior | 14265 | 14266 Charge | 14286 |
