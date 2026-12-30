@@ -17,11 +17,13 @@
 
 #include "ScriptMgr.h"
 #include "MotionMaster.h"
+#include "ObjectAccessor.h"
 #include "PassiveAI.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
 #include "SmartAI.h"
 #include "SpellInfo.h"
+#include "TemporarySummon.h"
 #include "Vehicle.h"
 
 namespace Mulgore
@@ -395,6 +397,201 @@ struct npc_mulgore_agitated_earth_spirit : SmartAI
 private:
     bool _played = false;
 };
+
+// 36931 - War Dance. Keep Orno's normal Bloody Strike until Baine intervenes.
+struct npc_mulgore_orno_grimtotem : SmartAI
+{
+    using SmartAI::SmartAI;
+
+    enum
+    {
+        QUEST_WAR_DANCE    = 24540,
+        NPC_BAINE          = 37058,
+        NPC_AMBUSHER       = 37062,
+        SPELL_AMBUSH_LEFT  = 69827,
+        SPELL_AMBUSH_RIGHT = 69834,
+        SPELL_WAR_STOMP    = 69830,
+        SPELL_CHARGE       = 69879,
+        SPELL_FINAL_STOMP  = 69847,
+
+        SAY_ORNO_ENOUGH    = 0,
+        SAY_ORNO_AMBUSH    = 1,
+        SAY_ORNO_TAUNT     = 2,
+        SAY_ORNO_DEFEAT    = 3,
+        SAY_BAINE_ARRIVAL  = 0,
+        SAY_BAINE_CAIRNE   = 1,
+        SAY_BAINE_STOMP    = 2,
+        SAY_BAINE_FINISH   = 3,
+        SAY_BAINE_VICTORY  = 4,
+        SAY_BAINE_RETURN   = 5
+    };
+
+    void DamageTaken(Unit* attacker, uint32& damage) override
+    {
+        SmartAI::DamageTaken(attacker, damage);
+        if (!_baine.IsEmpty() || !attacker || !damage || damage >= me->GetHealth() || !me->HealthBelowPctDamaged(80, damage))
+            return;
+
+        Player* player = me->GetLootRecipient();
+        if (!player)
+            player = attacker->GetCharmerOrOwnerPlayerOrPlayerItself();
+        if (!player || player->GetQuestStatus(QUEST_WAR_DANCE) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        Creature* baine = me->SummonCreature(NPC_BAINE, me->GetNearPosition(7.0f, 1.57f), TEMPSUMMON_TIMED_DESPAWN, 40s);
+        if (!baine)
+            return;
+
+        me->setActive(true); // Finish or reset even if the last player leaves the grid.
+        _player = player->GetGUID();
+        _baine = baine->GetGUID();
+        baine->SetReactState(REACT_PASSIVE);
+        baine->SetFacingToObject(me);
+        me->InterruptNonMeleeSpells(true);
+        me->AttackStop();
+        me->SetReactState(REACT_PASSIVE);
+        me->setRegeneratingHealth(false);
+        me->SetImmuneToPC(true, true);
+        me->GetMotionMaster()->MoveIdle();
+        me->SetFacingToObject(baine);
+        Talk(SAY_ORNO_ENOUGH, player);
+        _timer = 1500;
+    }
+
+    void JustSummoned(Creature* summon) override
+    {
+        SmartAI::JustSummoned(summon);
+        if (summon->GetEntry() != NPC_AMBUSHER)
+            return;
+
+        _ambushers.push_back(summon->GetGUID());
+        summon->DespawnOrUnsummon(25s);
+        if (Creature* baine = ObjectAccessor::GetCreature(*me, _baine))
+        {
+            summon->SetReactState(REACT_DEFENSIVE);
+            summon->AI()->AttackStart(baine);
+        }
+    }
+
+    void EnterEvadeMode(EvadeReason why) override
+    {
+        if (Creature* baine = ObjectAccessor::GetCreature(*me, _baine))
+            baine->DespawnOrUnsummon();
+
+        ClearScene();
+        SmartAI::EnterEvadeMode(why);
+    }
+
+    void JustDied(Unit* killer) override
+    {
+        if (Creature* baine = ObjectAccessor::GetCreature(*me, _baine))
+        {
+            baine->AI()->Talk(SAY_BAINE_FINISH);
+            baine->m_Events.AddEventAtOffset([baine] { baine->AI()->Talk(SAY_BAINE_VICTORY); }, 2s);
+            baine->m_Events.AddEventAtOffset([baine] { baine->AI()->Talk(SAY_BAINE_RETURN); }, 7s);
+            baine->DespawnOrUnsummon(11s);
+        }
+
+        ClearScene();
+        SmartAI::JustDied(killer);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_baine.IsEmpty())
+        {
+            SmartAI::UpdateAI(diff);
+            return;
+        }
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _player);
+        Creature* baine = ObjectAccessor::GetCreature(*me, _baine);
+        if (!baine || !baine->IsAlive() || !player || !player->IsAlive() || !me->IsWithinDistInMap(player, 60.0f)
+            || player->GetQuestStatus(QUEST_WAR_DANCE) != QUEST_STATUS_INCOMPLETE)
+        {
+            EnterEvadeMode(EVADE_REASON_NO_HOSTILES);
+            return;
+        }
+
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+
+        switch (_step++)
+        {
+            case 0:
+                baine->AI()->Talk(SAY_BAINE_ARRIVAL, me);
+                _timer = 2000;
+                break;
+            case 1:
+                Talk(SAY_ORNO_AMBUSH, baine);
+                DoCastSelf(SPELL_AMBUSH_LEFT, true);
+                DoCastSelf(SPELL_AMBUSH_RIGHT, true);
+                _timer = 3500;
+                break;
+            case 2:
+                Talk(SAY_ORNO_TAUNT, baine);
+                _timer = 3000;
+                break;
+            case 3:
+                baine->AI()->Talk(SAY_BAINE_CAIRNE, me);
+                _timer = 4500;
+                break;
+            case 4:
+                baine->AI()->Talk(SAY_BAINE_STOMP, me);
+                baine->CastSpell(baine, SPELL_WAR_STOMP, true);
+                _timer = 800;
+                break;
+            case 5:
+                for (ObjectGuid guid : _ambushers)
+                    if (Creature* ambusher = ObjectAccessor::GetCreature(*me, guid))
+                        if (ambusher->IsAlive())
+                            Unit::Kill(baine, ambusher);
+
+                baine->CastSpell(me, SPELL_CHARGE, true);
+                _timer = 600;
+                break;
+            case 6:
+                baine->CastSpell(baine, SPELL_FINAL_STOMP, true);
+                _timer = 1100;
+                break;
+            case 7:
+                Talk(SAY_ORNO_DEFEAT, baine);
+                _timer = 2000;
+                break;
+            default:
+                // Baine supplies the finishing blow. Reward the original tap and its group.
+                me->LowerPlayerDamageReq(me->GetMaxHealth());
+                Unit::Kill(baine, me);
+                break;
+        }
+    }
+
+private:
+    void ClearScene()
+    {
+        for (ObjectGuid guid : _ambushers)
+            if (Creature* ambusher = ObjectAccessor::GetCreature(*me, guid))
+                ambusher->DespawnOrUnsummon();
+
+        _ambushers.clear();
+        _baine.Clear();
+        _player.Clear();
+        _step = 0;
+        me->setActive(false);
+        me->setRegeneratingHealth(true);
+        me->SetImmuneToPC(false);
+        me->SetReactState(REACT_AGGRESSIVE);
+    }
+
+    std::vector<ObjectGuid> _ambushers;
+    ObjectGuid _baine;
+    ObjectGuid _player;
+    uint32 _timer = 0;
+    uint8 _step = 0;
+};
 }
 
 void AddSC_mulgore()
@@ -405,4 +602,5 @@ void AddSC_mulgore()
     RegisterCreatureAI(npc_mulgore_chief_squealer_thornmantle);
     RegisterCreatureAI(npc_mulgore_wounded_brave);
     RegisterCreatureAI(npc_mulgore_agitated_earth_spirit);
+    RegisterCreatureAI(npc_mulgore_orno_grimtotem);
 }
