@@ -49,7 +49,6 @@ enum Events
     EVENT_DIVINE_RECKONING,
     EVENT_CAST_SHIELD,
     EVENT_ACTIVATE_BEACONS,
-    EVENT_CAST_BEAMS,
     EVENT_ACHIEVEMENT_FAILED
 };
 
@@ -232,14 +231,8 @@ struct boss_temple_guardian_anhuur : public BossAI
                     DoCastAOE(SPELL_ACTIVATE_BEACONS, true);
                     DoCastSelf(SPELL_REVERBERATING_HYMN);
                     instance->SetData(DATA_HANDLE_SHIELD_VISUAL, IN_PROGRESS);
-                    if (IsHeroic())
-                        events.ScheduleEvent(EVENT_CAST_BEAMS, 1s, 0, PHASE_SHIELD);
-                    else
-                        instance->SetData(DATA_HANDLE_BEAM_OF_LIGHT, IN_PROGRESS);
-                    events.ScheduleEvent(EVENT_ACHIEVEMENT_FAILED, 15s, 0, PHASE_SHIELD);
-                    break;
-                case EVENT_CAST_BEAMS:
                     instance->SetData(DATA_HANDLE_BEAM_OF_LIGHT, IN_PROGRESS);
+                    events.ScheduleEvent(EVENT_ACHIEVEMENT_FAILED, 15s, 0, PHASE_SHIELD);
                     break;
                 case EVENT_ACHIEVEMENT_FAILED:
                     instance->DoUpdateWorldState(WORLD_STATE_ID_I_HATE_THAT_SONG, 1);
@@ -282,9 +275,8 @@ struct boss_temple_guardian_anhuur : public BossAI
 
         // Both eyes force the same cast. Rolling the spare tick into a permanent
         // aura (-1 ms) would make the patch expire after just one tick.
-        if (!IsHeroic())
-            if (Aura* light = target->GetAura(SPELL_BURNING_LIGHT_PERIODIC))
-                light->RefreshDuration();
+        if (Aura* light = target->GetAura(SPELL_BURNING_LIGHT_PERIODIC))
+            light->RefreshDuration();
     }
 
     void EnterShieldPhase()
@@ -326,21 +318,12 @@ struct go_anhuur_beacon_of_light : public GameObjectAI
 
     bool GossipHello(Player* /*player*/) override
     {
-        if (!me->GetMap()->IsHeroic())
-        {
-            // The next shield may start before a despawned lever would respawn.
-            // Keep it in place so Activate Beacons can re-enable it immediately.
-            if (me->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE))
-                return true;
+        // The heroic lock has its own ten-second opening cast. Leave both
+        // levers in place for Activate Beacons, even on back-to-back shields.
+        if (me->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE))
+            return true;
 
-            me->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
-        }
-        else
-        {
-            me->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_IN_USE);
-            me->DespawnOrUnsummon(1s + 200ms, 5s);
-        }
-
+        me->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
         me->SendCustomAnim(0);
         me->CastSpell(nullptr, me->GetGOInfo()->goober.spell);
         return true;
