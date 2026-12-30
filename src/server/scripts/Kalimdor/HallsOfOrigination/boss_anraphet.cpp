@@ -222,7 +222,7 @@ struct boss_anraphet : public BossAI
                     break;
                 case EVENT_ANRAPHET_ALPHA_BEAMS:
                     // Crumbling Ruin shares a ten-second category cooldown with Alpha Beams.
-                    if (!IsHeroic() && !me->GetSpellHistory()->IsReady(sSpellMgr->GetSpellInfo(SPELL_ALPHA_BEAMS)))
+                    if (!me->GetSpellHistory()->IsReady(sSpellMgr->GetSpellInfo(SPELL_ALPHA_BEAMS)))
                     {
                         events.Repeat(500ms);
                         break;
@@ -230,12 +230,12 @@ struct boss_anraphet : public BossAI
 
                     DoCastSelf(SPELL_ALPHA_BEAMS);
                     events.ScheduleEvent(EVENT_ANRAPHET_CRUMBLING_RUIN, Seconds(12), 0, PHASE_COMBAT);
-                    events.ScheduleEvent(EVENT_ANRAPHET_ALPHA_BEAMS, Seconds(40), Seconds(45), 0, PHASE_COMBAT);
+                    events.ScheduleEvent(EVENT_ANRAPHET_ALPHA_BEAMS, 47s, 0, PHASE_COMBAT);
                     break;
                 case EVENT_ANRAPHET_OMEGA_STANCE:
                     DoCastSelf(SPELL_OMEGA_STANCE);
                     Talk(ANRAPHET_SAY_OMEGA_STANCE);
-                    events.ScheduleEvent(EVENT_ANRAPHET_OMEGA_STANCE, Seconds(45), Seconds(50), 0, PHASE_COMBAT);
+                    events.ScheduleEvent(EVENT_ANRAPHET_OMEGA_STANCE, 47s, 0, PHASE_COMBAT);
                     events.ScheduleEvent(EVENT_ANRAPHET_CRUMBLING_RUIN, Seconds(13), 0, PHASE_COMBAT);
                     break;
                 case EVENT_ANRAPHET_CRUMBLING_RUIN:
