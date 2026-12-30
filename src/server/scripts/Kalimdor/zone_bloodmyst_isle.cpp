@@ -775,6 +775,34 @@ struct go_bloodmyst_sun_gate : GameObjectAI
 private:
     uint32 _checkTimer = 0;
 };
+
+// 181988 - Ever-burning Pyre, 181964 - Statue of Queen Azshara.
+// Goobers start their event before the core checks quest status. Keep the
+// normal lock and event scripts, but only allow one live challenge at a time.
+struct go_bloodmyst_quest_summon : GameObjectAI
+{
+    using GameObjectAI::GameObjectAI;
+
+    enum
+    {
+        GO_EVER_BURNING_PYRE     = 181988,
+        QUEST_RAZORMAW           = 9689,
+        QUEST_ENDING_BLOODCURSE  = 9683,
+        NPC_RAZORMAW             = 17592,
+        NPC_ATOPH                = 17715
+    };
+
+    bool GossipHello(Player* player) override
+    {
+        if (me->getLootState() == GO_ACTIVATED)
+            return true;
+
+        if (me->GetEntry() == GO_EVER_BURNING_PYRE)
+            return player->GetQuestStatus(QUEST_RAZORMAW) != QUEST_STATUS_INCOMPLETE || me->FindNearestCreature(NPC_RAZORMAW, 180.0f);
+
+        return player->GetQuestStatus(QUEST_ENDING_BLOODCURSE) != QUEST_STATUS_INCOMPLETE || me->FindNearestCreature(NPC_ATOPH, 60.0f);
+    }
+};
 }
 
 void AddSC_bloodmyst_isle()
@@ -784,4 +812,5 @@ void AddSC_bloodmyst_isle()
     new npc_sironas();
     new npc_demolitionist_legoso();
     RegisterGameObjectAI(go_bloodmyst_sun_gate);
+    RegisterGameObjectAI(go_bloodmyst_quest_summon);
 }
