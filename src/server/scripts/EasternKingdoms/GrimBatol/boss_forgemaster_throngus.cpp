@@ -231,6 +231,10 @@ struct boss_forgemaster_throngus : public BossAI
             case NPC_CAVE_IN_STALKER:
                 summon->CastSpell(nullptr, SPELL_CAVE_IN_VISUAL);
                 break;
+            case NPC_FIRE_PATCH:
+                // Heroic Encumbered leaves lava cast by a level 80 trigger.
+                summon->SetLevel(me->getLevel());
+                break;
             default:
                 break;
         }

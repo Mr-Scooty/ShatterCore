@@ -307,6 +307,14 @@ class instance_throne_of_the_tides : public InstanceMapScript
 
                         _infiniteAOIDummyGUIDs.push_back(creature->GetGUID());
                         break;
+                    case NPC_NOXIOUS_MIRE:
+                        // The level 81 trigger has no heroic variant. Its
+                        // periodic damage should use the Sentinel's level.
+                        if (instance->IsHeroic())
+                            if (TempSummon* mire = creature->ToTempSummon())
+                                if (Unit* sentinel = mire->GetSummoner())
+                                    creature->SetLevel(sentinel->getLevel());
+                        break;
                     case NPC_GEYSER_DUMMY:
                         _geyserGUIDs.push_back(creature->GetGUID());
                         break;
