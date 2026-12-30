@@ -160,9 +160,7 @@ enum LostIslesAct34Spells
 enum LostIslesAct34Misc
 {
     ZONE_LOST_ISLES_34              = 4720,
-    ACTION_GALLYWIX_ENGAGE          = 1,
-
-    GO_LAND_MINE                    = 202472
+    ACTION_GALLYWIX_ENGAGE          = 1
 };
 
 Position const AzsharaLandingPos = { 1468.8f, -5012.29f, 11.7693f, 3.23862f };
@@ -523,7 +521,7 @@ public:
                 {
                     me->SetCanFly(true);
                     me->SetDisableGravity(true);
-                    me->GetMotionMaster()->MoveSmoothPath(uint32(std::size(FlyingBomberPath) - 1), FlyingBomberPath, std::size(FlyingBomberPath), false, true);
+                    me->GetMotionMaster()->MoveSmoothPath(uint32(std::size(FlyingBomberPath) - 1), FlyingBomberPath, std::size(FlyingBomberPath), false, true, 29.0f);
                 }
             }
         }
@@ -746,58 +744,6 @@ public:
     SpellScript* GetSpellScript() const override
     {
         return new spell_lost_isles_gunship_gun_SpellScript();
-    }
-};
-
-// -----------------------------------------------------------------------------
-// Mine Disposal, the Goblin Way (25058)
-// -----------------------------------------------------------------------------
-
-// 73425 - grenade toss: defuse the nearest land mine.
-class spell_lost_isles_grenade : public SpellScriptLoader
-{
-public:
-    spell_lost_isles_grenade() : SpellScriptLoader("spell_lost_isles_grenade") { }
-
-    class spell_lost_isles_grenade_SpellScript : public SpellScript
-    {
-    public:
-        void HandleDummy(SpellEffIndex /*effIndex*/)
-        {
-            Unit* caster = GetCaster();
-            Player* player = caster ? caster->ToPlayer() : nullptr;
-            if (!player)
-                return;
-
-            GameObject* mine = nullptr;
-            if (WorldLocation const* dest = GetExplTargetDest())
-            {
-                mine = player->FindNearestGameObject(GO_LAND_MINE, 40.0f);
-                if (mine && mine->GetExactDist2d(dest->GetPositionX(), dest->GetPositionY()) > 12.0f)
-                    mine = nullptr;
-            }
-            else
-                mine = player->FindNearestGameObject(GO_LAND_MINE, 12.0f);
-
-            if (!mine)
-                return;
-
-            player->KillCreditGO(GO_LAND_MINE, mine->GetGUID());
-            mine->SetLootState(GO_JUST_DEACTIVATED);
-            mine->SetRespawnTime(60);
-        }
-
-        void Register() override
-        {
-            // OnEffectHit (not HitTarget): the dummy effect targets enemies at
-            // the destination and the minefield is usually empty of units.
-            OnEffectHit.Register(&spell_lost_isles_grenade_SpellScript::HandleDummy, EFFECT_1, SPELL_EFFECT_DUMMY);
-        }
-    };
-
-    SpellScript* GetSpellScript() const override
-    {
-        return new spell_lost_isles_grenade_SpellScript();
     }
 };
 
@@ -1701,7 +1647,6 @@ void AddSC_lost_isles_act34()
     new npc_alliance_paratrooper();
     new npc_pride_of_kezan();
     new spell_lost_isles_gunship_gun();
-    new spell_lost_isles_grenade();
     new spell_lost_isles_captive_drain();
     new spell_lost_isles_kaja_cola();
     new spell_lost_isles_soulstone();

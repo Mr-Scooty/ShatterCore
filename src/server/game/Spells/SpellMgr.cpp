@@ -5642,6 +5642,20 @@ void SpellMgr::LoadSpellInfoCorrections()
         spellInfo->AttributesEx2 |= SPELL_ATTR2_IGNORE_LINE_OF_SIGHT;
     });
 
+    // Lost Isles - Gizmo, Kilag and Greely are nearby entry targets. The
+    // self-only range in build 15595 gives the entry search a radius of zero.
+    ApplySpellFix({ 69086, 73532, 89164 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->RangeEntry = sSpellRangeStore.LookupEntry(7); // 10 yards
+    });
+
+    // Up, Up & Away! - the sling launches from above the wooden platform.
+    // The player boards their own summoned rocket through the platform.
+    ApplySpellFix({ 68805 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->AttributesEx2 |= SPELL_ATTR2_IGNORE_LINE_OF_SIGHT;
+    });
+
     // Ultraxion: Twilight Shift - the DBC stores the legacy 4.3.4 phasemask (16) in MiscValue,
     // but HandlePhase on this core reads the phase id from MiscValueB
     ApplySpellFix({ 106368 }, [](SpellInfo* spellInfo)
