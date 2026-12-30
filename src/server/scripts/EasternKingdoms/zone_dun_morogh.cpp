@@ -1077,6 +1077,155 @@ private:
     ObjectGuid _general;
     uint32 _retry = 1;
 };
+
+enum HighSeat
+{
+    QUEST_DEMANDING_ANSWERS     = 26112,
+    QUEST_SEIZE_THE_AMBASSADOR  = 26118,
+    NPC_MOIRA                   = 42129,
+    NPC_MURADIN                 = 42928,
+    NPC_FALSTAD                 = 42131,
+    NPC_ARRIVAL_CREDIT          = 42152,
+    NPC_PRISONER                = 42153,
+    NPC_IRONFORGE_GUARD         = 5595,
+    SPELL_ARREST_CREDIT         = 78642
+};
+
+struct npc_high_seat_moira : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    void QuestReward(Player* player, Quest const* quest, uint32 /*option*/) override
+    {
+        if (quest->GetQuestId() != QUEST_DEMANDING_ANSWERS || _speaking)
+            return;
+
+        _speaking = true;
+        me->Say(42005, player);
+        CouncilLine(5s, NPC_MOIRA, 42006);
+        CouncilLine(10s, NPC_MURADIN, 42007);
+        CouncilLine(15s, NPC_MURADIN, 42008);
+        CouncilLine(20s, NPC_MURADIN, 42012);
+        CouncilLine(26s, NPC_FALSTAD, 42017);
+        CouncilLine(32s, NPC_MOIRA, 42022);
+        CouncilLine(38s, NPC_MOIRA, 42026);
+        CouncilLine(45s, NPC_MOIRA, 42028);
+        _scheduler.Schedule(50s, [this](TaskContext) { _speaking = false; });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _scheduler.Update(diff);
+        if (UpdateVictim())
+            DoMeleeAttackIfReady();
+    }
+
+private:
+    void CouncilLine(Seconds delay, uint32 entry, uint32 text)
+    {
+        _scheduler.Schedule(delay, [this, entry, text](TaskContext)
+        {
+            if (Creature* speaker = entry == NPC_MOIRA ? me : me->FindNearestCreature(entry, 30.0f))
+                speaker->Say(text);
+        });
+    }
+
+    TaskScheduler _scheduler;
+    bool _speaking = false;
+};
+
+// Arrest (78628) summons a separate prisoner for each player. Leave the
+// quest target at the embassy available for other arrests and retries.
+struct npc_arrested_slaghammer : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _escort = summoner->GetGUID();
+        std::list<Creature*> prisoners;
+        summoner->GetCreatureListWithEntryInGrid(prisoners, NPC_PRISONER, 100.0f);
+        for (Creature* other : prisoners)
+            if (other != me && other->IsSummon() && other->ToTempSummon()->GetSummonerGUID() == _escort)
+                other->DespawnOrUnsummon();
+
+        me->Say(42046, summoner);
+        me->GetMotionMaster()->MoveFollow(summoner, 2.0f, 3.14f, false, true, false, MOTION_SLOT_ACTIVE);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_delivered)
+        {
+            _scheduler.Update(diff);
+            return;
+        }
+
+        if (_check > diff)
+        {
+            _check -= diff;
+            return;
+        }
+        _check = 500;
+        Player* player = ObjectAccessor::GetPlayer(*me, _escort);
+        if (!player || !player->IsAlive() || player->GetQuestStatus(QUEST_SEIZE_THE_AMBASSADOR) != QUEST_STATUS_INCOMPLETE ||
+            !me->IsWithinDistInMap(player, 80.0f))
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        if (!me->IsWithinDistInMap(player, 25.0f))
+        {
+            me->NearTeleportTo(player->GetPosition());
+            me->GetMotionMaster()->MoveFollow(player, 2.0f, 3.14f, false, true, false, MOTION_SLOT_ACTIVE);
+            return;
+        }
+
+        Creature* moira = player->FindNearestCreature(NPC_MOIRA, 40.0f);
+        if (!moira || !me->IsWithinDistInMap(player, 12.0f) ||
+            (!player->FindNearestCreature(NPC_ARRIVAL_CREDIT, 12.0f) && !player->IsWithinDistInMap(moira, 14.0f)))
+            return;
+
+        DoCastSelf(SPELL_ARREST_CREDIT, true);
+        _delivered = true;
+        me->GetMotionMaster()->Clear();
+        me->GetMotionMaster()->MovePoint(1, -4867.5f, -1032.0f, 505.8f);
+        std::list<Creature*> guards;
+        me->GetCreatureListWithEntryInGrid(guards, NPC_IRONFORGE_GUARD, 26.0f);
+        if (!guards.empty())
+        {
+            guards.front()->Say(42039);
+            if (guards.size() > 1)
+            {
+                Creature* guard = guards.back();
+                guard->m_Events.AddEventAtOffset([guard] { guard->Say(42040); }, 3s);
+            }
+        }
+        _scheduler.Schedule(7s, [this](TaskContext)
+        {
+            if (Creature* queen = me->FindNearestCreature(NPC_MOIRA, 40.0f))
+            {
+                me->SetFacingToObject(queen);
+                queen->Say(42044, me);
+            }
+        });
+        _scheduler.Schedule(13s, [this](TaskContext) { me->Say(42043); });
+        _scheduler.Schedule(18s, [this](TaskContext)
+        {
+            if (Creature* guard = me->FindNearestCreature(NPC_IRONFORGE_GUARD, 35.0f))
+                guard->Say(42048, me);
+            me->GetMotionMaster()->MovePoint(2, -4846.55f, -1046.49f, 502.27f);
+            me->DespawnOrUnsummon(6s);
+        });
+    }
+
+private:
+    TaskScheduler _scheduler;
+    ObjectGuid _escort;
+    bool _delivered = false;
+    uint32 _check = 500;
+};
 }
 
 void AddSC_dun_morogh()
@@ -1084,6 +1233,8 @@ void AddSC_dun_morogh()
     using namespace DunMorogh;
     new npc_frozen_mountaineer();
     new npc_sanitron_500();
+    RegisterCreatureAI(npc_high_seat_moira);
+    RegisterCreatureAI(npc_arrested_slaghammer);
     RegisterCreatureAI(npc_ironforge_burning_bomber);
     RegisterSpellScript(spell_ironforge_iron_hammer_bomb);
     RegisterCreatureAI(npc_ironforge_grimaxe_golem);
