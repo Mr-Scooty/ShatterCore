@@ -32,12 +32,13 @@ namespace TirisfalGlades
 {
 enum Quests
 {
-    QUEST_BEYOND_THE_GRAVES = 25089,
-    QUEST_RECRUITMENT       = 26800,
-    QUEST_EVER_SO_LONELY    = 24974,
-    QUEST_SEED_OF_FEAR      = 24999,
-    QUEST_DARKHOUND_POUNDING = 24990,
-    QUEST_ESCAPED_FROM_GILNEAS = 24992
+    QUEST_EVER_SO_LONELY       = 24974,
+    QUEST_DARKHOUND_POUNDING   = 24990,
+    QUEST_ESCAPED_FROM_GILNEAS = 24992,
+    QUEST_SEED_OF_FEAR         = 24999,
+    QUEST_DAUGHTERS_EMBRACE    = 25046,
+    QUEST_BEYOND_THE_GRAVES    = 25089,
+    QUEST_RECRUITMENT          = 26800
 };
 
 enum Creatures
@@ -46,7 +47,9 @@ enum Creatures
     NPC_SCARLET_CORPSE = 49340,
     NPC_SEDRICK        = 38925,
     NPC_CAPTURE_CREDIT = 38923,
-    NPC_RETURN_CREDIT  = 38887
+    NPC_RETURN_CREDIT  = 38887,
+    NPC_LILIAN_VOSS    = 39038,
+    NPC_VOSS_CREDIT    = 39098
 };
 
 enum Spells
@@ -56,7 +59,8 @@ enum Spells
     SPELL_RIDE_VEHICLE   = 46598,
     SPELL_ROPE_CHANNEL   = 82922,
     SPELL_FRIGHTENED     = 73133,
-    SPELL_WORGEN_AMBUSH  = 73150
+    SPELL_WORGEN_AMBUSH  = 73150,
+    SPELL_SUMMON_LILIAN  = 73306
 };
 
 // The same personal vehicle guides the player to Saltain and then collects
@@ -270,6 +274,92 @@ struct npc_tirisfal_darkhound : SmartAI
                 player->CastSpell(player, SPELL_WORGEN_AMBUSH, true);
     }
 };
+
+// 39097 - Only the player who brought Lilian upstairs can start the confrontation.
+// A guardian may be stuck on the stairs or lost on logout. Use the player's
+// quest summon slot so that we never take over someone else's companion.
+struct npc_tirisfal_high_priest_voss : ScriptedAI
+{
+    explicit npc_tirisfal_high_priest_voss(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+        _owner.Clear();
+        _lilian.Clear();
+        _timer = 500;
+        _timeout = 0;
+    }
+
+    bool IsParticipant(Player const* player) const
+    {
+        return player && player->IsAlive() && player->GetQuestStatus(QUEST_DAUGHTERS_EMBRACE) == QUEST_STATUS_INCOMPLETE
+            && me->IsWithinDistInMap(player, 25.f) && std::abs(player->GetPositionZ() - me->GetPositionZ()) < 5.f;
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        Player* player = ObjectAccessor::GetPlayer(*me, _owner);
+        // Passing the priest's GUID would substitute his entry for the event credit.
+        if (IsParticipant(player))
+            player->RewardPlayerAndGroupAtEvent(NPC_VOSS_CREDIT, player);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _timeout = diff >= _timeout ? 0 : _timeout - diff;
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+        _timer = 500;
+
+        if (_owner)
+        {
+            Creature* lilian = ObjectAccessor::GetCreature(*me, _lilian);
+            if (lilian && lilian->IsAlive() && IsParticipant(ObjectAccessor::GetPlayer(*me, _owner)) && _timeout)
+                return;
+
+            if (lilian)
+                lilian->DespawnOrUnsummon();
+            Reset();
+            return;
+        }
+
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, 18.f);
+        for (Player* player : players)
+        {
+            if (!IsParticipant(player))
+                continue;
+
+            Creature* lilian = ObjectAccessor::GetCreature(*player, player->m_SummonSlot[SUMMON_SLOT_QUEST]);
+            if (!lilian || lilian->GetEntry() != NPC_LILIAN_VOSS || !lilian->IsAlive() || !me->IsWithinDistInMap(lilian, 20.f)
+                || std::abs(lilian->GetPositionZ() - me->GetPositionZ()) > 5.f)
+            {
+                player->CastSpell(player, SPELL_SUMMON_LILIAN, true);
+                lilian = ObjectAccessor::GetCreature(*player, player->m_SummonSlot[SUMMON_SLOT_QUEST]);
+            }
+            if (!lilian || lilian->GetEntry() != NPC_LILIAN_VOSS || !lilian->IsAlive())
+                continue;
+
+            _owner = player->GetGUID();
+            _lilian = lilian->GetGUID();
+            _timeout = 70000; // Allow the 49-second sequence to finish before retrying.
+            lilian->SetReactState(REACT_PASSIVE);
+            lilian->CombatStop(true);
+            lilian->GetMotionMaster()->Clear();
+            lilian->AI()->SetData(1, 1);
+            break;
+        }
+    }
+
+    ObjectGuid _owner;
+    ObjectGuid _lilian;
+    uint32 _timer = 0;
+    uint32 _timeout = 0;
+};
 }
 
 void AddSC_tirisfal_glades()
@@ -280,4 +370,5 @@ void AddSC_tirisfal_glades()
     RegisterCreatureAI(npc_tirisfal_captured_vile_fin);
     RegisterCreatureAI(npc_tirisfal_vile_fin_tadpole);
     RegisterCreatureAI(npc_tirisfal_darkhound);
+    RegisterCreatureAI(npc_tirisfal_high_priest_voss);
 }
