@@ -20,7 +20,9 @@
 #include "ObjectMgr.h"
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
+#include "Spell.h"
 #include "SpellScript.h"
+#include "TemporarySummon.h"
 #include "SpellAuras.h"
 #include "SpellAuraEffects.h"
 #include "Player.h"
@@ -45,10 +47,7 @@ enum Events
     EVENT_MORTAL_WOUND,
     EVENT_SUMMON_BLOODTHIRSTY_GHOULS,
     EVENT_PISTOL_BARRAGE,
-    EVENT_PISTOL_BARRAGE_CAST,
-
-    // Bloodthirsty Ghoul
-    EVENT_ATTACK
+    EVENT_PISTOL_BARRAGE_CAST
 };
 
 enum Spells
@@ -56,6 +55,7 @@ enum Spells
     SPELL_CURSED_BULLETS                            = 93629,
     SPELL_CURSED_BULLETS_HC                         = 93761,
     SPELL_MORTAL_WOUND                              = 93675,
+    SPELL_MORTAL_WOUND_HC                           = 93771,
     SPELL_SUMMON_BLOODTHIRSTY_GHOULS                = 93707,
     SPELL_SUMMON_BLOODTHIRSTY_GHOULS_TRIGGERED_1    = 93709,
     SPELL_SUMMON_BLOODTHIRSTY_GHOULS_TRIGGERED_2    = 93714,
@@ -66,7 +66,7 @@ enum Spells
     SPELL_BULLET_TIME_CREDIT                        = 95929,
     SPELL_BULLET_TIME_RESET_CREDIT                  = 95930,
 
-    SPELL_PISTOL_BARRAGE_PERIODIC                   = 93566,
+    SPELL_PISTOL_BARRAGE_DAMAGE                     = 93784,
     SPELL_PISTOL_BARRAGE_MISSILE_1                  = 93557,
     SPELL_PISTOL_BARRAGE_MISSILE_2                  = 93558
 };
@@ -89,6 +89,7 @@ struct boss_lord_godfrey : public BossAI
     void Reset() override
     {
         _Reset();
+        _pistolBarrageDummyGUID.Clear();
         me->MakeInterruptable(false);
     }
 
@@ -96,7 +97,8 @@ struct boss_lord_godfrey : public BossAI
     {
         BossAI::JustEngagedWith(who);
         Talk(instance->GetData(DATA_TEAM_IN_INSTANCE) == ALLIANCE ? SAY_AGGRO_ALLIANCE : SAY_AGGRO_HORDE);
-        DoCastAOE(SPELL_BULLET_TIME_RESET_CREDIT);
+        if (IsHeroic())
+            DoCastAOE(SPELL_BULLET_TIME_RESET_CREDIT, true);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
         events.ScheduleEvent(EVENT_MORTAL_WOUND, 3s, 4s);
         events.ScheduleEvent(EVENT_SUMMON_BLOODTHIRSTY_GHOULS, 6s);
@@ -106,6 +108,7 @@ struct boss_lord_godfrey : public BossAI
     {
         Talk(SAY_DEATH);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        ClearDebuffs();
         _JustDied();
     }
 
@@ -117,7 +120,6 @@ struct boss_lord_godfrey : public BossAI
         {
             case NPC_PISTOL_BARRAGE_DUMMY:
                 _pistolBarrageDummyGUID = summon->GetGUID();
-                events.ScheduleEvent(EVENT_PISTOL_BARRAGE_CAST, 500ms);
                 break;
             case NPC_BLOODTHIRSTY_GHOUL:
                 summon->SetReactState(REACT_PASSIVE);
@@ -137,21 +139,22 @@ struct boss_lord_godfrey : public BossAI
         }
     }
 
-
-    void SummonedCreatureDies(Creature* summon, Unit* killer) override
+    void SpellHitTarget(WorldObject* target, SpellInfo const* spell) override
     {
-        switch (summon->GetEntry())
-        {
-            case NPC_BLOODTHIRSTY_GHOUL:
-                if (killer->GetEntry() == BOSS_LORD_GODFREY && IsHeroic())
-                {
+        if (spell->Id != SPELL_PISTOL_BARRAGE_DAMAGE || target->GetEntry() != NPC_BLOODTHIRSTY_GHOUL)
+            return;
+
+        // The hit hook runs after damage. Only our own ghouls killed by this shot count.
+        if (Creature* ghoul = target->ToCreature(); ghoul && !ghoul->IsAlive())
+            if (TempSummon* summon = ghoul->ToTempSummon())
+                if (summon->GetSummonerGUID() == me->GetGUID())
                     DoCastAOE(SPELL_BULLET_TIME_CREDIT, true);
-                    _killedGhoulCounter++;
-                }
-                break;
-            default:
-                break;
-        }
+    }
+
+    void ClearDebuffs()
+    {
+        instance->DoRemoveAurasDueToSpellOnPlayers(IsHeroic() ? SPELL_CURSED_BULLETS_HC : SPELL_CURSED_BULLETS);
+        instance->DoRemoveAurasDueToSpellOnPlayers(IsHeroic() ? SPELL_MORTAL_WOUND_HC : SPELL_MORTAL_WOUND);
     }
 
     void KilledUnit(Unit* target) override
@@ -165,15 +168,21 @@ struct boss_lord_godfrey : public BossAI
         _EnterEvadeMode();
         summons.DespawnAll();
         me->SetReactState(REACT_AGGRESSIVE);
-        instance->SetBossState(DATA_LORD_GODFREY, FAIL);
+        ClearDebuffs();
+        if (IsHeroic())
+            DoCastAOE(SPELL_BULLET_TIME_RESET_CREDIT, true);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         _DespawnAtEvade();
     }
 
-    void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason /*reason*/) override
+    void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason reason) override
     {
         switch (spell->Id)
         {
+            case SPELL_PISTOL_BARRAGE:
+                if (reason == SPELL_FINISHED_CANCELED)
+                    me->SetReactState(REACT_AGGRESSIVE);
+                break;
             case SPELL_CURSED_BULLETS:
             case SPELL_CURSED_BULLETS_HC:
                 me->MakeInterruptable(false);
@@ -198,9 +207,12 @@ struct boss_lord_godfrey : public BossAI
             switch (eventId)
             {
                 case EVENT_CURSED_BULLETS:
-                    me->MakeInterruptable(true);
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 50.0f, true))
-                        DoCast(target, SPELL_CURSED_BULLETS);
+                    {
+                        me->MakeInterruptable(true);
+                        if (DoCast(target, SPELL_CURSED_BULLETS) != SPELL_CAST_OK)
+                            me->MakeInterruptable(false);
+                    }
                     events.Repeat(12s);
                     break;
                 case EVENT_MORTAL_WOUND:
@@ -212,7 +224,7 @@ struct boss_lord_godfrey : public BossAI
                     DoCastSelf(SPELL_SUMMON_BLOODTHIRSTY_GHOULS);
                     events.Repeat(30s);
 
-                    // Bloodthirsty summon casts re-allign the other basic abilities
+                    // Realign the other abilities with each wave.
                     events.RescheduleEvent(EVENT_CURSED_BULLETS, 7s);
                     events.RescheduleEvent(EVENT_MORTAL_WOUND, 5s);
 
@@ -222,7 +234,10 @@ struct boss_lord_godfrey : public BossAI
                 case EVENT_PISTOL_BARRAGE:
                     me->AttackStop();
                     me->SetReactState(REACT_PASSIVE);
+                    me->StopMoving();
+                    _pistolBarrageDummyGUID.Clear();
                     DoCastAOE(SPELL_PISTOL_BARRAGE_AOE);
+                    events.ScheduleEvent(EVENT_PISTOL_BARRAGE_CAST, 500ms);
                     events.RescheduleEvent(EVENT_MORTAL_WOUND, 8s + 500ms);
 
                     break;
@@ -231,12 +246,18 @@ struct boss_lord_godfrey : public BossAI
                     {
                         Talk(SAY_ANNOUNCE_PISTOL_BARRAGE);
                         me->SetFacingToObject(target);
-                        DoCastSelf(SPELL_PISTOL_BARRAGE);
+                        if (DoCastSelf(SPELL_PISTOL_BARRAGE) == SPELL_CAST_OK)
+                            return;
                     }
+                    // The chosen player may have left the instance before creating the focus.
+                    me->SetReactState(REACT_AGGRESSIVE);
                     break;
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
 
         DoMeleeAttackIfReady();
@@ -244,7 +265,6 @@ struct boss_lord_godfrey : public BossAI
 
 private:
     ObjectGuid _pistolBarrageDummyGUID;
-    uint8 _killedGhoulCounter;
 };
 
 class spell_godfrey_summon_bloodthirsty_ghouls : public AuraScript
@@ -261,7 +281,7 @@ class spell_godfrey_summon_bloodthirsty_ghouls : public AuraScript
     void OnPeriodic(AuraEffect const* /*aurEff*/)
     {
         uint32 spellId = _useLeftGun ? SPELL_SUMMON_BLOODTHIRSTY_GHOULS_TRIGGERED_1 : SPELL_SUMMON_BLOODTHIRSTY_GHOULS_TRIGGERED_2;
-        _useLeftGun = _useLeftGun ? false : true;
+        _useLeftGun = !_useLeftGun;
         GetTarget()->CastSpell(GetTarget(), spellId, true);
     }
 
@@ -279,31 +299,29 @@ class spell_godfrey_pistol_barrage : public AuraScript
     {
         return ValidateSpellInfo(
             {
-                SPELL_PISTOL_BARRAGE_PERIODIC,
+                SPELL_PISTOL_BARRAGE_DAMAGE,
                 SPELL_PISTOL_BARRAGE_MISSILE_1,
                 SPELL_PISTOL_BARRAGE_MISSILE_2
             });
     }
 
-    void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
-    {
-        GetTarget()->CastSpell(GetTarget(), SPELL_PISTOL_BARRAGE_PERIODIC, true);
-    }
-
     void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
-        Unit* target = GetTarget();
-        target->RemoveAurasDueToSpell(SPELL_PISTOL_BARRAGE_PERIODIC);
-
-        if (target->ToCreature())
-            target->ToCreature()->SetReactState(REACT_AGGRESSIVE);
+        if (Creature* godfrey = GetTarget()->ToCreature())
+            godfrey->SetReactState(REACT_AGGRESSIVE);
     }
 
-    void OnPeriodic(AuraEffect const* /*aurEff*/)
+    void OnPeriodic(AuraEffect const* aurEff)
     {
+        PreventDefaultAction();
         Unit* target = GetTarget();
-        float maxOffset = float(M_PI / 6);
-        float offset = _useLeftGun ? frand(0.f, maxOffset) : frand(--maxOffset, 0.f);
+        // Keep the one-second damage pulses on the 100 ms channel clock. A separate
+        // periodic aura is removed before its last tick when the channel ends.
+        if (aurEff->GetTickNumber() % 10 == 0)
+            target->CastSpell(target, SPELL_PISTOL_BARRAGE_DAMAGE, true);
+
+        float const maxOffset = float(M_PI / 6);
+        float offset = _useLeftGun ? frand(0.f, maxOffset) : frand(-maxOffset, 0.f);
         uint32 spellId = _useLeftGun ? SPELL_PISTOL_BARRAGE_MISSILE_1 : SPELL_PISTOL_BARRAGE_MISSILE_2;
 
         float ori = target->GetOrientation() + offset;
@@ -311,12 +329,11 @@ class spell_godfrey_pistol_barrage : public AuraScript
         float posY = target->GetPositionY() + sin(ori) * 60;
         float posZ = target->GetPositionZ();
         target->CastSpell({ posX, posY, posZ }, spellId, true);
-        _useLeftGun = _useLeftGun ? false : true;
+        _useLeftGun = !_useLeftGun;
     }
 
     void Register() override
     {
-        AfterEffectApply.Register(&spell_godfrey_pistol_barrage::AfterApply, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
         AfterEffectRemove.Register(&spell_godfrey_pistol_barrage::AfterRemove, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
         OnEffectPeriodic.Register(&spell_godfrey_pistol_barrage::OnPeriodic, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
     }
@@ -328,6 +345,7 @@ class spell_godfrey_pistol_barrage_aoe : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
+        targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
         Trinity::Containers::RandomResize(targets, 1);
     }
 
