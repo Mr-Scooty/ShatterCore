@@ -205,7 +205,7 @@ class instance_halls_of_origination : public InstanceMapScript
                                     rajh->AI()->JustSummoned(creature);
                         break;
                     case NPC_HOO_CAMEL:
-                        if (!instance->IsHeroic() && GetBossState(DATA_EARTHRAGER_PTAH) == IN_PROGRESS)
+                        if (GetBossState(DATA_EARTHRAGER_PTAH) == IN_PROGRESS)
                             creature->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
                         _hooCamelGUIDs.insert(creature->GetGUID());
                         break;
@@ -308,8 +308,7 @@ class instance_halls_of_origination : public InstanceMapScript
                             }
 
                         // Only eight of the outer burrows hatch on normal.
-                        if (!instance->IsHeroic())
-                            Trinity::Containers::RandomResize(scarabs, 8);
+                        Trinity::Containers::RandomResize(scarabs, 8);
                         for (Creature* stalker : scarabs)
                             stalker->CastSpell(stalker, SPELL_BEETLE_BURROW);
                         break;
@@ -397,14 +396,14 @@ class instance_halls_of_origination : public InstanceMapScript
                             // Camels cannot be mounted during the boss fight.
                             for (ObjectGuid guid : _hooCamelGUIDs)
                                 if (Creature* camel = instance->GetCreature(guid))
-                                    camel->RemoveFlag(instance->IsHeroic() ? UNIT_FIELD_FLAGS : UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+                                    camel->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
                         }
                         else
                         {
                             // Make camels mountable again.
                             for (ObjectGuid guid : _hooCamelGUIDs)
                                 if (Creature* camel = instance->GetCreature(guid))
-                                    camel->SetFlag(instance->IsHeroic() ? UNIT_FIELD_FLAGS : UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+                                    camel->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
 
                             for (ObjectGuid guid : _beetleStalkerGUIDS)
                                 if (Creature* beetleStalker = instance->GetCreature(guid))
@@ -430,11 +429,6 @@ class instance_halls_of_origination : public InstanceMapScript
 
                 switch (creature->GetEntry())
                 {
-                    case NPC_DUSTBONE_HORROR:
-                    case NPC_JEWELED_SCARAB:
-                        if (Creature* ptah = GetCreature(DATA_EARTHRAGER_PTAH))
-                            ptah->GetAI()->DoAction(ACTION_PTAH_ADD_DIED);
-                        break;
                     case NPC_SPATIAL_ANOMALY:
                     case NPC_FLUX_ANIMATOR:
                     case NPC_STAR_SHARD:
