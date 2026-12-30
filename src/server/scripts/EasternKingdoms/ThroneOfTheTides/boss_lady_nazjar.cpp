@@ -213,6 +213,10 @@ struct boss_lady_nazjar : public BossAI
         switch (summon->GetEntry())
         {
             case NPC_GEYSER:
+                // The level 81 trigger has no heroic template. The eruption and
+                // its hit on Naz'jar's own minions use the trigger's level.
+                if (IsHeroic())
+                    summon->SetLevel(me->getLevel());
                 summon->CastSpell(summon, SPELL_GEYSER_VISUAL);
                 summon->m_Events.AddEvent(new GeyserEruptionEvent(summon), summon->m_Events.CalculateTime(5000));
                 break;
