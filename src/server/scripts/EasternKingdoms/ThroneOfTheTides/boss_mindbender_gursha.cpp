@@ -426,6 +426,9 @@ class spell_tott_enslave : public AuraScript
 
         host->RemoveAurasDueToSpell(SPELL_ENSLAVE_BUFF);
         host->RemoveAurasDueToSpell(SPELL_PLAYER_VEHICLE);
+        // Removing charm restores the party faction but leaves other units'
+        // melee attacks running until they pick a new victim.
+        host->ValidateAttackersAndOwnTarget();
 
         // Only a host still enslaved for the full heroic duration is killed.
         if (expired && host->IsAlive())
