@@ -93,10 +93,15 @@ class at_sfk_outside_troups : public OnlyOnceAreaTriggerScript
 public:
     at_sfk_outside_troups() : OnlyOnceAreaTriggerScript("at_sfk_outside_troups") { }
 
-    bool _OnTrigger(Player* player, AreaTriggerEntry const* /*areaTrigger*/) override
+    bool _OnTrigger(Player* player, AreaTriggerEntry const* areaTrigger) override
     {
         if (InstanceScript* instance = player->GetInstanceScript())
-            instance->SetData(DATA_OUTSIDE_TROUPS_SPAWN, DONE);
+        {
+            if (instance->GetBossState(DATA_COMMANDER_SPRINGVALE) != DONE)
+                ResetAreaTriggerDone(player, areaTrigger);
+            else
+                instance->SetData(DATA_OUTSIDE_TROUPS_SPAWN, DONE);
+        }
 
         return true;
     }
@@ -122,11 +127,15 @@ class at_sfk_godfrey_intro : public OnlyOnceAreaTriggerScript
 public:
     at_sfk_godfrey_intro() : OnlyOnceAreaTriggerScript("at_sfk_godfrey_intro") { }
 
-    bool _OnTrigger(Player* player, AreaTriggerEntry const* /*areaTrigger*/) override
+    bool _OnTrigger(Player* player, AreaTriggerEntry const* areaTrigger) override
     {
         if (InstanceScript* instance = player->GetInstanceScript())
-            if (instance->GetBossState(DATA_LORD_GODFREY) != DONE)
+        {
+            if (instance->GetBossState(DATA_LORD_WALDEN) != DONE)
+                ResetAreaTriggerDone(player, areaTrigger);
+            else
                 instance->SetData(DATA_GODFREY_INTRO_SPAWN, DONE);
+        }
 
         return true;
     }
