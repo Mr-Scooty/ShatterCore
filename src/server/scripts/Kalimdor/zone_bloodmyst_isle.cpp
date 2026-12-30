@@ -15,17 +15,6 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-/* ScriptData
-SDName: Bloodmyst_Isle
-SD%Complete: 80
-SDComment: Quest support: 9670
-SDCategory: Bloodmyst Isle
-EndScriptData */
-
-/* ContentData
-npc_webbed_creature
-EndContentData */
-
 #include "ScriptMgr.h"
 #include "CellImpl.h"
 #include "GridNotifiersImpl.h"
@@ -38,62 +27,30 @@ EndContentData */
 
 namespace BloodmystIsle
 {
-/*######
-## npc_webbed_creature
-######*/
-
-//possible creatures to be spawned
-uint32 const possibleSpawns[31] = {17322, 17661, 17496, 17522, 17340, 17352, 17333, 17524, 17654, 17348, 17339, 17345, 17359, 17353, 17336, 17550, 17330, 17701, 17321, 17325, 17320, 17683, 17342, 17715, 17334, 17341, 17338, 17337, 17346, 17344, 17327};
-
-enum WebbedCreature
+// 17680 - They're Alive! Maybe...
+struct npc_webbed_creature : NullCreatureAI
 {
-    NPC_EXPEDITION_RESEARCHER                     = 17681
-};
+    using NullCreatureAI::NullCreatureAI;
 
-class npc_webbed_creature : public CreatureScript
-{
-public:
-    npc_webbed_creature() : CreatureScript("npc_webbed_creature") { }
-
-    struct npc_webbed_creatureAI : public NullCreatureAI
+    enum
     {
-        npc_webbed_creatureAI(Creature* creature) : NullCreatureAI(creature) { }
-
-        void Reset() override { }
-
-        void JustEngagedWith(Unit* /*who*/) override { }
-
-        void AttackStart(Unit* /*who*/) override { }
-
-        void MoveInLineOfSight(Unit* /*who*/) override { }
-
-        void JustDied(Unit* killer) override
-        {
-            if (!killer)
-                return;
-
-            uint32 spawnCreatureID = 0;
-
-            switch (urand(0, 2))
-            {
-                case 0:
-                    if (Player* player = killer->ToPlayer())
-                        player->KilledMonsterCredit(NPC_EXPEDITION_RESEARCHER);
-                    spawnCreatureID = NPC_EXPEDITION_RESEARCHER;
-                    break;
-                case 1:
-                case 2:
-                    spawnCreatureID = possibleSpawns[urand(0, 30)];
-                    break;
-            }
-
-            me->SummonCreature(spawnCreatureID, 0.0f, 0.0f, 0.0f, me->GetOrientation(), TEMPSUMMON_TIMED_DESPAWN_OUT_OF_COMBAT, 60000);
-        }
+        SPELL_FREE_HOSTILE_FIRST = 30954,
+        SPELL_FREE_HOSTILE_LAST  = 30963,
+        SPELL_FREE_RESEARCHER    = 31010,
+        NPC_RESEARCHER           = 17681
     };
 
-    CreatureAI* GetAI(Creature* creature) const override
+    void JustDied(Unit* /*killer*/) override
     {
-        return new npc_webbed_creatureAI(creature);
+        uint32 spell = urand(0, 2) ? urand(SPELL_FREE_HOSTILE_FIRST, SPELL_FREE_HOSTILE_LAST) : SPELL_FREE_RESEARCHER;
+        me->CastSpell(me, spell, true);
+    }
+
+    void JustSummoned(Creature* captive) override
+    {
+        if (captive->GetEntry() == NPC_RESEARCHER)
+            if (Player* player = me->GetLootRecipient())
+                player->RewardPlayerAndGroupAtEvent(NPC_RESEARCHER, captive);
     }
 };
 
@@ -830,7 +787,7 @@ public:
 void AddSC_bloodmyst_isle()
 {
     using namespace BloodmystIsle;
-    new npc_webbed_creature();
+    RegisterCreatureAI(npc_webbed_creature);
     new npc_sironas();
     new npc_demolitionist_legoso();
 }
