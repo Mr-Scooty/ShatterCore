@@ -1597,8 +1597,34 @@ public:
 ## Capital-city guards heckle the returning Death Knight.
 ######*/
 
+// Keep the king's normal combat and city scripts while he addresses Stormwind.
+class player_where_kings_walk : public PlayerScript
+{
+public:
+    player_where_kings_walk() : PlayerScript("player_where_kings_walk") { }
+
+#if __has_include("ScriptDefines/PlayerScript.h")
+    void OnPlayerQuestStatusChange(Player* player, uint32 questId) override
+#else
+    void OnQuestStatusChange(Player* player, uint32 questId) override
+#endif
+    {
+        if (questId != 13188 || player->GetQuestStatus(questId) != QUEST_STATUS_REWARDED)
+            return;
+
+        if (Creature* king = player->FindNearestCreature(29611, 15.0f))
+        {
+            for (uint8 line = 0; line < 4; ++line)
+                king->m_Events.AddEventAtOffset([king, line]()
+                {
+                    if (king->IsAlive() && !king->IsInCombat())
+                        king->AI()->Talk(10 + line);
+                }, 1s + line * 6s);
+        }
+    }
+};
+
 // 58533 - Return to Stormwind / 58552 - Return to Orgrimmar
-// (a periodic AoE dummy cast by the returning DK's ride aura, handled here on the guard side)
 enum ReturnToCapital
 {
     SPELL_RETURN_APPLE        = 58509,
@@ -1680,4 +1706,5 @@ void AddSC_the_scarlet_enclave_chapter_5()
     new npc_highlord_darion_mograine();
     new npc_the_lich_king_tirion_dawn();
     RegisterSpellScript(spell_chapter5_return_to_capital);
+    new player_where_kings_walk();
 }
