@@ -133,14 +133,7 @@ enum ModelIds
     MODEL_ID_INVISIBLE = 11686
 };
 
-enum DefiasReinforcements
-{
-    REINFORCEMENT_ENFORCER      = 0,
-    REINFORCEMENT_SHADOWGUARD   = 1,
-    REINFORCEMENT_BLOOD_WIZARD  = 2
-};
-
-uint32 defiasReinforcementSpells[] =
+uint32 const defiasReinforcementSpells[] =
 {
     SPELL_SUMMON_ENFORCER,
     SPELL_SUMMON_SHADOWGUARD,
@@ -174,11 +167,10 @@ class boss_vanessa_van_cleef : public CreatureScript
 
             void Initialize()
             {
-                _currentReinforcement = REINFORCEMENT_ENFORCER;
+                _currentReinforcement = 0;
                 _detonationCounter = 0;
                 _talkReinforcement = false;
                 _prepareForReEngage = false;
-                _allowDeath = false;
             }
 
             void Reset() override
@@ -223,46 +215,52 @@ class boss_vanessa_van_cleef : public CreatureScript
                     Talk(SAY_SLAY);
             }
 
-            void DamageTaken(Unit* /*attacker*/, uint32& damage) override
+            void DamageTaken(Unit* attacker, uint32& damage) override
             {
-                if (damage >= me->GetHealth() && !_allowDeath)
-                    damage = me->GetHealth() - 1;
-
-                if ((me->HealthBelowPct(50) && _detonationCounter == 0)
-                    || (me->HealthBelowPct(25) && _detonationCounter == 1))
-                {
-                    me->AttackStop();
-                    me->SetReactState(REACT_PASSIVE);
-                    me->RemoveAurasDueToSpell(SPELL_DEADLY_BLADES);
-                    events.Reset();
-                    DoCastSelf(SPELL_CLEAR_ALL_DEBUFFS, true);
-                    me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
-                    float distance = me->GetDistance(vanessaDetonationJumpPos);
-                    me->GetMotionMaster()->MoveJump(vanessaDetonationJumpPos, distance, 27.96389f);
-                    events.ScheduleEvent(EVENT_FACE_TO_DECK, Seconds(1) + Milliseconds(200));
-                    _detonationCounter++;
-                }
-                else if (me->GetHealthPct() <= 1.0f && _detonationCounter == 2)
-                {
-                    me->AttackStop();
-                    me->SetReactState(REACT_PASSIVE);
-                    me->RemoveAurasDueToSpell(SPELL_DEADLY_BLADES);
-                    events.Reset();
-                    DoCastSelf(SPELL_CLEAR_ALL_DEBUFFS, true);
-                    events.ScheduleEvent(EVENT_TALK_SUICIDE_1, Milliseconds(200));
-                    _detonationCounter++;
-                }
+                if (!damage || attacker == me)
+                    return;
 
                 if (_prepareForReEngage)
                 {
                     me->SetReactState(REACT_AGGRESSIVE);
                     _prepareForReEngage = false;
                     if (_detonationCounter == 1)
+                    {
                         events.CancelEvent(EVENT_VENGEANCE_OF_VANCLEEF);
+                        events.ScheduleEvent(EVENT_DEFLECTION, 400ms);
+                    }
 
-                    events.ScheduleEvent(EVENT_DEFLECTION, Milliseconds(400));
-                    events.ScheduleEvent(EVENT_DEADLY_BLADES, Seconds(5) + Milliseconds(200));
+                    events.ScheduleEvent(EVENT_DEADLY_BLADES, 5200ms);
                 }
+                else if (me->HasReactState(REACT_PASSIVE))
+                {
+                    // A lingering DoT must not start another detonation while Vanessa is off the deck.
+                    damage = 0;
+                    return;
+                }
+
+                // Resolve one transition on the crossing hit, including hits that would otherwise kill her.
+                uint32 threshold = me->CountPctFromMaxHealth(_detonationCounter == 0 ? 50 : _detonationCounter == 1 ? 25 : 1);
+                if (me->GetHealth() > threshold && damage < me->GetHealth() - threshold)
+                    return;
+
+                damage = me->GetHealth() > threshold ? me->GetHealth() - threshold : 0;
+                me->AttackStop();
+                me->SetReactState(REACT_PASSIVE);
+                me->RemoveAurasDueToSpell(SPELL_DEADLY_BLADES);
+                events.Reset();
+                DoCastSelf(SPELL_CLEAR_ALL_DEBUFFS, true);
+
+                if (_detonationCounter == 2)
+                {
+                    events.ScheduleEvent(EVENT_TALK_SUICIDE_1, 200ms);
+                    return;
+                }
+
+                ++_detonationCounter;
+                me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                me->GetMotionMaster()->MoveJump(vanessaDetonationJumpPos, me->GetDistance(vanessaDetonationJumpPos), 27.96389f);
+                events.ScheduleEvent(EVENT_FACE_TO_DECK, 1200ms);
             }
 
             void JustSummoned(Creature* summon) override
@@ -276,6 +274,9 @@ class boss_vanessa_van_cleef : public CreatureScript
 
                 switch (summon->GetEntry())
                 {
+                    case NPC_DEFIAS_BLOOD_WIZARD:
+                        summon->SetFullPower(POWER_MANA);
+                        break;
                     case NPC_GENERAL_PURPOSE_DUMMY_JMF:
                         summon->CastSpell(summon, SPELL_FIERY_BLAZE, true);
                         break;
@@ -303,10 +304,14 @@ class boss_vanessa_van_cleef : public CreatureScript
                     {
                         case EVENT_DEFLECTION:
                             if (me->HealthAbovePct(25))
+                            {
                                 DoCastSelf(SPELL_DEFLECTION);
+                                events.Repeat(30s);
+                            }
                             break;
                         case EVENT_DEADLY_BLADES:
                             DoCastSelf(SPELL_DEADLY_BLADES);
+                            events.Repeat(30s);
                             break;
                         case EVENT_SUMMON_DEFIAS_REINFORCEMENT:
                         {
@@ -318,16 +323,8 @@ class boss_vanessa_van_cleef : public CreatureScript
                                     _talkReinforcement = true;
                                 }
 
-                                float x = defiasReinforcementPositions[_currentReinforcement].m_positionX;
-                                float y = defiasReinforcementPositions[_currentReinforcement].m_positionY;
-                                float z = defiasReinforcementPositions[_currentReinforcement].m_positionZ;
-
-                                me->CastSpell({ x, y, z }, defiasReinforcementSpells[_currentReinforcement], true);
-                                _currentReinforcement++;
-
-                                if (_currentReinforcement == REINFORCEMENT_BLOOD_WIZARD)
-                                    _currentReinforcement = REINFORCEMENT_ENFORCER;
-
+                                me->CastSpell(defiasReinforcementPositions[_currentReinforcement], defiasReinforcementSpells[_currentReinforcement], true);
+                                _currentReinforcement = (_currentReinforcement + 1) % std::size(defiasReinforcementSpells);
                                 events.Repeat(Seconds(10));
                             }
                             break;
@@ -361,18 +358,16 @@ class boss_vanessa_van_cleef : public CreatureScript
                             events.ScheduleEvent(EVENT_SUMMON_ROPES, Milliseconds(700));
                             break;
                         case EVENT_SUMMON_DETONATION_FIRE:
-                            for (uint8 i = 0; i < 65; i++)
-                            {
-                                if (Creature* dummy = DoSummon(NPC_GLUBTOK_NIGHTMARE_FIRE_BUNNY, VanessaNightmareFirePos[i], 0, TEMPSUMMON_MANUAL_DESPAWN))
-                                {
-                                    // Remove the default aura that has been set in creature_template_addon as it is not used here
-                                    dummy->RemoveAllAuras();
+                            // The second explosion reignites only the extinguished deck fires.
+                            if (_detonationCounter == 1)
+                                for (Position const& pos : VanessaNightmareFirePos)
+                                    if (Creature* dummy = DoSummon(NPC_GLUBTOK_NIGHTMARE_FIRE_BUNNY, pos, 0, TEMPSUMMON_MANUAL_DESPAWN))
+                                    {
+                                        dummy->RemoveAllAuras();
+                                        if (pos.GetOrientation() == 2.75762f || pos.GetOrientation() == 3.193953f)
+                                            _extinguishableFlamesGuidSet.insert(dummy->GetGUID());
+                                    }
 
-                                    // Blizzard uses some specific orientations to decide which fires may get extinguished
-                                    if (VanessaNightmareFirePos[i].GetOrientation() == 2.75762f || VanessaNightmareFirePos[i].GetOrientation() == 3.193953f)
-                                    _extinguishableFlamesGuidSet.insert(dummy->GetGUID());
-                                }
-                            }
                             events.ScheduleEvent(EVENT_CAST_FIERY_BLAZE, Seconds(4) + Milliseconds(800));
                             events.ScheduleEvent(EVENT_EXTINGUISH_FIRES, Seconds(11));
                             break;
@@ -380,23 +375,14 @@ class boss_vanessa_van_cleef : public CreatureScript
                             instance->SetData(DATA_SUMMON_ROPES, 0);
                             break;
                         case EVENT_CAST_FIERY_BLAZE:
-                            if (_detonationCounter == 1)
-                            {
-                                for (auto itr = _nightmareFlamesGuidSet.begin(); itr != _nightmareFlamesGuidSet.end(); itr++)
-                                    if (Creature* dummy = ObjectAccessor::GetCreature(*me, (*itr)))
-                                        dummy->CastSpell(dummy, SPELL_FIERY_BLAZE);
-                            }
-                            else
-                            {
-                                for (auto itr = _extinguishableFlamesGuidSet.begin(); itr != _extinguishableFlamesGuidSet.end(); itr++)
-                                    if (Creature* dummy = ObjectAccessor::GetCreature(*me, (*itr)))
-                                        dummy->CastSpell(dummy, SPELL_FIERY_BLAZE);
-                            }
+                            for (ObjectGuid guid : (_detonationCounter == 1 ? _nightmareFlamesGuidSet : _extinguishableFlamesGuidSet))
+                                if (Creature* dummy = ObjectAccessor::GetCreature(*me, guid))
+                                    dummy->CastSpell(dummy, SPELL_FIERY_BLAZE);
                             break;
                         case EVENT_EXTINGUISH_FIRES:
-                            for (auto itr = _extinguishableFlamesGuidSet.begin(); itr != _extinguishableFlamesGuidSet.end(); itr++)
-                                if (Creature* dummy = ObjectAccessor::GetCreature(*me, (*itr)))
-                                    dummy->RemoveAllAuras();
+                            for (ObjectGuid guid : _extinguishableFlamesGuidSet)
+                                if (Creature* dummy = ObjectAccessor::GetCreature(*me, guid))
+                                    dummy->RemoveAurasDueToSpell(SPELL_FIERY_BLAZE);
                             events.ScheduleEvent(EVENT_JUMP_ON_DECK, Seconds(3) + Milliseconds(200));
                             break;
                         case EVENT_JUMP_ON_DECK:
@@ -434,8 +420,9 @@ class boss_vanessa_van_cleef : public CreatureScript
                             events.ScheduleEvent(EVENT_POWDER_EXPLOSION, Seconds(1) + Milliseconds(100));
                             break;
                         case EVENT_POWDER_EXPLOSION:
-                            _allowDeath = true;
-                            DoCastAOE(SPELL_POWDER_EXPLOSION);
+                            // The template protects Vanessa even against the spell's self-kill effect.
+                            me->SetUnkillable(false);
+                            DoCastAOE(SPELL_POWDER_EXPLOSION, true);
                             break;
                         default:
                             break;
@@ -450,7 +437,6 @@ class boss_vanessa_van_cleef : public CreatureScript
             GuidSet _extinguishableFlamesGuidSet;
             bool _talkReinforcement;
             bool _prepareForReEngage;
-            bool _allowDeath;
         };
 
         CreatureAI* GetAI(Creature *creature) const override
@@ -627,13 +613,18 @@ class npc_vanessa_rope : public CreatureScript
         {
             npc_vanessa_ropeAI(Creature* creature) : ScriptedAI(creature) { }
 
+            void JustAppeared() override
+            {
+                // Unclaimed ropes go away as the deck fires die down.
+                _events.ScheduleEvent(EVENT_DESPAWN, 11s);
+            }
+
             void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
             {
-                if (!passenger)
-                    return;
-
-                if (apply && passenger->GetTypeId() == TYPEID_PLAYER)
+                if (apply && passenger->IsPlayer())
                 {
+                    _events.CancelEvent(EVENT_DESPAWN);
+                    me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
                     me->RemoveAurasDueToSpell(SPELL_CLICK_ME);
                     _events.ScheduleEvent(EVENT_START_SWING, Milliseconds(800));
                 }
@@ -650,6 +641,9 @@ class npc_vanessa_rope : public CreatureScript
                 {
                     switch (eventId)
                     {
+                        case EVENT_DESPAWN:
+                            me->DespawnOrUnsummon();
+                            break;
                         case EVENT_START_SWING:
                             for (uint8 i = 0; i < 5; i++)
                                 if (RopePos[i].GetExactDist(me->GetPosition()) <= 1.0f)

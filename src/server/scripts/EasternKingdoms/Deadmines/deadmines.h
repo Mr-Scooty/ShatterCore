@@ -126,6 +126,7 @@ enum DMCreatures
     NPC_CALISSA_HARRINGTON              = 49536,
     NPC_DEFIAS_SHADOWGUARD              = 49852,
     NPC_DEFIAS_ENFORCER                 = 49850,
+    NPC_DEFIAS_BLOOD_WIZARD             = 49854,
     NPC_ROPE                            = 49550,
     NPC_VANESSAS_ROPE_ANCHOR            = 49552,
 }; 
