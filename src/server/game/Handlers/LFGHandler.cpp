@@ -156,9 +156,8 @@ void WorldSession::SendLfgPlayerLockInfo()
         {
             if (Quest const* firstQuest = sObjectMgr->GetQuestTemplate(reward->firstQuest))
             {
-                firstReward = _player->CanRewardQuest(firstQuest, false);
-                if (reward->completionsPerPeriod)
-                    firstReward = _player->SatisfyFirstLFGReward(slot & 0x00FFFFFF, reward->completionsPerPeriod);
+                firstReward = _player->CanRewardQuest(firstQuest, false) &&
+                    _player->SatisfyFirstLFGReward(slot & 0x00FFFFFF, reward->completionsPerPeriod);
 
                 if (firstReward)
                     currentQuest = firstQuest;

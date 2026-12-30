@@ -14012,7 +14012,7 @@ bool Player::CanRewardQuest(Quest const* quest, bool msg)
     if (quest->IsDFQuest())
         for (uint8 i = 0; i < QUEST_REWARD_CURRENCY_COUNT; i++)
             if (CurrencyTypesEntry const* currency = sCurrencyTypesStore.LookupEntry(quest->RewardCurrencyId[i]))
-                if (GetCurrencyOnWeek(quest->RewardCurrencyId[i], false) == GetCurrencyWeekCap(currency))
+                if (uint32 cap = GetCurrencyWeekCap(currency); cap && GetCurrencyOnWeek(currency->ID, false) >= cap)
                     return false;
 
     return true;
@@ -14993,7 +14993,9 @@ bool Player::SatisfyQuestExclusiveGroup(Quest const* qInfo, bool msg) const
 
 bool Player::SatisfyQuestDay(Quest const* qInfo, bool msg) const
 {
-    if (!qInfo->IsDaily() && !qInfo->IsDFQuest())
+    // RewardQuest never writes Dungeon Finder rewards to the daily quest slots.
+    // The finder tracks its own completions and weekly currency limits.
+    if (!qInfo->IsDaily() || qInfo->IsDFQuest())
         return true;
 
     bool have_slot = false;
@@ -15277,11 +15279,8 @@ void Player::SendQuestUpdate(uint32 questId)
 
 bool Player::SatisfyFirstLFGReward(uint32 dungeonId, uint8 maxRewCount) const
 {
-    LFGRewardStatusMap::const_iterator lfgdungeon = m_lfgrewardstatus.find(dungeonId);
-    if (lfgdungeon != m_lfgrewardstatus.end())
-        return lfgdungeon->second.CompletionsThisPeriod && lfgdungeon->second.CompletionsThisPeriod < maxRewCount;
-
-    return true;
+    auto itr = m_lfgrewardstatus.find(dungeonId);
+    return !maxRewCount || itr == m_lfgrewardstatus.end() || itr->second.CompletionsThisPeriod < maxRewCount;
 }
 
 uint8 Player::GetFirstRewardCountForDungeonId(uint32 dungeonId)
