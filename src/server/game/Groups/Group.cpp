@@ -211,14 +211,14 @@ void Group::LoadGroupFromDB(Field* fields)
         sLFGMgr->_LoadFromDB(fields, GetGUID());
 }
 
-void Group::LoadMemberFromDB(ObjectGuid::LowType guidLow, uint8 memberFlags, uint8 subgroup, uint8 roles)
+void Group::LoadMemberFromDB(Field* fields)
 {
+    ObjectGuid::LowType guidLow = fields[1].GetUInt32();
     MemberSlot member;
     member.guid = ObjectGuid(HighGuid::Player, guidLow);
 
-    // skip non-existed member
-    if (!sCharacterCache->GetCharacterNameByGuid(member.guid, member.name) ||
-        !sCharacterCache->GetPlayerGuildIdByGUID(member.guid, member.guildId))
+    CharacterCacheEntry const* character = sCharacterCache->GetCharacterCacheByGuid(member.guid);
+    if (!character)
     {
         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_GROUP_MEMBER);
         stmt->setUInt32(0, guidLow);
@@ -226,15 +226,19 @@ void Group::LoadMemberFromDB(ObjectGuid::LowType guidLow, uint8 memberFlags, uin
         return;
     }
 
-    member.group = subgroup;
-    member.flags = memberFlags;
-    member.roles = roles;
+    member.name = character->Name;
+    member.guildId = character->GuildId; // Unguilded players are valid members too.
+    member.flags = fields[2].GetUInt8();
+    member.group = fields[3].GetUInt8();
+    member.roles = fields[4].GetUInt8();
 
     m_memberSlots.push_back(member);
 
-    SubGroupCounterIncrease(subgroup);
+    SubGroupCounterIncrease(member.group);
 
-    sLFGMgr->SetupGroupMember(member.guid, GetGUID());
+    sLFGMgr->SetupGroupMember(member.guid, GetGUID(), ObjectGuid(fields[5].GetUInt64()), fields[6].GetUInt16());
+    if (member.roles && isLFGGroup() && sLFGMgr->GetState(GetGUID()) == lfg::LFG_STATE_DUNGEON)
+        sLFGMgr->SetRoles(member.guid, member.roles);
 }
 
 void Group::ConvertToLFG()
@@ -725,14 +729,16 @@ void Group::ChangeLeader(ObjectGuid newLeaderGuid)
     {
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
 
-        // Remove the groups permanent instance bindings
+        // Retain a Dungeon Finder run even if the map unloaded while everyone was outside.
+        lfg::LFGDungeonData const* dungeon = isLFGGroup() ? sLFGMgr->GetLFGDungeon(sLFGMgr->GetDungeon(GetGUID())) : nullptr;
         for (uint8 i = 0; i < MAX_DIFFICULTY; ++i)
         {
             for (BoundInstancesMap::iterator itr = m_boundInstances[i].begin(); itr != m_boundInstances[i].end();)
             {
                 // Do not unbind saves of instances that already had map created (a newLeader entered)
                 // forcing a new instance with another leader requires group disbanding (confirmed on retail)
-                if (itr->second.perm && !sMapMgr->FindMap(itr->first, itr->second.save->GetInstanceId()))
+                if (itr->second.perm && !sMapMgr->FindMap(itr->first, itr->second.save->GetInstanceId()) &&
+                    !(dungeon && dungeon->IsCataclysmHeroic() && dungeon->map == itr->first && dungeon->difficulty == i))
                 {
                     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_GROUP_INSTANCE_PERM_BINDING);
                     stmt->setUInt32(0, m_dbStoreId);
@@ -783,7 +789,8 @@ void Group::ConvertLeaderInstancesToGroup(Player* player, Group* group, bool swi
     {
         for (Player::BoundInstancesMap::iterator itr = player->m_boundInstances[i].begin(); itr != player->m_boundInstances[i].end();)
         {
-            if (!switchLeader || !group->GetBoundInstance(itr->second.save->GetDifficulty(), itr->first))
+            if (!switchLeader || (!group->GetBoundInstance(itr->second.save->GetDifficulty(), itr->first) &&
+                !sLFGMgr->IsRandomHeroic(player, itr->first, Difficulty(i))))
                 if (itr->second.extendState) // not expired
                     group->BindToInstance(itr->second.save, itr->second.perm, false);
 

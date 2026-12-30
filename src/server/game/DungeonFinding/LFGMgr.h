@@ -314,6 +314,7 @@ struct LFGDungeonData
     uint32 Entry() const { return id + (type << 24); }
     uint32 GetMaxGroupSize() const { return requiredTanks + requiredHealers + requiredDamageDealers; }
     bool TracksQueueOrigins() const;
+    bool IsCataclysmHeroic() const;
     bool IsRaid() const;
     // 4.3.4 Raid Finder wings are dungeon-typed LFGDungeons entries on raid maps
     bool IsRaidFinder() const { return type == LFG_TYPE_DUNGEON && IsRaid(); }
@@ -363,7 +364,8 @@ class TC_GAME_API LFGMgr
         /// Load Lfg group info from DB
         void _LoadFromDB(Field* fields, ObjectGuid guid);
         /// Initializes player data after loading group data from DB
-        void SetupGroupMember(ObjectGuid guid, ObjectGuid gguid);
+        void SetupGroupMember(ObjectGuid guid, ObjectGuid gguid, ObjectGuid party = ObjectGuid::Empty, uint32 randomId = 0);
+        bool IsRandomHeroic(Player const* player, uint32 map, Difficulty difficulty) const;
         /// Return Lfg dungeon entry for given dungeon id
         uint32 GetLFGDungeonEntry(uint32 id);
 
@@ -404,6 +406,7 @@ class TC_GAME_API LFGMgr
         // LFGHandler
         /// Get locked dungeons
         LfgLockMap const GetLockedDungeons(ObjectGuid guid);
+        LfgLockMap const GetLockedDungeons(ObjectGuid guid, uint32 randomId);
         /// Returns current lfg status
         LfgUpdateData GetLfgStatus(ObjectGuid guid);
         /// Checks if Seasonal dungeon is active
@@ -474,8 +477,8 @@ class TC_GAME_API LFGMgr
         void SetState(ObjectGuid guid, LfgState state);
         void SetVoteKick(ObjectGuid gguid, bool active);
         void RemovePlayerData(ObjectGuid guid);
-        void GetCompatibleDungeons(LfgDungeonSet& dungeons, GuidSet const& players, LfgLockPartyMap& lockMap, bool isContinue);
-        void _SaveToDB(ObjectGuid guid, uint32 db_guid);
+        void GetCompatibleDungeons(LfgDungeonSet& dungeons, GuidSet const& players, LfgLockPartyMap& lockMap, bool isContinue, uint32 randomId);
+        void _SaveToDB(Group const& party);
         void AddDungeonsFromGroupingMap(LfgCachedDungeonContainer& container, uint32 groupId, uint32 dungeonId);
 
         // Proposals

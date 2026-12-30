@@ -1472,7 +1472,7 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
     if (!sScriptMgr->OnPlayerBeforeTeleport(this, mapid, x, y, z, orientation, uint32(options), nullptr))
         return false;
 
-    if (GetMapId() == mapid && (!instanceId || GetInstanceId() == instanceId))
+    if (GetMapId() == mapid && (!instanceId || GetInstanceId() == instanceId) && !(options & TELE_TO_FORCE_FAR))
     {
         //lets reset far teleport flag if it wasn't reset during chained teleport
         SetSemaphoreTeleportFar(false);
@@ -18581,11 +18581,12 @@ InstancePlayerBind const* Player::GetBoundInstance(uint32 mapid, Difficulty diff
 
 InstanceSave* Player::GetInstanceSave(uint32 mapid, bool raid)
 {
-    InstancePlayerBind* pBind = GetBoundInstance(mapid, GetDifficulty(raid));
+    Difficulty difficulty = GetDifficulty(raid);
+    InstancePlayerBind* pBind = sLFGMgr->IsRandomHeroic(this, mapid, difficulty) ? nullptr : GetBoundInstance(mapid, difficulty);
     InstanceSave* pSave = pBind ? pBind->save : nullptr;
     if (!pBind || !pBind->perm)
         if (Group* group = GetGroup())
-            if (InstanceGroupBind* groupBind = group->GetBoundInstance(GetDifficulty(raid), mapid))
+            if (InstanceGroupBind* groupBind = group->GetBoundInstance(difficulty, mapid))
                 pSave = groupBind->save;
 
     return pSave;
