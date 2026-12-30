@@ -14108,6 +14108,12 @@ bool Player::CanRewardQuest(Quest const* quest, bool msg)
     if (!quest->IsDFQuest() && !quest->IsTurnIn() && GetQuestStatus(quest->GetQuestId()) != QUEST_STATUS_COMPLETE)
         return false;
 
+    // Direct turn-ins can stay open while another player changes the instance
+    // conditions (e.g. activates a dungeon shrine). Recheck before consuming items.
+    if (quest->IsTurnIn() && !quest->IsDFQuest() && GetQuestStatus(quest->GetQuestId()) == QUEST_STATUS_NONE
+        && !SatisfyQuestConditions(quest, msg))
+        return false;
+
     // daily quest can't be rewarded (25 daily quest already completed)
     if (!SatisfyQuestDay(quest, true) || !SatisfyQuestWeek(quest, true) || !SatisfyQuestMonth(quest, true) || !SatisfyQuestSeasonal(quest, true))
         return false;

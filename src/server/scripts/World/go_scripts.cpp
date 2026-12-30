@@ -51,10 +51,12 @@ EndContentData */
 #include "GameObject.h"
 #include "GameObjectAI.h"
 #include "GameTime.h"
+#include "InstanceScript.h"
 #include "Log.h"
 #include "MotionMaster.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "QuestDef.h"
 #include "ScriptedGossip.h"
 #include "TemporarySummon.h"
 #include "WorldSession.h"
@@ -1917,6 +1919,17 @@ struct go_generic_firework : public GameObjectAI
     }
 };
 
+struct go_dungeon_archaeology : public GameObjectAI
+{
+    explicit go_dungeon_archaeology(GameObject* go) : GameObjectAI(go) { }
+
+    void QuestReward(Player* /*player*/, Quest const* quest, uint32 /*option*/) override
+    {
+        if (InstanceScript* instance = me->GetInstanceScript())
+            instance->SetData(quest->GetRewSpell(), 1);
+    }
+};
+
 enum CauldronOfBattle
 {
     SPELL_HAPPY_HOUR = 83963
@@ -1990,4 +2003,5 @@ void AddSC_go_scripts()
     new go_bells();
     RegisterGameObjectAI(go_generic_firework);
     RegisterGameObjectAI(go_cauldron_of_battle);
+    RegisterGameObjectAI(go_dungeon_archaeology);
 }

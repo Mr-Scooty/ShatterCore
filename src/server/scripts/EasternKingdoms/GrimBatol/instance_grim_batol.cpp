@@ -16,7 +16,7 @@
 */
 
 #include "ScriptMgr.h"
-#include "InstanceScript.h"
+#include "DungeonArchaeology.h"
 #include "grim_batol.h"
 #include "Creature.h"
 #include "EventMap.h"
@@ -249,7 +249,7 @@ class instance_grim_batol : public InstanceMapScript
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override
         {
-            return new instance_grim_batol_InstanceMapScript(map);
+            return new DungeonArchaeology<instance_grim_batol_InstanceMapScript, 93078>(map);
         }
 };
 }
