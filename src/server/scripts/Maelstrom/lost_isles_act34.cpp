@@ -18,7 +18,7 @@
 /*
  * The Lost Isles, Acts 3-4: the volcano, the Gallywix Labor Mine and the
  * Bilgewater Buccaneers finale. Quests 24925 through 25265 plus the escape
- * to Azshara/Orgrimmar (25266/25267).
+ * to Durotar/Orgrimmar (25266/25267).
  */
 
 #include "ScriptMgr.h"
@@ -52,6 +52,7 @@ enum LostIslesAct34Quests
     QUEST_PRIDE_OF_KEZAN            = 25066,
     QUEST_LETS_RIDE                 = 25100,
     QUEST_MORALE_BOOST              = 25122,
+    QUEST_THROW_IT_ON_THE_GROUND    = 25123,
     QUEST_WILD_MINE_CART_RIDE       = 25184,
     QUEST_GOODBYE_SWEET_OIL         = 25207,
     QUEST_THE_SLAVE_PITS            = 25213,
@@ -85,6 +86,12 @@ enum LostIslesAct34Creatures
     NPC_KEZAN_CITIZEN_MINE          = 38745,
     NPC_SOULSTONE_CREDIT            = 39276,
     NPC_ASSISTANT_GREELY_MINE       = 39199,
+    NPC_ACE_FREED                   = 39198,
+    NPC_IZZY_FREED                  = 39200,
+    NPC_GOBBER_FREED                = 39201,
+    NPC_ACE_RESUMMONED              = 39203,
+    NPC_IZZY_RESUMMONED             = 39204,
+    NPC_GOBBER_RESUMMONED           = 39205,
     NPC_MINE_CART_RIDE              = 39329,
     NPC_MINE_CART_GIVER             = 39341,
     NPC_MINE_CART_CREDIT            = 39335,
@@ -92,6 +99,7 @@ enum LostIslesAct34Creatures
     NPC_OIL_EXPLOSION_BUNNY         = 39383,
     NPC_FOOTBOMB_UNIFORM_DISGUISE   = 47956,
     NPC_CAPTURED_GOBLIN             = 39456,
+    NPC_UNIFORM_CREDIT              = 39592,
     NPC_ULTIMATE_FOOTBOMB_UNIFORM   = 39598,
     NPC_TRADE_PRINCE_GALLYWIX       = 39582,
     NPC_THRALL_FINALE               = 39594,
@@ -124,6 +132,15 @@ enum LostIslesAct34Spells
     SPELL_ACE_FREED                 = 73602,
     SPELL_IZZY_FREED                = 73613,
     SPELL_GOBBER_FREED              = 73614,
+    SPELL_SEE_CAPTIVE_ACE           = 73593,
+    SPELL_SEE_CAPTIVE_IZZY          = 73595,
+    SPELL_SEE_CAPTIVE_GOBBER        = 73597,
+    SPELL_GREELY_CONTROLLER         = 73616,
+    SPELL_INTIMIDATED               = 73617,
+    SPELL_RESUMMON_GREELY           = 73648,
+    SPELL_RESUMMON_ACE              = 73608,
+    SPELL_RESUMMON_IZZY             = 73610,
+    SPELL_RESUMMON_GOBBER           = 73612,
 
     // Morale Boost
     SPELL_KAJA_COLA_DRINK           = 73599,
@@ -163,8 +180,7 @@ enum LostIslesAct34Misc
     ACTION_GALLYWIX_ENGAGE          = 1
 };
 
-Position const AzsharaLandingPos = { 1468.8f, -5012.29f, 11.7693f, 3.23862f };
-Position const OrgrimmarArrivalPos = { 1431.3741f, -4386.0894f, 25.570818f, 4.874169f };
+Position const DurotarLandingPos = { 1468.8f, -5012.29f, 11.7693f, 3.23862f };
 
 // -----------------------------------------------------------------------------
 // Zombies vs. Super Booster Rocket Boots (24942) / Rocket Boot Boost (24952)
@@ -779,6 +795,89 @@ public:
 // Morale Boost (25122)
 // -----------------------------------------------------------------------------
 
+// 2989 in SummonProperties.dbc makes these summons personal. Nearby players
+// can be on different objectives even while sharing the same phase.
+struct MineRescue
+{
+    uint32 Captive;
+    uint32 Companion;
+    uint32 Replacement;
+    uint32 DetectionSpell;
+    uint32 RescueSpell;
+    uint32 ResummonSpell;
+};
+
+static constexpr MineRescue MineRescues[] =
+{
+    { NPC_ACE_CAPTIVE, NPC_ACE_FREED, NPC_ACE_RESUMMONED, SPELL_SEE_CAPTIVE_ACE, SPELL_ACE_FREED, SPELL_RESUMMON_ACE },
+    { NPC_IZZY_CAPTIVE, NPC_IZZY_FREED, NPC_IZZY_RESUMMONED, SPELL_SEE_CAPTIVE_IZZY, SPELL_IZZY_FREED, SPELL_RESUMMON_IZZY },
+    { NPC_GOBBER_CAPTIVE, NPC_GOBBER_FREED, NPC_GOBBER_RESUMMONED, SPELL_SEE_CAPTIVE_GOBBER, SPELL_GOBBER_FREED, SPELL_RESUMMON_GOBBER }
+};
+
+static Creature* GetMineCompanion(Player* player, uint32 entry)
+{
+    std::list<Creature*> creatures;
+    player->GetCreatureListWithEntryInGrid(creatures, entry, 150.0f);
+    for (Creature* creature : creatures)
+        if (TempSummon* summon = creature->ToTempSummon())
+            if (summon->GetSummonerGUID() == player->GetGUID())
+                return creature;
+    return nullptr;
+}
+
+static void RestoreMineParty(Player* player)
+{
+    if (!GetMineCompanion(player, NPC_ASSISTANT_GREELY_MINE))
+        player->CastSpell(player, SPELL_RESUMMON_GREELY, true);
+
+    for (MineRescue const& rescue : MineRescues)
+    {
+        if (!player->IsQuestRewarded(QUEST_MORALE_BOOST) && !player->GetReqKillOrCastCurrentCount(QUEST_MORALE_BOOST, rescue.Captive))
+        {
+            if (!player->HasAura(rescue.DetectionSpell))
+                player->CastSpell(player, rescue.DetectionSpell, true);
+        }
+        else if (!GetMineCompanion(player, rescue.Companion) && !GetMineCompanion(player, rescue.Replacement))
+            player->CastSpell(player, rescue.ResummonSpell, true);
+    }
+}
+
+static void DismissRescuedFriends(Player* player)
+{
+    for (MineRescue const& rescue : MineRescues)
+    {
+        player->RemoveAurasDueToSpell(rescue.DetectionSpell);
+        for (uint32 entry : { rescue.Companion, rescue.Replacement })
+            if (Creature* companion = GetMineCompanion(player, entry))
+                companion->DespawnOrUnsummon();
+    }
+}
+
+class spell_lost_isles_mine_party : public AuraScript
+{
+    void OnApply(AuraEffect const*, AuraEffectHandleModes)
+    {
+        if (Player* player = GetTarget()->ToPlayer())
+            RestoreMineParty(player);
+    }
+
+    void OnRemove(AuraEffect const*, AuraEffectHandleModes)
+    {
+        if (Player* player = GetTarget()->ToPlayer())
+        {
+            if (Creature* greely = GetMineCompanion(player, NPC_ASSISTANT_GREELY_MINE))
+                greely->DespawnOrUnsummon();
+            DismissRescuedFriends(player);
+        }
+    }
+
+    void Register() override
+    {
+        AfterEffectApply.Register(&spell_lost_isles_mine_party::OnApply, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove.Register(&spell_lost_isles_mine_party::OnRemove, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
 // 73583 - Kaja'Cola Zero-One: hand a can to a demoralized prisoner.
 class spell_lost_isles_kaja_cola : public SpellScriptLoader
 {
@@ -806,8 +905,16 @@ public:
         SpellCastResult CheckTarget()
         {
             Unit* target = GetExplTargetUnit();
-            if (!target || !IsValidTarget(target->GetEntry()) || !target->IsAlive())
+            Player* player = GetCaster()->ToPlayer();
+            if (!player || player->GetQuestStatus(QUEST_MORALE_BOOST) != QUEST_STATUS_INCOMPLETE ||
+                !target || !IsValidTarget(target->GetEntry()) || !target->IsAlive())
                 return SPELL_FAILED_BAD_TARGETS;
+
+            for (MineRescue const& rescue : MineRescues)
+                if (rescue.Captive == target->GetEntry() && (!target->HasAura(SPELL_INTIMIDATED) ||
+                    player->GetReqKillOrCastCurrentCount(QUEST_MORALE_BOOST, rescue.Captive)))
+                    return SPELL_FAILED_BAD_TARGETS;
+
             return SPELL_CAST_OK;
         }
 
@@ -818,37 +925,24 @@ public:
             if (!player || !target)
                 return;
 
-            uint32 freedSpell = 0;
-            switch (target->GetEntry())
-            {
-                case NPC_ACE_CAPTIVE:    freedSpell = SPELL_ACE_FREED;    break;
-                case NPC_IZZY_CAPTIVE:   freedSpell = SPELL_IZZY_FREED;   break;
-                case NPC_GOBBER_CAPTIVE: freedSpell = SPELL_GOBBER_FREED; break;
-                default:                                                  break;
-            }
+            for (MineRescue const& rescue : MineRescues)
+                if (rescue.Captive == target->GetEntry())
+                {
+                    // The captive is shared. Other players must still be able to rescue them.
+                    player->KilledMonsterCredit(rescue.Captive);
+                    player->CastSpell(player, rescue.RescueSpell, true);
+                    return;
+                }
 
             // Both prisoner entries count toward the 38409 survivor objective
             // (sniff: 3 of the 6 rescues hit Kezan Citizens crediting 38409).
-            player->KilledMonsterCredit(freedSpell ? target->GetEntry() : NPC_GOBLIN_SURVIVOR_MINE);
-
-            if (freedSpell && sSpellMgr->GetSpellInfo(freedSpell))
-            {
-                player->CastSpell(player, freedSpell, true);
-                // The freed version takes over - remove the captive so Ace/
-                // Izzy/Gobber don't stand next to their own doubles.
-                target->DespawnOrUnsummon(1500ms, 120s);
-            }
-            else
-            {
-                // Sniff: the prisoner chugs the cola, tosses the empty can
-                // and yells an "idea" line before wandering off.
-                target->CastSpell(target, SPELL_KAJA_COLA_DRINK, true);
-                target->CastSpell(target, SPELL_TOSS_EMPTY_CAN, true);
-                if (target->IsAIEnabled())
-                    target->AI()->Talk(0, player);
-                target->HandleEmoteCommand(EMOTE_ONESHOT_CHEER);
-                target->DespawnOrUnsummon(5000, 60s);
-            }
+            player->KilledMonsterCredit(NPC_GOBLIN_SURVIVOR_MINE);
+            target->CastSpell(target, SPELL_KAJA_COLA_DRINK, true);
+            target->CastSpell(target, SPELL_TOSS_EMPTY_CAN, true);
+            if (target->IsAIEnabled())
+                target->AI()->Talk(0, player);
+            target->HandleEmoteCommand(EMOTE_ONESHOT_CHEER);
+            target->DespawnOrUnsummon(5000, 60s);
         }
 
         void Register() override
@@ -880,14 +974,14 @@ public:
         void HandleDummy(SpellEffIndex /*effIndex*/)
         {
             Player* player = GetCaster() ? GetCaster()->ToPlayer() : nullptr;
-            if (!player)
+            if (!player || player->GetQuestStatus(QUEST_THROW_IT_ON_THE_GROUND) != QUEST_STATUS_INCOMPLETE)
                 return;
 
             player->KilledMonsterCredit(NPC_SOULSTONE_CREDIT);
             // 73703 is NOT a visual - it summons another lootable soulstone
             // chest; retail only Blastshadow casts it (on death). Greely
             // celebrates the smash instead (sniffed with the credit).
-            if (Creature* greely = player->FindNearestCreature(NPC_ASSISTANT_GREELY_MINE, 100.0f))
+            if (Creature* greely = GetMineCompanion(player, NPC_ASSISTANT_GREELY_MINE))
                 greely->AI()->Talk(2, player);
         }
 
@@ -1073,7 +1167,8 @@ public:
             if (!captive && caster && caster->GetEntry() == NPC_CAPTURED_GOBLIN)
                 captive = caster->ToCreature();
 
-            if (!player || !captive || captive->GetEntry() != NPC_CAPTURED_GOBLIN)
+            if (!player || !captive || captive->GetEntry() != NPC_CAPTURED_GOBLIN || captive->HasAura(SPELL_ESCAPE_VELOCITY_LAUNCH) ||
+                player->GetQuestStatus(QUEST_ESCAPE_VELOCITY) != QUEST_STATUS_INCOMPLETE)
                 return;
 
             player->KilledMonsterCredit(NPC_CAPTURED_GOBLIN);
@@ -1173,13 +1268,15 @@ public:
         {
             _events.Reset();
             _surrendered = false;
+            _participants.clear();
             _yellIndex = 0;
             _outroStep = 0;
+            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
             me->SetReactState(REACT_AGGRESSIVE);
             me->SetFullHealth();
         }
 
-        void JustEngagedWith(Unit* /*who*/) override
+        void StartEncounter()
         {
             // Sniff: Call A Meeting opens ~2s after engage, Unload Toxic
             // Assets first fires ~30s in. 74006 is not scheduled here - it is
@@ -1192,9 +1289,28 @@ public:
             _events.ScheduleEvent(EVENT_GALLYWIX_PULL, 2s);
         }
 
-        void DamageTaken(Unit* /*attacker*/, uint32& damage) override
+        void DamageTaken(Unit* attacker, uint32& damage) override
         {
             if (_surrendered)
+            {
+                damage = 0;
+                return;
+            }
+
+            // Thrall can engage as soon as the grid loads. Start the ability
+            // timers only once a driver joins the fight.
+            Player* player = attacker ? attacker->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+            if (player && player->GetQuestStatus(QUEST_FINAL_CONFRONTATION) == QUEST_STATUS_INCOMPLETE &&
+                player->GetReqKillOrCastCurrentCount(QUEST_FINAL_CONFRONTATION, NPC_UNIFORM_CREDIT))
+            {
+                if (_participants.empty())
+                    StartEncounter();
+                _participants.insert(player->GetGUID());
+            }
+
+            // Keep the duel at its current health while a driver gets another
+            // uniform. Thrall must never finish the quest in an empty arena.
+            if (!HasParticipantInRange())
             {
                 damage = 0;
                 return;
@@ -1211,15 +1327,25 @@ public:
             // Gallywix surrenders at ~5% rather than dying.
             if (damage >= me->GetHealth() || me->HealthBelowPctDamaged(5, damage))
             {
-                if (damage >= me->GetHealth())
-                    damage = me->GetHealth() - 1;
-
+                // DamageTaken runs before the hit is deducted. Cancel this hit
+                // so it cannot undo the heal or restart combat during the scene.
+                damage = 0;
                 Surrender();
             }
         }
 
+        void DamageDealt(Unit* /*victim*/, uint32& damage, DamageEffectType /*type*/) override
+        {
+            // Toxic Assets missiles already in flight can land during the outro.
+            if (_surrendered)
+                damage = 0;
+        }
+
         void UpdateAI(uint32 diff) override
         {
+            if (_surrendered && me->IsInCombat())
+                me->CombatStop(true);
+
             _events.Update(diff);
 
             while (uint32 eventId = _events.ExecuteEvent())
@@ -1267,22 +1393,32 @@ public:
         }
 
     private:
+        bool HasParticipantInRange() const
+        {
+            for (ObjectGuid const& guid : _participants)
+                if (Player* player = ObjectAccessor::GetPlayer(*me, guid))
+                    if (player->IsAtGroupRewardDistance(me) && player->GetQuestStatus(QUEST_FINAL_CONFRONTATION) == QUEST_STATUS_INCOMPLETE)
+                        return true;
+            return false;
+        }
+
         void Surrender()
         {
             _surrendered = true;
             _events.Reset();
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
             me->SetReactState(REACT_PASSIVE);
             me->AttackStop();
             me->CombatStop(true);
             me->InterruptNonMeleeSpells(true);
+            me->RemoveAurasDueToSpell(SPELL_GALLYWIX_CHANNEL);
+            me->RemoveDynObject(SPELL_GALLYWIX_CHANNEL);
             me->SetFullHealth();
 
-            // Credit every nearby driver on the quest.
-            std::list<Player*> players;
-            me->GetPlayerListInGrid(players, 120.0f);
-            for (Player* player : players)
-                if (player->GetQuestStatus(QUEST_FINAL_CONFRONTATION) == QUEST_STATUS_INCOMPLETE)
-                    player->KilledMonsterCredit(NPC_TRADE_PRINCE_GALLYWIX);
+            for (ObjectGuid const& guid : _participants)
+                if (Player* player = ObjectAccessor::GetPlayer(*me, guid))
+                    if (player->IsAtGroupRewardDistance(me) && player->GetQuestStatus(QUEST_FINAL_CONFRONTATION) == QUEST_STATUS_INCOMPLETE)
+                        player->RewardPlayerAndGroupAtEvent(NPC_TRADE_PRINCE_GALLYWIX, me);
 
             _outroStep = 0;
             _events.ScheduleEvent(EVENT_GALLYWIX_OUTRO, 5s);
@@ -1328,6 +1464,7 @@ public:
         }
 
         EventMap _events;
+        GuidSet _participants;
         bool _surrendered;
         uint8 _yellIndex;
         uint8 _outroStep;
@@ -1377,6 +1514,12 @@ public:
     struct npc_thrall_gallywix_fightAI : public ScriptedAI
     {
         npc_thrall_gallywix_fightAI(Creature* creature) : ScriptedAI(creature), _attackTimer(6000), _natureTimer(15000) { }
+
+        void DamageTaken(Unit* attacker, uint32& damage) override
+        {
+            if (attacker && !attacker->GetCharmerOrOwnerPlayerOrPlayerItself() && damage >= me->GetHealth())
+                damage = 0;
+        }
 
         void UpdateAI(uint32 diff) override
         {
@@ -1450,9 +1593,8 @@ public:
 // Shared player script: cleanup, exit teleports, login guards.
 // -----------------------------------------------------------------------------
 
-// Run spline from the sniff (P6, worg Low 359859): the worg runs the whole
-// way from the Durotar coast, loops past Orgrimmar's gate and ends east of it,
-// where the player is ported into Grommash Hold.
+// Run spline from the sniff (P6, worg Low 359859). The last points carry
+// the player through the gate to the approach to Grommash Hold.
 Position const BattleworgPath[] =
 {
     { 1460.60f, -5013.10f, 11.65f },
@@ -1516,10 +1658,7 @@ public:
                 return;
 
             if (Player* player = ObjectAccessor::GetPlayer(*me, _passengerGUID))
-            {
                 player->ExitVehicle();
-                player->TeleportTo(1, OrgrimmarArrivalPos.GetPositionX(), OrgrimmarArrivalPos.GetPositionY(), OrgrimmarArrivalPos.GetPositionZ(), OrgrimmarArrivalPos.GetOrientation());
-            }
             me->DespawnOrUnsummon(2000);
         }
 
@@ -1553,9 +1692,12 @@ public:
 
     void OnPlayerLogin(Player* player) override
     {
-        // Logged out mid-departure: finish the trip to Azshara.
+        if (player->HasAura(SPELL_GREELY_CONTROLLER))
+            RestoreMineParty(player);
+
+        // Logged out mid-departure: finish the trip to Durotar.
         if (player->GetZoneId() == ZONE_LOST_ISLES_34 && player->GetQuestStatus(QUEST_WARCHIEFS_EMISSARY) == QUEST_STATUS_REWARDED)
-            player->TeleportTo(1, AzsharaLandingPos.GetPositionX(), AzsharaLandingPos.GetPositionY(), AzsharaLandingPos.GetPositionZ(), AzsharaLandingPos.GetOrientation());
+            player->TeleportTo(1, DurotarLandingPos.GetPositionX(), DurotarLandingPos.GetPositionY(), DurotarLandingPos.GetPositionZ(), DurotarLandingPos.GetOrientation());
     }
 
     void OnPlayerQuestStatusChange(Player* player, uint32 questId) override
@@ -1579,6 +1721,13 @@ public:
             case QUEST_LETS_RIDE:
                 if (status == QUEST_STATUS_NONE || status == QUEST_STATUS_FAILED || status == QUEST_STATUS_REWARDED)
                     CleanupOwnedCreatures(player, { NPC_BASTIA_RIDE });
+                break;
+            case QUEST_MORALE_BOOST:
+                if ((status == QUEST_STATUS_NONE || status == QUEST_STATUS_FAILED) && player->HasAura(SPELL_GREELY_CONTROLLER))
+                {
+                    DismissRescuedFriends(player);
+                    RestoreMineParty(player);
+                }
                 break;
             case QUEST_WILD_MINE_CART_RIDE:
                 if (status == QUEST_STATUS_NONE || status == QUEST_STATUS_FAILED || status == QUEST_STATUS_REWARDED)
@@ -1648,6 +1797,7 @@ void AddSC_lost_isles_act34()
     new npc_pride_of_kezan();
     new spell_lost_isles_gunship_gun();
     new spell_lost_isles_captive_drain();
+    RegisterSpellScript(spell_lost_isles_mine_party);
     new spell_lost_isles_kaja_cola();
     new spell_lost_isles_soulstone();
     new npc_lost_isles_mine_cart();
