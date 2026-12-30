@@ -923,22 +923,14 @@ struct npc_gilneas_tobias_hunt : public ScriptedAI
         if (TempSummon* summon = me->ToTempSummon())
             summon->SetTempSummonType(TEMPSUMMON_MANUAL_DESPAWN);
 
-        Player* owner = summoner ? summoner->ToPlayer() : nullptr;
-        if (!owner)
+        if (!summoner || !summoner->IsPlayer())
         {
-            std::list<Player*> players;
-            me->GetPlayerListInGrid(players, 30.0f);
-            for (Player* candidate : players)
-            {
-                if (candidate->GetQuestStatus(QUEST_THE_HUNT_FOR_SYLVANAS) == QUEST_STATUS_INCOMPLETE)
-                {
-                    owner = candidate;
-                    break;
-                }
-            }
+            me->DespawnOrUnsummon(1s);
+            return;
         }
-        if (owner)
-            _ownerGUID = owner->GetGUID();
+
+        _ownerGUID = summoner->GetGUID();
+        me->SetPrivateObjectOwner(_ownerGUID);
 
         _events.ScheduleEvent(EVENT_TOBIAS_TALK_LETS_GO, 100ms);
         _events.ScheduleEvent(EVENT_TOBIAS_TALK_FOLLOW, 3200ms);
@@ -1184,11 +1176,44 @@ private:
 ## Quest 24920 - Slowing the Inevitable (Captured Riding Bat)
 ######*/
 
-// 38540 - summoned per-click by 72472 from the parked bat 38615; the bomb
-// (72246) sits on the vehicle bar natively.
+// 38540 - summoned by the parked bat. The rider steers until using Fly Back.
 struct npc_gilneas_captured_riding_bat : public VehicleAI
 {
     npc_gilneas_captured_riding_bat(Creature* creature) : VehicleAI(creature) { }
+
+    enum
+    {
+        SPELL_FLY_BACK = 72849,
+        POINT_GREYMANE_COURT = 1
+    };
+
+    void SpellHit(WorldObject* caster, SpellInfo const* spell) override
+    {
+        if (spell->Id != SPELL_FLY_BACK || _returning)
+            return;
+
+        Unit* passenger = me->GetVehicleKit()->GetPassenger(0);
+        if (!passenger || !passenger->IsPlayer() || (caster != me && caster != passenger))
+            return;
+
+        _returning = true;
+        passenger->ToPlayer()->SetClientControl(me, false);
+        float height = std::max(95.0f, me->GetPositionZ());
+        Position const path[] =
+        {
+            { me->GetPositionX(), me->GetPositionY(), height },
+            { -1610.0f, 1664.0f, height },
+            { -1658.0f, 1664.0f, 39.0f },
+            { -1666.0f, 1663.0f, 21.5f }
+        };
+        me->GetMotionMaster()->MoveSmoothPath(POINT_GREYMANE_COURT, path, std::size(path), false, true, 28.0f);
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        if (_returning && type == EFFECT_MOTION_TYPE && pointId == POINT_GREYMANE_COURT)
+            me->GetVehicleKit()->RemoveAllPassengers();
+    }
 
     void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
     {
@@ -1198,6 +1223,9 @@ struct npc_gilneas_captured_riding_bat : public VehicleAI
         if (!apply)
             me->DespawnOrUnsummon(2s);
     }
+
+private:
+    bool _returning = false;
 };
 
 /*######
@@ -1569,6 +1597,8 @@ struct npc_gilneas_endgame_hippogryph : public VehicleAI
 
     void IsSummonedBy(Unit* /*summoner*/) override
     {
+        me->SetReactState(REACT_PASSIVE);
+        me->SetImmuneToNPC(true);
         me->SetCanFly(true);
         me->SetDisableGravity(true);
     }
@@ -1581,6 +1611,7 @@ struct npc_gilneas_endgame_hippogryph : public VehicleAI
         if (apply)
         {
             _passengerGUID = passenger->GetGUID();
+            passenger->ToPlayer()->SetClientControl(me, false);
             _events.ScheduleEvent(EVENT_HIPPOGRYPH_TAKEOFF, 2s);
         }
         else if (!_arrived)
@@ -1598,6 +1629,14 @@ struct npc_gilneas_endgame_hippogryph : public VehicleAI
         switch (pointId)
         {
             case POINT_HIPPOGRYPH_DECK:
+                // An interrupted spline also sends MovementInform. Never skip the
+                // entire crossing because movement stopped during takeoff.
+                if (me->GetExactDist2d(HippogryphEjectPos.GetPositionX(), HippogryphEjectPos.GetPositionY()) > 10.0f)
+                {
+                    if (me->GetVehicleKit()->IsVehicleInUse())
+                        _events.RescheduleEvent(EVENT_HIPPOGRYPH_TAKEOFF, 1s);
+                    break;
+                }
                 _arrived = true;
                 if (Player* player = ObjectAccessor::GetPlayer(*me, _passengerGUID))
                 {

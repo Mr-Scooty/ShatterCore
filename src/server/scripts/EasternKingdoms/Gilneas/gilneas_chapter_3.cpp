@@ -186,18 +186,13 @@ class spell_gilneas_alas_gilneas : public SpellScript
 {
     void HandleCinematic()
     {
-        Player* player = GetHitPlayer();
-        if (!player)
-            if (Unit* caster = GetCaster())
-                player = caster->ToPlayer();
-
-        if (player)
+        if (Player* player = GetCaster()->ToPlayer())
             player->SendCinematicStart(CINEMATIC_TELESCOPE);
     }
 
     void Register() override
     {
-        AfterHit.Register(&spell_gilneas_alas_gilneas::HandleCinematic);
+        AfterCast.Register(&spell_gilneas_alas_gilneas::HandleCinematic);
     }
 };
 
@@ -401,12 +396,279 @@ class spell_gilneas_horn_of_taldoren : public SpellScript
     }
 };
 
+// 24438 - Exodus. The carriage rides in the back of the harness. The player
+// and the evacuees occupy its seats, leaving the front two for the horses.
+enum Exodus
+{
+    QUEST_EXODUS                 = 24438,
+    NPC_STAGECOACH_HARNESS       = 43336,
+    NPC_STAGECOACH_CARRIAGE      = 43337,
+    NPC_STAGECOACH_HORSE         = 43338,
+    NPC_LORNA_PASSENGER          = 38612,
+    NPC_MARIE_PASSENGER          = 43558,
+    NPC_WATCHMAN_PASSENGER       = 43907,
+    NPC_OGRE_AMBUSHER            = 38762,
+    SPELL_FADE_TO_BLACK          = 89404,
+    EVENT_START_CARRIAGE         = 1,
+    EVENT_CHECK_CARRIAGE         = 2,
+    EVENT_EXIT_CARRIAGE          = 3,
+    POINT_CRASH_SITE             = 1
+};
+
+// Routes follow the local 654 navigation mesh and terrain heights.
+Position const StagecoachStart = { -1676.6f, 2510.8f, 98.1f, 4.08f };
+Position const StagecoachPath[] =
+{
+    { -1680.27f, 2504.27f, 97.79f },
+    { -1685.33f, 2496.00f, 96.46f },
+    { -1703.11f, 2460.44f, 83.22f },
+    { -1706.67f, 2453.33f, 81.88f },
+    { -1704.00f, 2433.87f, 76.08f },
+    { -1714.29f, 2414.78f, 67.33f },
+    { -1721.14f, 2402.06f, 63.00f },
+    { -1728.00f, 2389.33f, 60.61f },
+    { -1730.71f, 2382.22f, 60.37f },
+    { -1736.13f, 2368.00f, 62.06f },
+    { -1760.53f, 2304.00f, 75.62f },
+    { -1770.67f, 2282.67f, 80.04f },
+    { -1808.00f, 2245.33f, 89.04f },
+    { -1856.00f, 2197.33f, 89.32f },
+    { -1881.01f, 2102.75f, 89.27f },
+    { -1880.53f, 2083.47f, 89.48f },
+    { -1880.80f, 2064.00f, 89.32f },
+    { -1890.13f, 1991.73f, 89.33f },
+    { -1889.64f, 1984.13f, 89.18f },
+    { -1888.67f, 1968.93f, 89.18f },
+    { -1887.20f, 1934.58f, 89.78f },
+    { -1887.20f, 1928.80f, 88.56f },
+    { -1895.47f, 1920.53f, 89.47f },
+    { -1900.53f, 1916.80f, 89.22f },
+    { -1907.47f, 1909.33f, 89.28f },
+    { -2002.34f, 1905.94f, 88.94f },
+    { -2026.06f, 1905.09f, 85.83f },
+    { -2041.87f, 1904.53f, 80.85f },
+    { -2069.33f, 1898.67f, 69.02f },
+    { -2112.00f, 1870.67f, 43.16f },
+    { -2123.38f, 1865.51f, 38.68f },
+    { -2124.80f, 1862.93f, 36.61f },
+    { -2120.53f, 1858.67f, 36.87f },
+    { -2125.07f, 1841.60f, 30.65f },
+    { -2133.33f, 1834.67f, 26.76f },
+    { -2153.87f, 1820.53f, 18.11f },
+    { -2169.76f, 1820.53f, 14.66f },
+    { -2185.65f, 1820.53f, 12.99f },
+    { -2201.05f, 1819.75f, 12.10f },
+    { -2223.40f, 1817.40f, 12.49f }
+};
+
+struct npc_gilneas_stagecoach : public VehicleAI
+{
+    npc_gilneas_stagecoach(Creature* creature) : VehicleAI(creature), _passengers(creature) { }
+
+    Creature* Board(uint32 entry, Unit* vehicle, int8 seat)
+    {
+        Creature* passenger = me->SummonCreature(entry, *me, TEMPSUMMON_TIMED_DESPAWN, 120s, 0, _owner);
+        if (passenger)
+        {
+            _passengers.Summon(passenger);
+            passenger->SetReactState(REACT_PASSIVE);
+            passenger->SetUInt32Value(UNIT_NPC_FLAGS, 0);
+            passenger->EnterVehicle(vehicle, seat);
+        }
+        return passenger;
+    }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        _owner = summoner->GetGUID();
+        Board(NPC_STAGECOACH_HORSE, me, 0);
+        Board(NPC_STAGECOACH_HORSE, me, 1);
+        if (Creature* carriage = Board(NPC_STAGECOACH_CARRIAGE, me, 2))
+        {
+            _carriage = carriage->GetGUID();
+            summoner->EnterVehicle(carriage, 0);
+            Board(NPC_MARIE_PASSENGER, carriage, 1);
+            Board(NPC_LORNA_PASSENGER, carriage, 5);
+            Board(NPC_WATCHMAN_PASSENGER, carriage, 6);
+        }
+
+        _events.ScheduleEvent(EVENT_START_CARRIAGE, 1500ms);
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        if (type == EFFECT_MOTION_TYPE && pointId == POINT_CRASH_SITE)
+        {
+            if (Player* player = ObjectAccessor::GetPlayer(*me, _owner))
+                player->CastSpell(player, SPELL_FADE_TO_BLACK, true);
+            _events.ScheduleEvent(EVENT_EXIT_CARRIAGE, 1s);
+        }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        VehicleAI::UpdateAI(diff);
+        _events.Update(diff);
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, _owner);
+            Creature* carriage = ObjectAccessor::GetCreature(*me, _carriage);
+            if (!player || !carriage || player->GetVehicleBase() != carriage || carriage->GetVehicleBase() != me ||
+                player->GetQuestStatus(QUEST_EXODUS) != QUEST_STATUS_COMPLETE || eventId == EVENT_EXIT_CARRIAGE)
+            {
+                if (player && carriage && player->GetVehicleBase() == carriage)
+                    player->ExitVehicle();
+                _passengers.DespawnAll();
+                me->DespawnOrUnsummon();
+                return;
+            }
+
+            if (eventId == EVENT_START_CARRIAGE)
+                me->GetMotionMaster()->MoveSmoothPath(POINT_CRASH_SITE, StagecoachPath, std::size(StagecoachPath), false, false, 15.0f);
+            else if (!_ambushed)
+                if (Creature* ogre = me->FindNearestCreature(NPC_OGRE_AMBUSHER, 40.0f))
+                {
+                    ogre->SetFacingToObject(me);
+                    ogre->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK_THROWN);
+                    _ambushed = true;
+                }
+
+            _events.ScheduleEvent(EVENT_CHECK_CARRIAGE, 500ms);
+        }
+    }
+
+private:
+    ObjectGuid _owner;
+    ObjectGuid _carriage;
+    SummonList _passengers;
+    EventMap _events;
+    bool _ambushed = false;
+};
+
+// 72767 - Summon Carriage. The native ride spell tries to seat the player in
+// the harness, which would take a horse's seat.
+class spell_gilneas_summon_carriage : public SpellScript
+{
+    void HandleSummon(SpellEffIndex effIndex)
+    {
+        PreventHitDefaultEffect(effIndex);
+        if (Player* player = GetCaster()->ToPlayer())
+            if (!player->GetVehicle() && player->GetQuestStatus(QUEST_EXODUS) == QUEST_STATUS_COMPLETE)
+                player->SummonCreature(NPC_STAGECOACH_HARNESS, StagecoachStart, TEMPSUMMON_TIMED_DESPAWN, 120s, 0, player->GetGUID());
+    }
+
+    void Register() override
+    {
+        OnEffectHit.Register(&spell_gilneas_summon_carriage::HandleSummon, EFFECT_0, SPELL_EFFECT_SUMMON);
+    }
+};
+
+// 24677 - Flank the Forsaken. Lord Hewell's horse takes the road to Lorna.
+Position const LiveryOutpostPath[] =
+{
+    { -2045.87f, 961.07f, 70.12f },
+    { -2025.20f, 951.20f, 68.48f },
+    { -2004.53f, 941.33f, 58.95f },
+    { -1999.86f, 941.46f, 57.35f },
+    { -1995.20f, 941.60f, 57.83f },
+    { -1988.40f, 943.64f, 59.21f },
+    { -1981.60f, 945.69f, 61.85f },
+    { -1968.00f, 949.78f, 70.56f },
+    { -1954.40f, 953.87f, 72.69f },
+    { -1948.07f, 957.33f, 70.60f },
+    { -1935.40f, 964.27f, 75.83f },
+    { -1929.07f, 967.73f, 75.89f },
+    { -1912.00f, 972.53f, 76.06f },
+    { -1905.77f, 976.53f, 76.10f },
+    { -1880.83f, 992.53f, 74.08f },
+    { -1862.13f, 1004.53f, 68.19f },
+    { -1854.51f, 1006.15f, 59.93f },
+    { -1846.89f, 1007.78f, 56.51f },
+    { -1831.64f, 1011.02f, 58.86f },
+    { -1816.40f, 1014.27f, 58.08f },
+    { -1793.54f, 1019.13f, 59.29f },
+    { -1770.67f, 1024.00f, 56.89f },
+    { -1758.40f, 1024.53f, 54.65f },
+    { -1751.57f, 1031.36f, 49.77f },
+    { -1738.30f, 1045.44f, 42.72f },
+    { -1729.33f, 1054.67f, 40.28f },
+    { -1706.67f, 1066.67f, 38.29f },
+    { -1691.15f, 1070.55f, 36.95f },
+    { -1675.64f, 1074.43f, 33.15f },
+    { -1660.12f, 1078.30f, 33.44f },
+    { -1629.09f, 1086.06f, 31.51f },
+    { -1621.33f, 1088.00f, 33.27f },
+    { -1614.22f, 1091.55f, 33.15f },
+    { -1592.89f, 1102.22f, 29.36f },
+    { -1578.67f, 1109.33f, 28.76f },
+    { -1564.45f, 1114.07f, 30.29f },
+    { -1514.67f, 1130.67f, 30.40f },
+    { -1507.14f, 1131.92f, 31.97f },
+    { -1477.02f, 1136.94f, 28.96f },
+    { -1469.49f, 1138.20f, 29.27f },
+    { -1454.43f, 1140.71f, 26.34f },
+    { -1446.91f, 1141.96f, 28.18f },
+    { -1416.79f, 1146.98f, 30.31f },
+    { -1401.73f, 1149.49f, 27.83f },
+    { -1394.20f, 1150.75f, 29.13f },
+    { -1386.67f, 1152.00f, 26.38f },
+    { -1378.67f, 1163.20f, 25.54f },
+    { -1374.67f, 1168.80f, 26.58f },
+    { -1370.67f, 1174.40f, 30.43f },
+    { -1370.54f, 1178.94f, 30.88f },
+    { -1370.40f, 1183.47f, 35.27f },
+    { -1371.00f, 1205.00f, 35.60f }
+};
+
+struct npc_gilneas_stout_mountain_horse : public VehicleAI
+{
+    npc_gilneas_stout_mountain_horse(Creature* creature) : VehicleAI(creature)
+    {
+        me->SetReactState(REACT_PASSIVE);
+        me->SetImmuneToNPC(true);
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
+    {
+        if (!passenger->IsPlayer())
+            return;
+
+        if (apply)
+            _events.ScheduleEvent(EVENT_START_DRIVE, 1s);
+        else
+        {
+            _events.Reset();
+            me->DespawnOrUnsummon(2s);
+        }
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        if (type == EFFECT_MOTION_TYPE && pointId == std::size(LiveryOutpostPath))
+            me->GetVehicleKit()->RemoveAllPassengers();
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        VehicleAI::UpdateAI(diff);
+        _events.Update(diff);
+        if (_events.ExecuteEvent() == EVENT_START_DRIVE)
+            me->GetMotionMaster()->MoveSmoothPath(std::size(LiveryOutpostPath), LiveryOutpostPath, std::size(LiveryOutpostPath), false, false, 15.0f);
+    }
+
+private:
+    EventMap _events;
+};
+
 }
 
 void AddSC_gilneas_chapter_3()
 {
     using namespace Gilneas::Chapter3;
     RegisterCreatureAI(npc_swift_mountain_horse);
+    RegisterCreatureAI(npc_gilneas_stagecoach);
+    RegisterCreatureAI(npc_gilneas_stout_mountain_horse);
+    RegisterSpellScript(spell_gilneas_summon_carriage);
     RegisterCreatureAI(npc_gilneas_dark_scout);
     RegisterSpellScript(spell_gilneas_king_observatory);
     RegisterSpellScript(spell_gilneas_alas_gilneas);

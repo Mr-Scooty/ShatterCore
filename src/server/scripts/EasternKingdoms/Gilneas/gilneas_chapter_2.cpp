@@ -359,6 +359,7 @@ struct npc_gilneas_forsaken_catapult : public VehicleAI
     void Initialize()
     {
         _preparedDespawn = false;
+        _hasDestination = false;
     }
 
     void Reset() override
@@ -409,6 +410,7 @@ struct npc_gilneas_forsaken_catapult : public VehicleAI
     void SetTargetDestination(Position pos)
     {
         _targetPos = pos;
+        _hasDestination = true;
     }
 
     void SpellHitTarget(WorldObject* target, SpellInfo const* spell) override
@@ -420,11 +422,10 @@ struct npc_gilneas_forsaken_catapult : public VehicleAI
         switch (spell->Id)
         {
             case SPELL_LAUNCH:
-                if (unitTarget->GetVehicleCreatureBase())
+                if (_hasDestination && unitTarget->GetVehicleBase() == me)
                 {
-                    Position pos = unitTarget->GetPosition();
-                    pos.m_positionZ += 6.0f;
-                    unitTarget->ExitVehicle(&pos);
+                    _hasDestination = false;
+                    unitTarget->ExitVehicle();
                     unitTarget->GetMotionMaster()->MoveJump(_targetPos, 58.62504f, 12.75955f);
                 }
                 break;
@@ -481,6 +482,7 @@ struct npc_gilneas_forsaken_catapult : public VehicleAI
 private:
     EventMap _events;
     Position _targetPos;
+    bool _hasDestination;
     bool _preparedDespawn;
 };
 
@@ -488,13 +490,12 @@ class spell_gilneas_launch : public SpellScript
 {
     void TransferDestination(SpellEffIndex /*effIndex*/)
     {
-        if (Unit* caster = GetCaster())
-            if (Creature* creature = caster->ToCreature())
-                if (creature->IsAIEnabled())
-                    CAST_AI(npc_gilneas_forsaken_catapult, creature->AI())->SetTargetDestination(GetExplTargetDest()->GetPosition());
+        if (GetExplTargetDest())
+            if (npc_gilneas_forsaken_catapult* catapult = CAST_AI(npc_gilneas_forsaken_catapult, GetCaster()->GetAI()))
+                catapult->SetTargetDestination(GetExplTargetDest()->GetPosition());
     }
 
-    void Register()
+    void Register() override
     {
         OnEffectLaunch.Register(&spell_gilneas_launch::TransferDestination, EFFECT_0, SPELL_EFFECT_DUMMY);
     }
