@@ -846,23 +846,31 @@ void SmartScript::ProcessAction(SmartScriptHolder& e, Unit* unit, uint32 var0, u
         }
         case SMART_ACTION_CALL_GROUPEVENTHAPPENS:
         {
-            if (!unit)
+            WorldObject* source = GetBaseObject();
+            if (!source)
                 break;
 
-            // If invoker was pet or charm
-            Player* player = unit->GetCharmerOrOwnerPlayerOrPlayerItself();
-            if (player && GetBaseObject())
+            // A delayed event can have no invoker. Use the saved quest starter
+            // in that case, keeping the event source as the group distance check.
+            auto rewardGroup = [&](Unit* member)
             {
-                player->GroupEventHappens(e.action.quest.quest, GetBaseObject());
-                TC_LOG_DEBUG("scripts.ai", "SmartScript::ProcessAction: SMART_ACTION_CALL_GROUPEVENTHAPPENS: Player %u, group credit for quest %u",
-                    unit->GetGUID().GetCounter(), e.action.quest.quest);
-            }
+                if (Player* player = member->GetCharmerOrOwnerPlayerOrPlayerItself())
+                    player->GroupEventHappens(e.action.quest.quest, source);
 
-            // Special handling for vehicles
-            if (Vehicle* vehicle = unit->GetVehicleKit())
-                for (SeatMap::iterator it = vehicle->Seats.begin(); it != vehicle->Seats.end(); ++it)
-                    if (Player* player = ObjectAccessor::GetPlayer(*unit, it->second.Passenger.Guid))
-                        player->GroupEventHappens(e.action.quest.quest, GetBaseObject());
+                if (Vehicle* vehicle = member->GetVehicleKit())
+                    for (auto const& seat : vehicle->Seats)
+                        if (Player* passenger = ObjectAccessor::GetPlayer(*member, seat.second.Passenger.Guid))
+                            passenger->GroupEventHappens(e.action.quest.quest, source);
+            };
+
+            if (e.GetTargetType() == SMART_TARGET_STORED)
+            {
+                for (WorldObject* target : targets)
+                    if (Unit* member = target->ToUnit())
+                        rewardGroup(member);
+            }
+            else if (unit)
+                rewardGroup(unit);
             break;
         }
         case SMART_ACTION_COMBAT_STOP:
