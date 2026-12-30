@@ -3007,6 +3007,13 @@ void SpellMgr::LoadSpellInfoCorrections()
 {
     uint32 oldMSTime = getMSTime();
 
+    // The two Teldrassil caves have pockets of outdoor area IDs inside them.
+    // Keep the zone restriction and let the quest scripts check the cave.
+    ApplySpellFix({ 92237, 92238, 65517, 65560 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->AreaGroupId = 3032; // Teldrassil
+    });
+
     ApplySpellFix({
         63026, // Force Cast (HACK: Target shouldn't be changed)
         63137  // Force Cast (HACK: Target shouldn't be changed; summon position should be untied from spell destination)
