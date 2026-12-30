@@ -93,17 +93,19 @@ enum SpawnGroups
 
 struct SpawnGroupInfo
 {
-    uint32 AllianceSpawnGroup = 0;
-    uint32 HordeSpawnGroup = 0;
-    uint32 DiseaseCloudsSpawnGroup = 0;
+    uint32 Boss;
+    uint32 AllianceSpawnGroup;
+    uint32 HordeSpawnGroup;
+    uint32 DiseaseCloudsSpawnGroup;
 };
 
-std::unordered_map<uint32 /*bossStateId*/, SpawnGroupInfo> SpawnGroupsByBossStateId =
+// In route order. Killing a skipped boss later must not move the quest giver backwards.
+SpawnGroupInfo const SpawnGroupsByBoss[] =
 {
-    { DATA_BARON_ASHBURY,           { SPAWN_GROUP_BARON_ASHBURY_TROUPS_ALLIANCE,        SPAWN_GROUP_BARON_ASHBURY_TROUPS_HORDE,         SPAWN_GROUP_DISEASE_CLOUDS_BARON_ASHBURY        }},
-    { DATA_BARON_SILVERLAINE,       { SPAWN_GROUP_BARON_SILVERLAINE_TROUPS_ALLIANCE,    SPAWN_GROUP_BARON_SILVERLAINE_TROUPS_HORDE,     SPAWN_GROUP_DISEASE_CLOUDS_BARON_SILVERLAINE    }},
-    { DATA_COMMANDER_SPRINGVALE,    { SPAWN_GROUP_COMMANDER_SPRINGVALE_TROUPS_ALLIANCE, SPAWN_GROUP_COMMANDER_SPRINGVALE_BELMONT,       SPAWN_GROUP_DISEASE_CLOUDS_COMMANDER_SPRINGVALE }},
-    { DATA_LORD_WALDEN,             { SPAWN_GROUP_LORD_WALDEN_TROUPS_ALLIANCE,          SPAWN_GROUP_LORD_WALDEN_BELMONT,                SPAWN_GROUP_DISEASE_CLOUDS_LORD_WALDEN          }},
+    { DATA_BARON_ASHBURY,        SPAWN_GROUP_BARON_ASHBURY_TROUPS_ALLIANCE,        SPAWN_GROUP_BARON_ASHBURY_TROUPS_HORDE,     SPAWN_GROUP_DISEASE_CLOUDS_BARON_ASHBURY        },
+    { DATA_BARON_SILVERLAINE,    SPAWN_GROUP_BARON_SILVERLAINE_TROUPS_ALLIANCE,    SPAWN_GROUP_BARON_SILVERLAINE_TROUPS_HORDE, SPAWN_GROUP_DISEASE_CLOUDS_BARON_SILVERLAINE    },
+    { DATA_COMMANDER_SPRINGVALE, SPAWN_GROUP_COMMANDER_SPRINGVALE_TROUPS_ALLIANCE, SPAWN_GROUP_COMMANDER_SPRINGVALE_BELMONT,   SPAWN_GROUP_DISEASE_CLOUDS_COMMANDER_SPRINGVALE },
+    { DATA_LORD_WALDEN,          SPAWN_GROUP_LORD_WALDEN_TROUPS_ALLIANCE,          SPAWN_GROUP_LORD_WALDEN_BELMONT,            SPAWN_GROUP_DISEASE_CLOUDS_LORD_WALDEN          }
 };
 
 class instance_shadowfang_keep : public InstanceMapScript
@@ -124,31 +126,11 @@ public:
 
         void OnPlayerEnter(Player* player) override
         {
-            if (!_teamInInstance.has_value())
-            {
-                _teamInInstance = player->GetTeam();
+            if (_teamInInstance)
+                return;
 
-                // Setting up entrance spawns when Baron Ashbury has not been defeated yet
-                if (GetBossState(DATA_BARON_ASHBURY) != DONE)
-                    instance->SpawnGroupSpawn(*_teamInInstance == ALLIANCE ? SPAWN_GROUP_ENTRANCE_ALLIANCE : SPAWN_GROUP_ENTRANCE_HORDE);
-
-                // Setting up disease clouds based on instance progress
-                if (*_teamInInstance == HORDE)
-                {
-                    for (uint32 bossId : { DATA_BARON_ASHBURY, DATA_BARON_SILVERLAINE, DATA_COMMANDER_SPRINGVALE, DATA_LORD_WALDEN })
-                    {
-                        if (GetBossState(bossId) == DONE)
-                        {
-                            SpawnGroupInfo spawnGroupInfo = SpawnGroupsByBossStateId[bossId];
-                            instance->SpawnGroupSpawn(spawnGroupInfo.DiseaseCloudsSpawnGroup);
-                        }
-                    }
-                }
-
-                // Setting up dead troup spawns when Lord Walden has been defeated already
-                if (GetBossState(DATA_LORD_WALDEN) == DONE)
-                    instance->SpawnGroupSpawn(*_teamInInstance == ALLIANCE ? SPAWN_GROUP_LORD_GODFREY_DEAD_TROUPS_ALLIANCE : SPAWN_GROUP_LORD_GODFREY_DEAD_TROUPS_HORDE);
-            }
+            _teamInInstance = instance->GetTeamIdInInstance() == TEAM_NEUTRAL ? player->GetTeam() : instance->GetTeamInInstance();
+            UpdateFactionSpawns();
         }
 
         void OnCreatureCreate(Creature* creature) override
@@ -189,7 +171,7 @@ public:
                         go->SetGoState(GO_STATE_ACTIVE);
                     break;
                 case GO_ARUGALS_LAIR:
-                    if (GetBossState(DATA_LORD_GODFREY) != DONE)
+                    if (!_arugalDoorOpen && GetBossState(DATA_LORD_GODFREY) != DONE)
                         go->SetGoState(GO_STATE_READY);
                     break;
                 default:
@@ -202,54 +184,58 @@ public:
             if (!InstanceScript::SetBossState(type, state))
                 return false;
 
-            if (state != DONE || type == BOSS_LORD_GODFREY)
-                return true;
-
-            SpawnGroupInfo spawnGroupInfo = SpawnGroupsByBossStateId[type];
-
-            // Clean up previous spawned groups
-            DespawnPreviousTroups();
-
-            // Spawn group linked to boss encounter
-            instance->SpawnGroupSpawn(*_teamInInstance == ALLIANCE ? spawnGroupInfo.AllianceSpawnGroup : spawnGroupInfo.HordeSpawnGroup);
-
-            // Spawn disease clouds linked to boss encounter
-            if (*_teamInInstance == HORDE)
-                instance->SpawnGroupSpawn(spawnGroupInfo.DiseaseCloudsSpawnGroup);
-
-            // Spawn dead troups after defeating Lord Walden
-            if (type == DATA_LORD_WALDEN)
-                instance->SpawnGroupSpawn(*_teamInInstance == ALLIANCE ? SPAWN_GROUP_LORD_GODFREY_DEAD_TROUPS_ALLIANCE : SPAWN_GROUP_LORD_GODFREY_DEAD_TROUPS_HORDE);
-
-            // Special case for Commander Springvale Horde troups
-            if (*_teamInInstance == HORDE)
+            if (state == DONE && type <= DATA_LORD_GODFREY)
             {
-                if ((type == DATA_LORD_WALDEN && GetBossState(DATA_COMMANDER_SPRINGVALE) != DONE)
-                    || (type == DATA_COMMANDER_SPRINGVALE && GetBossState(DATA_LORD_WALDEN) != DONE))
-                    instance->SpawnGroupSpawn(SPAWN_GROUP_COMMANDER_SPRINGVALE_TROUPS_HORDE);
+                UpdateFactionSpawns();
+
+                // The faction leaders open the doors during their dialogue. Also unlock
+                // them if the movement or the timed action list was interrupted.
+                if (type == DATA_BARON_ASHBURY)
+                    events.ScheduleEvent(DATA_COURTYARD_DOOR, 60s);
+                else if (type == DATA_LORD_WALDEN)
+                    events.ScheduleEvent(DATA_SORCERER_GATE, 40s);
             }
 
             return true;
         }
 
-        void SetData(uint32 type, uint32 /*value*/) override
+        void Update(uint32 diff) override
         {
+            events.Update(diff);
+            while (uint32 door = events.ExecuteEvent())
+                SetData(door, DONE);
+        }
+
+        void SetData(uint32 type, uint32 value) override
+        {
+            if (value != DONE)
+                return;
+
             switch (type)
             {
                 case DATA_OUTSIDE_TROUPS_SPAWN:
-                    if (*_teamInInstance == ALLIANCE)
-                        instance->SpawnGroupSpawn(SPAWN_GROUP_OUTSIDE_TROUPS_ALLIANCE);
+                    if (_activeGroup == SPAWN_GROUP_COMMANDER_SPRINGVALE_TROUPS_ALLIANCE)
+                        SpawnGroup(SPAWN_GROUP_OUTSIDE_TROUPS_ALLIANCE);
                     break;
                 case DATA_GODFREY_INTRO_SPAWN:
-                    if (*_teamInInstance == ALLIANCE)
-                        instance->SpawnGroupDespawn(SPAWN_GROUP_LORD_WALDEN_TROUPS_ALLIANCE);
-                    else
+                    if (!_godfreyIntro && GetBossState(DATA_LORD_WALDEN) == DONE && GetBossState(DATA_LORD_GODFREY) != DONE)
                     {
-                        instance->SpawnGroupDespawn(SPAWN_GROUP_COMMANDER_SPRINGVALE_TROUPS_HORDE);
-                        instance->SpawnGroupDespawn(SPAWN_GROUP_LORD_WALDEN_BELMONT);
+                        _godfreyIntro = true;
+                        UpdateFactionSpawns();
+                        events.ScheduleEvent(DATA_ARUGAL_DOOR, 30s);
                     }
-
-                    instance->SpawnGroupSpawn(*_teamInInstance == ALLIANCE ? SPAWN_GROUP_LORD_GODFREY_IVAR_BLOODFANG : SPAWN_GROUP_LORD_GODFREY_BELMONT);
+                    break;
+                case DATA_COURTYARD_DOOR:
+                case DATA_SORCERER_GATE:
+                case DATA_ARUGAL_DOOR:
+                    events.CancelEvent(type);
+                    if (type == DATA_ARUGAL_DOOR)
+                    {
+                        _arugalDoorOpen = true;
+                        if (GetBossState(DATA_LORD_GODFREY) == IN_PROGRESS)
+                            break;
+                    }
+                    HandleGameObject(GetGuidData(type), true);
                     break;
                 default:
                     break;
@@ -258,43 +244,74 @@ public:
 
         uint32 GetData(uint32 type) const override
         {
-            switch (type)
-            {
-                case DATA_TEAM_IN_INSTANCE:
-                    return *_teamInInstance;
-                default:
-                    break;
-            }
-            return 0;
+            return type == DATA_TEAM_IN_INSTANCE ? _teamInInstance : 0;
         }
 
-        void DespawnPreviousTroups()
+    private:
+        void SpawnGroup(uint32 group)
         {
-            if (*_teamInInstance == ALLIANCE)
-            {
-                instance->SpawnGroupDespawn(SPAWN_GROUP_ENTRANCE_ALLIANCE);
-                instance->SpawnGroupDespawn(SPAWN_GROUP_BARON_ASHBURY_TROUPS_ALLIANCE);
-                instance->SpawnGroupDespawn(SPAWN_GROUP_BARON_SILVERLAINE_TROUPS_ALLIANCE);
-                instance->SpawnGroupDespawn(SPAWN_GROUP_COMMANDER_SPRINGVALE_TROUPS_ALLIANCE);
-                instance->SpawnGroupDespawn(SPAWN_GROUP_OUTSIDE_TROUPS_ALLIANCE);
-            }
-            else
-            {
-                instance->SpawnGroupDespawn(SPAWN_GROUP_ENTRANCE_HORDE);
-                instance->SpawnGroupDespawn(SPAWN_GROUP_BARON_ASHBURY_TROUPS_HORDE);
-                instance->SpawnGroupDespawn(SPAWN_GROUP_BARON_SILVERLAINE_TROUPS_HORDE);
-                instance->SpawnGroupDespawn(SPAWN_GROUP_COMMANDER_SPRINGVALE_BELMONT);
+            if (!instance->IsSpawnGroupActive(group))
+                instance->SpawnGroupSpawn(group);
+        }
 
-                // Despawn the summoned Cromush version as he is not a part of the spawn groups
+        void UpdateFactionSpawns()
+        {
+            if (!_teamInInstance)
+                return;
+
+            bool const alliance = _teamInInstance == ALLIANCE;
+            uint32 nextGroup = alliance ? SPAWN_GROUP_ENTRANCE_ALLIANCE : SPAWN_GROUP_ENTRANCE_HORDE;
+
+            if (!alliance)
+                SpawnGroup(SPAWN_GROUP_DISEASE_CLOUDS_ENTRANCE);
+
+            for (SpawnGroupInfo const& group : SpawnGroupsByBoss)
+            {
+                if (GetBossState(group.Boss) != DONE)
+                    continue;
+
+                nextGroup = alliance ? group.AllianceSpawnGroup : group.HordeSpawnGroup;
+                if (!alliance)
+                    SpawnGroup(group.DiseaseCloudsSpawnGroup);
+            }
+
+            if (GetBossState(DATA_LORD_WALDEN) == DONE)
+                SpawnGroup(alliance ? SPAWN_GROUP_LORD_GODFREY_DEAD_TROUPS_ALLIANCE : SPAWN_GROUP_LORD_GODFREY_DEAD_TROUPS_HORDE);
+
+            if (_godfreyIntro || GetBossState(DATA_LORD_GODFREY) == DONE)
+                nextGroup = alliance ? SPAWN_GROUP_LORD_GODFREY_IVAR_BLOODFANG : SPAWN_GROUP_LORD_GODFREY_BELMONT;
+
+            if (_activeGroup == nextGroup)
+                return;
+
+            if (_activeGroup)
+                instance->SpawnGroupDespawn(_activeGroup);
+            if (_activeGroup == SPAWN_GROUP_COMMANDER_SPRINGVALE_TROUPS_ALLIANCE)
+                instance->SpawnGroupDespawn(SPAWN_GROUP_OUTSIDE_TROUPS_ALLIANCE);
+
+            if (!alliance)
+            {
+                // The first Cromush is summoned by Belmont. His later escort is
+                // shared by the Springvale and Walden checkpoints.
                 if (Creature* cromush = instance->GetCreature(_cromushGUID))
                     cromush->DespawnOrUnsummon();
+
+                if (nextGroup == SPAWN_GROUP_COMMANDER_SPRINGVALE_BELMONT || nextGroup == SPAWN_GROUP_LORD_WALDEN_BELMONT)
+                    SpawnGroup(SPAWN_GROUP_COMMANDER_SPRINGVALE_TROUPS_HORDE);
+                else if (nextGroup == SPAWN_GROUP_LORD_GODFREY_BELMONT)
+                    instance->SpawnGroupDespawn(SPAWN_GROUP_COMMANDER_SPRINGVALE_TROUPS_HORDE);
             }
+
+            _activeGroup = nextGroup;
+            SpawnGroup(_activeGroup);
         }
 
-        protected:
-            EventMap events;
-            Optional<uint32>_teamInInstance;
-            ObjectGuid _cromushGUID;
+        EventMap events;
+        uint32 _teamInInstance = 0;
+        uint32 _activeGroup = 0;
+        bool _godfreyIntro = false;
+        bool _arugalDoorOpen = false;
+        ObjectGuid _cromushGUID;
     };
 
     InstanceScript* GetInstanceScript(InstanceMap* map) const override
