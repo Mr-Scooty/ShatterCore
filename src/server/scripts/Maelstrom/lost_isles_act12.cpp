@@ -31,6 +31,7 @@
 #include "Player.h"
 #include "QuestDef.h"
 #include "ScriptedCreature.h"
+#include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
 #include "SpellScript.h"
@@ -1843,14 +1844,14 @@ public:
     void OnPlayerUpdateZone(Player* player, uint32 newZone, uint32 /*newArea*/) override
     {
         // Retail auto-accepts "Don't Go Into the Light!" on washing ashore.
-        if (newZone != ZONE_LOST_ISLES)
+        if (newZone != ZONE_LOST_ISLES || player->getRace() != RACE_GOBLIN)
             return;
 
         if (player->GetQuestStatus(QUEST_DONT_GO_INTO_THE_LIGHT) != QUEST_STATUS_NONE)
             return;
 
         Quest const* quest = sObjectMgr->GetQuestTemplate(QUEST_DONT_GO_INTO_THE_LIGHT);
-        if (quest && player->CanAddQuest(quest, false))
+        if (quest && player->CanTakeQuest(quest, false) && player->CanAddQuest(quest, false))
             player->AddQuestAndCheckCompletion(quest, nullptr);
     }
 
@@ -1934,8 +1935,10 @@ public:
                     CleanupOwnedCreatures(player, { NPC_SLING_ROCKET, NPC_SLING_ROCKET_GALLYWIX });
                 break;
             case QUEST_ITS_A_TOWN_IN_A_BOX:
-                if (status == QUEST_STATUS_COMPLETE)
-                    PhasingHandler::OnConditionChange(player); // 179 -> 180 (town deployed)
+                // Dampwick appears when the town is deployed. Abandoning before
+                // turn-in must bring back the plunger and the original giver.
+                if (status == QUEST_STATUS_COMPLETE || status == QUEST_STATUS_NONE || status == QUEST_STATUS_FAILED)
+                    PhasingHandler::OnConditionChange(player);
                 break;
             case QUEST_A_GOBLIN_IN_SHARKS_CLOTHING:
                 if (status == QUEST_STATUS_NONE || status == QUEST_STATUS_FAILED || status == QUEST_STATUS_REWARDED)
