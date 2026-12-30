@@ -20,7 +20,7 @@ On `playerbots`, use the `port-4.3.4` module with `AiPlayerbot.ApplyInstanceStra
 
 - Check [Luck of the Draw](https://worldofwarcraft.blizzard.com/en-us/news/2209011/luck-of-the-draw-buff) after entry and after replacing a member. A solo applicant should see three stacks. A four-player premade matched with one other player should see one stack each. A full premade should have none.
 - Wipe during a phase change. Watch the boss, doors, hazards, passengers, party auras and achievement counters on the next pull. Try a burst of damage just before a threshold. Protected phases should end, even if a boss reaches 1 HP.
-- After the first boss, try Dungeon Finder's teleport out and back, then disconnect and log back in. Check party membership, shortcuts, doors and completed bosses. Also try releasing and running back after a death.
+- After the first boss, try Dungeon Finder's teleport out and back, then disconnect and log back in. Check party membership, shortcuts, doors and completed bosses. With `AiPlayerbot.RandomBotQueueOnly = 1`, release after a full wipe and run back. Once you are alive and out of combat in the same instance, released bots should return through the entrance at half health. Regroup before pulling.
 - Check for 70 Justice Points per boss encounter, one heroic equipment drop per ordinary encounter and two plus a Chaos Orb at the end. Allow for currency caps and separate quest, event and mount rolls. Loot Augh after Lockmaw and check the cache after Ozumat.
 - For the [seven Archaeology quests](https://warcraft.wiki.gg/wiki/Archaeology_quests), bring 425 skill and the right keystone. Use a Highborne Scroll in Throne, a Dwarf Rune Stone in Blackrock, Stonecore or Grim Batol, and a Tol'vir Hieroglyphic in Vortex, Halls or Lost City. Check that only one keystone is consumed per instance and that late arrivals get the buff.
 
@@ -36,7 +36,7 @@ If arriving via Finkle's Mole Machine, check **This Can Only Mean One Thing...**
 
 ## Throne of the Tides
 
-Check the entrance assignments for your faction. Clear the gauntlet, use the defense system after Lady Naz'jar and watch for the return route. Try another pull after leaving and re-entering.
+Check the entrance assignments for your faction. Clear the gauntlet and board the jellyfish together. Watch the bots step onto the curved deck and follow you off at the upper landing. After Lady Naz'jar, use the defense system and test the portal in both directions. Give the party time to follow through.
 
 - **Lady Naz'jar** shields at 60% and 30%. Each wave has two witches and an honor guard. Interrupt the witches, avoid the moving vortices and check that the shield ends on an early clear. For [Old Faithful](https://www.wowhead.com/cata/achievement=5285/old-faithful) (5285), let a geyser deliver the last hit on a weakened add.
 - **Commander Ulthok** leaves expanding fissures. Move him around the edge, avoid the impact and heal the player caught in Squeeze.
@@ -48,7 +48,7 @@ Check the entrance assignments for your faction. Clear the gauntlet, use the def
 If available, turn in **Into the Stonecore** (28866) and take **Twilight Documents** (28815). Pick up the documents after Millhouse's last stand and take **Followers and Leaders** (28814). Check **Wayward Child** (28824) at Ozruk if you brought it from Deepholm.
 
 - **Corborus** should break through the wall. Dodge the barrage, destroy the shards and watch for four charges during a burrow. Rock Borers should arrive steadily without multiplying with party size.
-- **Slabhide** drops stalactites while airborne. Stand behind a rock relative to the boss for [Crystal Storm](https://www.wowhead.com/cata/npc=43214/slabhide). Check the combat log for the difference between a sheltered player and an exposed one.
+- **Slabhide** drops stalactites while airborne. Stand behind a rock relative to the boss for [Crystal Storm](https://www.wowhead.com/cata/npc=43214/slabhide). Check the combat log for the difference between a sheltered player and an exposed one. After the kill, try the portal back to the entrance and then return with the party.
 - **Ozruk** sends three lines of spikes out with Ground Slam. Use the spike shield's bleed or reflect a damage-over-time spell off Elementium Bulwark to break Paralyze. Dispel anyone still stunned and move out before Shatter.
 - **High Priestess Azil** alternates between the floor and a shielded phase with three thrown shards. Interrupt Force Grip and kite followers into a Gravity Well. Check that it shrinks and collapses after four kills. Kill 60 followers within ten seconds while Azil is engaged for **Rotten to the Core** (5287).
 
@@ -62,7 +62,7 @@ Check that all five players can use the slipstreams. Test the rescue after falli
 
 ## Halls of Origination
 
-Take **Penetrating Their Defenses** (28746) from Brann before starting the vault event. On the way, share Charged Shot and watch for the smaller enemies that split from Sun-Touched Servants. Wait for the party to board the lift before moving it.
+Take **Penetrating Their Defenses** (28746) from Brann before starting the vault event. On the way, share Charged Shot and watch for the smaller enemies that split from Sun-Touched Servants. After Anraphet, wait for the party to board the Maker's Lift before moving it. Check that everyone rides up and walks off together. Try the last stop after all four upper bosses fall.
 
 - **Temple Guardian Anhuur** shields twice. Send a runner to each beacon at the same time. Protect both ten-second interactions from vipers, then interrupt the hymn on the bridge. Stop each hymn within 15 seconds for [I Hate That Song](https://www.wowhead.com/cata/achievement=5293/i-hate-that-song) (5293).
 - **Earthrager Ptah** splits at half health. Clear both horrors and all eight scarabs, then finish the boss. Stay on a camel and avoid Earth Spike, the vortex and quicksand for **Straw That Broke the Camel's Back** (5294).
@@ -103,7 +103,7 @@ For Alliance, take **The Foreman** (27756) and keep Horatio's communicator. Watc
 
 ## Shadowfang Keep
 
-Follow Packleader Ivar Bloodfang for Alliance or Deathstalker Commander Belmont for Horde through four quests. Let each scene finish and check the doors. The [Haunted Stable Hand](https://warcraft.wiki.gg/wiki/Haunted_Stable_Hand) should unlock a shortcut after Silverlaine, Springvale and Walden in turn. Try the Chapel destination and check the gargoyles on the wall walk.
+Follow Packleader Ivar Bloodfang for Alliance or Deathstalker Commander Belmont for Horde through four quests. Let each scene finish and check the doors. The [Haunted Stable Hand](https://warcraft.wiki.gg/wiki/Haunted_Stable_Hand) should unlock a shortcut after Silverlaine, Springvale and Walden in turn. Try each destination from the entrance. The bots should approach the stable hand and choose the same option as you. Check the Chapel landing and the gargoyles on the wall walk.
 
 - **Baron Ashbury** brings party members to 1 HP with Asphyxiate. Bots normally let Stay of Execution heal once before interrupting. Interrupt before the first heal yourself for [Pardon Denied](https://www.wowhead.com/cata/achievement=5503/pardon-denied) (5503), with the healer ready. Watch for Dark Archangel Form at 25%.
 - **Baron Silverlaine** summons a different spirit at 90%, 60% and 30%. Dispel Cursed Veil and check the wolves when Wolf Master Nandos appears.
