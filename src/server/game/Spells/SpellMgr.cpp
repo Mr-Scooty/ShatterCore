@@ -4331,6 +4331,12 @@ void SpellMgr::LoadSpellInfoCorrections()
     });
 
     // Vanessa VanCleef
+    // Rope ride. The client still references the removed trigger 88792 in build 15595.
+    ApplySpellFix({ 89731 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->Effects[EFFECT_2].Effect = 0;
+    });
+
     // Spark
     ApplySpellFix({ 95520 }, [](SpellInfo* spellInfo)
     {
