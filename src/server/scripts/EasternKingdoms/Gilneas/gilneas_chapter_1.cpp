@@ -24,6 +24,7 @@
 #include "PassiveAI.h"
 #include "PhasingHandler.h"
 #include "ScriptedCreature.h"
+#include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "SpellScript.h"
 #include "TemporarySummon.h"
@@ -133,125 +134,60 @@ private:
 ## Quest 14154 - By the Skin of his Teeth
 ######*/
 
-enum WorgenRunt
+enum GilneasPrison
 {
-    EVENT_JUMP_TO_PRISON            = 1,
-    EVENT_AGGRO_PLAYER              = 2,
-    EVENT_FORCE_DESPAWN             = 3,
+    QUEST_BY_THE_SKIN_OF_HIS_TEETH  = 14154,
 
-    PHASE_ROOF                      = 0,
-    PHASE_COMBAT                    = 1,
-
-    WORGEN_ID_ROOF_1                = 0,
-    WORGEN_ID_ROOF_2                = 1,
-    WORGEN_ID_ROOF_3                = 2,
-    WORGEN_ID_ROOF_4                = 3,
-    WORGEN_ID_ROOF_5                = 4,
-    WORGEN_ID_ROOF_6                = 5,
-    WORGEN_ID_ROOF_7                = 6,
-
-    WORGEN_ID_CATHEDRAL_1           = 7,
-    WORGEN_ID_CATHEDRAL_2           = 8,
-    WORGEN_ID_CATHEDRAL_3           = 9,
-    WORGEN_ID_CATHEDRAL_4           = 10,
-    WORGEN_ID_CATHEDRAL_5           = 11,
-    WORGEN_ID_CATHEDRAL_6           = 12,
-    WORGEN_ID_CATHEDRAL_7           = 13,
-    WORGEN_ID_CATHEDRAL_8           = 14,
-    WORGEN_ID_CATHEDRAL_9           = 15,
-
+    NPC_LORD_DARIUS_CROWLEY         = 35077,
+    NPC_TOBIAS_MISTMANTLE           = 35124,
+    NPC_WORGEN_ALPHA                = 35167,
+    NPC_WORGEN_ALPHA_ALTERNATE      = 35170,
     NPC_WORGEN_RUNT_SPELL           = 35188,
+    NPC_WORGEN_RUNT                 = 35456,
+    NPC_BLOODFANG_BLOODLETTER       = 35457,
+
+    SPELL_GILNEAS_PRISON_PERIODIC   = 66894,
+    SPELL_PRISON_TIMER              = 68218,
+    SPELL_SUMMON_WORGEN_ALPHA       = 66836,
+    SPELL_SUMMON_WORGEN_RUNT        = 66925,
+    SPELL_ENRAGE                    = 8599,
+    SPELL_HORRIFYING_HOWL           = 75355,
+
+    POINT_ROOF_EDGE                 = 1,
+    POINT_PRISON                    = 2
 };
 
 static Position const RuntSpellSummonJumpPos = { -1671.915f, 1446.734f, 52.28712f };
 
-struct npc_worgen_runt : public ScriptedAI
+struct npc_gilneas_prison_worgen : public ScriptedAI
 {
-    npc_worgen_runt(Creature* creature) : ScriptedAI(creature), _worgenID(0), _wayPointCounter(0), _jumped(false) { }
-
-    void JustEngagedWith(Unit* /*who*/) override
-    {
-        _events.SetPhase(PHASE_COMBAT);
-    }
+    explicit npc_gilneas_prison_worgen(Creature* creature) : ScriptedAI(creature) { }
 
     void IsSummonedBy(Unit* summoner) override
     {
-        me->setActive(true); // we are in a phased and cut off map so we're fine to use that here
-        _events.SetPhase(PHASE_ROOF);
-        _events.ScheduleEvent(EVENT_FORCE_DESPAWN, 70s, 0, PHASE_ROOF);
         _playerGuid = summoner->GetGUID();
+        // Keep the defenders on the prison while the pack is crossing the rooftops.
+        me->SetReactState(REACT_PASSIVE);
+        me->SetImmuneToNPC(true);
+
+        // These two come from the DB-targeted summon spells on the cathedral.
         if (me->GetEntry() == NPC_WORGEN_RUNT_SPELL)
-            me->GetMotionMaster()->MoveJump(RuntSpellSummonJumpPos, 16.0f, 4.371286f);
+            me->GetMotionMaster()->MoveJump(RuntSpellSummonJumpPos, 16.0f, 4.371286f, POINT_PRISON);
+        else if (me->GetEntry() == NPC_WORGEN_ALPHA)
+            RunToEdge(CathedralRoutes[2], false);
     }
 
-    void DoAction(int32 action) override
+    void RunToEdge(PrisonRoute const& route, bool fromHouse)
     {
-        _worgenID = action;
-        switch (_worgenID) // ugly as fuck but needed for individual controls
-        {
-            // House roof cases
-            case WORGEN_ID_ROOF_1:
-                _wayPointCounter = runtHousePathSize1;
-                me->GetMotionMaster()->MoveSmoothPath(runtHousePathSize1, worgenRuntHousePath1, runtHousePathSize1);
-                break;
-            case WORGEN_ID_ROOF_2:
-                _wayPointCounter = runtHousePathSize2;
-                me->GetMotionMaster()->MoveSmoothPath(runtHousePathSize2, worgenRuntHousePath2, runtHousePathSize2);
-                break;
-            case WORGEN_ID_ROOF_3:
-                _wayPointCounter = runtHousePathSize3;
-                me->GetMotionMaster()->MoveSmoothPath(runtHousePathSize3, worgenRuntHousePath3, runtHousePathSize3);
-                break;
-            case WORGEN_ID_ROOF_4:
-                _wayPointCounter = runtHousePathSize4;
-                me->GetMotionMaster()->MoveSmoothPath(runtHousePathSize4, worgenRuntHousePath4, runtHousePathSize4);
-                break;
-            case WORGEN_ID_ROOF_5:
-                _wayPointCounter = runtHousePathSize5;
-                me->GetMotionMaster()->MoveSmoothPath(runtHousePathSize5, worgenRuntHousePath5, runtHousePathSize5);
-                break;
-            case WORGEN_ID_ROOF_6:
-                _wayPointCounter = runtHousePathSize6;
-                me->GetMotionMaster()->MoveSmoothPath(runtHousePathSize6, worgenRuntHousePath6, runtHousePathSize6);
-                break;
-            case WORGEN_ID_ROOF_7:
-                _wayPointCounter = runtHousePathSize7;
-                me->GetMotionMaster()->MoveSmoothPath(runtHousePathSize7, worgenRuntHousePath7, runtHousePathSize7);
-                break;
-                // Cathedral cases
-            case WORGEN_ID_CATHEDRAL_1:
-                _wayPointCounter = runtCathedralPathSize1;
-                me->GetMotionMaster()->MoveSmoothPath(runtCathedralPathSize1, worgenRuntCathedralPath1, runtCathedralPathSize1);
-                break;
-            case WORGEN_ID_CATHEDRAL_2:
-                _wayPointCounter = runtCathedralPathSize2;
-                me->GetMotionMaster()->MoveSmoothPath(runtCathedralPathSize2, worgenRuntCathedralPath1, runtCathedralPathSize2);
-                break;
-            case WORGEN_ID_CATHEDRAL_3:
-                _wayPointCounter = runtCathedralPathSize3;
-                me->GetMotionMaster()->MoveSmoothPath(runtCathedralPathSize3, worgenRuntCathedralPath1, runtCathedralPathSize3);
-                break;
-            case WORGEN_ID_CATHEDRAL_4:
-                _wayPointCounter = runtCathedralPathSize4;
-                me->GetMotionMaster()->MoveSmoothPath(runtCathedralPathSize4, worgenRuntCathedralPath1, runtCathedralPathSize4);
-                break;
-            case WORGEN_ID_CATHEDRAL_5:
-                _wayPointCounter = runtCathedralPathSize5;
-                me->GetMotionMaster()->MoveSmoothPath(runtCathedralPathSize5, worgenRuntCathedralPath1, runtCathedralPathSize5);
-                break;
-            case WORGEN_ID_CATHEDRAL_6:
-                _wayPointCounter = runtCathedralPathSize6;
-                me->GetMotionMaster()->MoveSmoothPath(runtCathedralPathSize6, worgenRuntCathedralPath1, runtCathedralPathSize6);
-                break;
-            case WORGEN_ID_CATHEDRAL_7:
-                _wayPointCounter = runtCathedralPathSize7;
-                me->GetMotionMaster()->MoveSmoothPath(runtCathedralPathSize7, worgenRuntCathedralPath1, runtCathedralPathSize7);
-                break;
-            case WORGEN_ID_CATHEDRAL_8:
-                _wayPointCounter = runtCathedralPathSize8;
-                me->GetMotionMaster()->MoveSmoothPath(runtCathedralPathSize8, worgenRuntCathedralPath1, runtCathedralPathSize8);
-                break;
-        }
+        _landing = route.Landing;
+        _jumpSpeedZ = fromHouse ? 19.2911f : frand(3.945607f, 4.852813f);
+        me->GetMotionMaster()->MoveSmoothPath(POINT_ROOF_EDGE, route.Path.data(), route.Path.size());
+    }
+
+    void MovementInform(uint32 type, uint32 pointId) override
+    {
+        if (type == EFFECT_MOTION_TYPE)
+            _arrived = pointId;
     }
 
     void JustDied(Unit* /*killer*/) override
@@ -259,52 +195,121 @@ struct npc_worgen_runt : public ScriptedAI
         me->DespawnOrUnsummon(5s);
     }
 
-    void MovementInform(uint32 type, uint32 pointId) override
+    void Land()
     {
-        if (type == EFFECT_MOTION_TYPE && pointId == _wayPointCounter && !_jumped)
-        {
-            _jumped = true;
-            _events.ScheduleEvent(EVENT_JUMP_TO_PRISON, 1ms);
-        }
+        me->SetHomePosition(me->GetPosition());
+        me->SetImmuneToNPC(false);
+        me->SetReactState(REACT_DEFENSIVE);
+
+        // Register every arrival with both defenders, even while they are fighting
+        // another worgen. Normal damage and healing can still change the victim.
+        for (uint32 entry : { NPC_LORD_DARIUS_CROWLEY, NPC_TOBIAS_MISTMANTLE })
+            if (Creature* defender = me->FindNearestCreature(entry, 50.0f))
+            {
+                me->EngageWithTarget(defender);
+                defender->EngageWithTarget(me);
+            }
+
+        if (!me->IsEngaged())
+            if (Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid))
+                if (me->IsWithinDistInMap(player, 40.0f))
+                    me->EngageWithTarget(player);
     }
 
     void UpdateAI(uint32 diff) override
     {
-        if (!UpdateVictim() && !_events.IsInPhase(PHASE_ROOF))
+        if (_checkTimer <= diff)
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
+            if (!player || !player->IsAlive() || !player->HasAura(SPELL_PRISON_TIMER) ||
+                player->GetQuestStatus(QUEST_BY_THE_SKIN_OF_HIS_TEETH) != QUEST_STATUS_INCOMPLETE)
+            {
+                me->DespawnOrUnsummon();
+                return;
+            }
+            _checkTimer = 1000;
+        }
+        else
+            _checkTimer -= diff;
+
+        // Start the next motion after the previous spline has been finalized.
+        if (_arrived == POINT_ROOF_EDGE)
+            me->GetMotionMaster()->MoveJump(_landing, 16.0f, _jumpSpeedZ, POINT_PRISON);
+        else if (_arrived == POINT_PRISON)
+            Land();
+        _arrived = 0;
+
+        if (me->HasReactState(REACT_PASSIVE) || !UpdateVictim())
             return;
 
-        _events.Update(diff);
-
-        while (uint32 eventId = _events.ExecuteEvent())
+        bool alpha = me->GetEntry() == NPC_WORGEN_ALPHA || me->GetEntry() == NPC_WORGEN_ALPHA_ALTERNATE;
+        if (alpha && !_howled && me->IsWithinMeleeRange(me->GetVictim()))
         {
-            switch (eventId)
-            {
-                case EVENT_FORCE_DESPAWN:
-                    me->DespawnOrUnsummon();
-                    break;
-                case EVENT_JUMP_TO_PRISON:
-                    me->GetMotionMaster()->MoveJump(worgenRuntJumpPos[_worgenID], 16.0f, _worgenID < WORGEN_ID_CATHEDRAL_1 ? 19.2911f : frand(3.945607f, 4.852813f));
-                    me->SetHomePosition(worgenRuntJumpPos[_worgenID]);
-                    _events.ScheduleEvent(EVENT_AGGRO_PLAYER, 2s);
-                    break;
-                case EVENT_AGGRO_PLAYER:
-                    if (Unit* player = ObjectAccessor::GetPlayer(*me, _playerGuid))
-                        if (me->IsInDist(player->GetPosition(), 100.0f))
-                            AttackStart(player);
-                    break;
-                default:
-                    break;
-            }
+            DoCastSelf(SPELL_HORRIFYING_HOWL);
+            _howled = true;
+        }
+
+        if ((alpha || me->GetEntry() == NPC_WORGEN_RUNT) && !_enraged && me->HealthBelowPct(30))
+        {
+            DoCastSelf(SPELL_ENRAGE, true);
+            Talk(0);
+            _enraged = true;
         }
 
         DoMeleeAttackIfReady();
     }
+
 private:
-    uint32 _worgenID;
-    uint32 _wayPointCounter;
-    bool _jumped;
     ObjectGuid _playerGuid;
-    EventMap _events;
+    Position _landing;
+    float _jumpSpeedZ = 0.0f;
+    uint32 _arrived = 0;
+    uint32 _checkTimer = 1000;
+    bool _howled = false;
+    bool _enraged = false;
+};
+
+class spell_gilneas_prison_periodic_dummy : public SpellScript
+{
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ SPELL_GILNEAS_PRISON_PERIODIC, SPELL_PRISON_TIMER, SPELL_SUMMON_WORGEN_ALPHA, SPELL_SUMMON_WORGEN_RUNT });
+    }
+
+    void HandleDummy(SpellEffIndex /*effIndex*/)
+    {
+        Player* player = GetCaster()->ToPlayer();
+        if (!player || !player->HasAura(SPELL_PRISON_TIMER) ||
+            player->GetQuestStatus(QUEST_BY_THE_SKIN_OF_HIS_TEETH) != QUEST_STATUS_INCOMPLETE)
+            return;
+
+        // Effect 1 triggers the first wave before effect 2 applies the periodic aura.
+        // The three subsequent waves arrive at 29-second intervals.
+        AuraEffect const* periodic = player->GetAuraEffect(SPELL_GILNEAS_PRISON_PERIODIC, EFFECT_2);
+        bool lateWave = periodic && periodic->GetTickNumber() >= 2;
+        bool house = urand(0, 1) != 0;
+        player->CastSpell(player, lateWave && !house ? SPELL_SUMMON_WORGEN_ALPHA : SPELL_SUMMON_WORGEN_RUNT, true);
+
+        std::span<PrisonRoute const> routes = house ? std::span<PrisonRoute const>(HouseRoutes) : std::span<PrisonRoute const>(CathedralRoutes);
+        for (size_t i = 0; i < routes.size(); ++i)
+        {
+            uint32 entry = NPC_WORGEN_RUNT;
+            if (i == 0)
+                entry = NPC_BLOODFANG_BLOODLETTER;
+            else if (i == 1 && lateWave && house)
+                entry = NPC_WORGEN_ALPHA_ALTERNATE;
+
+            PrisonRoute const& route = routes[i];
+            if (TempSummon* worgen = player->SummonCreature(entry, route.Path.front(), TEMPSUMMON_TIMED_DESPAWN, 70s))
+                if (auto* ai = CAST_AI(npc_gilneas_prison_worgen, worgen->AI()))
+                    ai->RunToEdge(route, house);
+        }
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget.Register(&spell_gilneas_prison_periodic_dummy::HandleDummy, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
 };
 
 /*######
@@ -674,7 +679,8 @@ void AddSC_gilneas_chapter_1()
 {
     using namespace Gilneas::Chapter1;
     RegisterCreatureAI(npc_frightened_citizen);
-    RegisterCreatureAI(npc_worgen_runt);
+    RegisterCreatureAI(npc_gilneas_prison_worgen);
+    RegisterSpellScript(spell_gilneas_prison_periodic_dummy);
     RegisterCreatureAI(npc_josiah_avery);
     RegisterCreatureAI(npc_greymanes_horse);
     RegisterCreatureAI(npc_crowleys_horse);

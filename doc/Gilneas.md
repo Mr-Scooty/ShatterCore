@@ -2,6 +2,15 @@
 
 Start a new Worgen on map 654. Use an ordinary level 1 character with GM mode off. Death knights have their own starting experience. Level boosts, quest completion commands and teleports can bypass the spells that carry a character from one phase to the next.
 
+## First login and Stoneward Prison
+
+1. Watch the opening flyover before moving or skipping the scene. The client should show the intact city from the start. The server sends terrain 638 before cinematic 170 (camera 253). Log out and back in to check that the scene plays only once.
+2. Approach the prison from the street in phase 170. There should be one Bloodfang Worgen on the step at `-1742.91, 1420.76, 23.07`. Look for a separate patrol above it.
+3. Accept [By the Skin of His Teeth](https://www.wowhead.com/cata/quest=14154/by-the-skin-of-his-teeth) and stay beside Crowley. He and Tobias should fight attackers as they land. Let the first pack reach them before attacking one enemy. Check that the remaining worgen keep fighting the defenders.
+4. Expect four waves over the two-minute defense. Turn in to Crowley and check for *Brothers In Arms*. On a second attempt, abandon the quest during a wave. Your timer and attackers should disappear while another player's defense continues.
+
+The wave intervals come from spells 66894 and 68218. The pack sizes and the exact distribution of [runts, bloodletters and alphas](https://warcraft.wiki.gg/wiki/Quest%3ABy_the_Skin_of_His_Teeth) between the two roofs are estimates.
+
 ## Quest coverage
 
 The two Gilneas quest categories (4714 and 4755) contain 118 records. Fourteen are disabled. The empty record 14220 and the unused alternate handoff 14319 have no starter or ender. The live route uses 14313 to reach 14320. Three quests in the chain are filed elsewhere (14467, 24617 and 14434). That gives **105 playable quests** across all seven classes, **87 for one character** including optional errands.
