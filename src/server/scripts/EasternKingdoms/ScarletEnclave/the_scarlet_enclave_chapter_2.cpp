@@ -23,6 +23,7 @@
 #include "Player.h"
 #include "ScriptedEscortAI.h"
 #include "SpellInfo.h"
+#include "SpellScript.h"
 
 namespace TheScarletEnclave::Chapter2
 {
@@ -108,7 +109,7 @@ public:
                     me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
                     me->SetStandState(UNIT_STAND_STATE_KNEEL);
                     Talk(SAY_BREAKOUT2);
-                    DoCast(me, SPELL_ANTI_MAGIC_ZONE);
+                    DoCastSelf(SPELL_ANTI_MAGIC_ZONE, true);
                     break;
                 case 4:
                     SetRun(true);
@@ -124,13 +125,13 @@ public:
 
         void JustSummoned(Creature* summoned) override
         {
+            summoned->SetFullPower(POWER_MANA);
+            summoned->SetImmuneToPC(false);
             if (Player* player = GetPlayerForEscort())
                 summoned->AI()->AttackStart(player);
 
             if (summoned->GetEntry() == NPC_HIGH_INQUISITOR_VALROTH)
                 valrothGUID = summoned->GetGUID();
-
-            summoned->SetImmuneToPC(false);
         }
 
         void SummonAcolyte(uint32 uiAmount)
@@ -206,11 +207,14 @@ public:
 
         void QuestAccept(Player* player, const Quest* quest) override
         {
-            if (quest->GetQuestId() == QUEST_BREAKOUT)
+            if (quest->GetQuestId() == QUEST_BREAKOUT && !HasEscortState(STATE_ESCORT_ESCORTING))
             {
+                me->SetReactState(REACT_PASSIVE);
+                me->RemoveAurasDueToSpell(SPELL_ANTI_MAGIC_ZONE);
                 me->SetStandState(UNIT_STAND_STATE_STAND);
-
                 Start(false, false, player->GetGUID());
+                // Start clears template immunity. Guards upstairs must not pin Koltira to the rack.
+                me->SetImmuneToNPC(true);
             }
         }
 
@@ -323,6 +327,27 @@ public:
 
 };
 
+// 53099 - Portal Effect: Acherus
+class spell_q12757_portal_to_acherus : public SpellScript
+{
+    bool Validate(SpellInfo const* info) override
+    {
+        return ValidateSpellInfo({ uint32(info->Effects[EFFECT_0].CalcValue()) });
+    }
+
+    void HandlePortal(SpellEffIndex /*effIndex*/)
+    {
+        if (Player* player = GetHitPlayer())
+            if (player->GetQuestStatus(GetSpellInfo()->Effects[EFFECT_1].CalcValue()) == QUEST_STATUS_COMPLETE)
+                player->CastSpell(player, GetEffectValue(), true);
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget.Register(&spell_q12757_portal_to_acherus::HandlePortal, EFFECT_0, SPELL_EFFECT_SCRIPT_EFFECT);
+    }
+};
+
 //Koltira & Valroth- Breakout
 
 enum valroth
@@ -378,11 +403,15 @@ public:
 
         void UpdateAI(uint32 diff) override
         {
+            if (!UpdateVictim() || me->HasUnitState(UNIT_STATE_CASTING))
+                return;
+
             if (uiRenew_timer <= diff)
             {
                 Shout();
                 DoCast(me, SPELL_RENEW);
                 uiRenew_timer = urand(1000, 6000);
+                return;
             } else uiRenew_timer -= diff;
 
             if (uiInquisitor_Penance_timer <= diff)
@@ -390,6 +419,7 @@ public:
                 Shout();
                 DoCastVictim(SPELL_INQUISITOR_PENANCE);
                 uiInquisitor_Penance_timer = urand(2000, 7000);
+                return;
             } else uiInquisitor_Penance_timer -= diff;
 
             if (uiValroth_Smite_timer <= diff)
@@ -581,6 +611,7 @@ public:
 void AddSC_the_scarlet_enclave_chapter_2()
 {
     using namespace TheScarletEnclave::Chapter2;
+    RegisterSpellScript(spell_q12757_portal_to_acherus);
     new npc_scarlet_courier();
     new npc_koltira_deathweaver();
     new npc_high_inquisitor_valroth();
