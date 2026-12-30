@@ -3440,6 +3440,10 @@ void AchievementGlobalMgr::LoadAchievementCriteriaList()
 
         if (criteria->FailEvent)
             _criteriasByFailEvent[criteria->FailEvent][criteria->FailAsset].push_back(criteria);
+        // In 4.3.4 Bullet Time's reset spell is attached only to Godfrey's kill (16086).
+        // Reset the ghoul counter on the same event so kills cannot carry between pulls.
+        else if (criteria->ID == 16544 && criteria->AchievementID == 5505)
+            _criteriasByFailEvent[AsUnderlyingType(AchievementCriteriaFailEvent::BeSpellTarget)][95930].push_back(criteria);
     }
 
     TC_LOG_INFO("server.loading", ">> Loaded %u achievement criteria and %u guild achievement crieteria in %u ms.", criterias, guildCriterias, GetMSTimeDiffToNow(oldMSTime));

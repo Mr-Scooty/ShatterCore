@@ -4572,6 +4572,12 @@ void SpellMgr::LoadSpellInfoCorrections()
 
     // END OF HALLS OF ORIGINATION SPELLS
 
+    // Lord Godfrey - Pistol Barrage uses the same cone for players and Bloodthirsty Ghouls.
+    ApplySpellFix({ 93784 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->ConeAngle = 60.0f;
+    });
+
     // Threatening Gaze
     ApplySpellFix({ 24314 }, [](SpellInfo* spellInfo)
     {
