@@ -9125,6 +9125,11 @@ Trainer::Trainer const* ObjectMgr::GetTrainer(uint32 trainerId) const
 
 uint32 ObjectMgr::GetCreatureTrainerForGossipOption(uint32 creatureId, uint32 gossipMenuId, uint32 gossipOptionId) const
 {
+    // PrepareGossipMenu keeps the creature's greeting menu ID when it uses menu 0's options.
+    if (gossipMenuId && _gossipMenuItemsStore.find(gossipMenuId) == _gossipMenuItemsStore.end())
+        if (CreatureTemplate const* creature = GetCreatureTemplate(creatureId); creature && creature->GossipMenuId == gossipMenuId)
+            gossipMenuId = 0;
+
     auto itr = _creatureDefaultTrainers.find(std::make_tuple(creatureId, gossipMenuId, gossipOptionId));
     if (itr != _creatureDefaultTrainers.end())
         return itr->second;
