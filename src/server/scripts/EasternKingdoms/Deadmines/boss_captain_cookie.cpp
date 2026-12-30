@@ -131,6 +131,8 @@ class boss_captain_cookie : public CreatureScript
                 me->AttackStop();
                 me->SetReactState(REACT_PASSIVE);
                 me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                if (IsHeroic())
+                    DoCastAOE(SPELL_COOKIE_ACHIEVEMENT_AURA, true);
                 events.ScheduleEvent(EVENT_MOVE_TO_SUMMON_POS, Milliseconds(1));
             }
 
@@ -138,6 +140,7 @@ class boss_captain_cookie : public CreatureScript
             {
                 _JustDied();
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+                instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_COOKIE_ACHIEVEMENT_AURA);
             }
 
             void EnterEvadeMode(EvadeReason /*why*/) override
@@ -146,6 +149,7 @@ class boss_captain_cookie : public CreatureScript
                 summons.DespawnAll();
                 instance->SetBossState(DATA_CAPTAIN_COOKIE, FAIL);
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+                instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_COOKIE_ACHIEVEMENT_AURA);
                 _DespawnAtEvade();
             }
 
@@ -191,8 +195,6 @@ class boss_captain_cookie : public CreatureScript
                             break;
                         case EVENT_CAULDRON_FIRE:
                             DoCastSelf(SPELL_CAULDRON_FIRE, true);
-                            if (IsHeroic())
-                                DoCastAOE(SPELL_COOKIE_ACHIEVEMENT_AURA, true);
                             events.ScheduleEvent(EVENT_THROW_FOOD, Milliseconds(1));
                             break;
                         case EVENT_THROW_FOOD:
@@ -232,8 +234,7 @@ class spell_cookie_throw_food_targeting : public SpellScriptLoader
         {
             void FilterTargets(std::list<WorldObject*>& targets)
             {
-                if (!GetCaster()->GetMap()->IsHeroic())
-                    targets.remove_if([](WorldObject const* target) { return !target->IsPlayer(); });
+                targets.remove_if([](WorldObject const* target) { return !target->IsPlayer() || !target->ToPlayer()->IsAlive(); });
 
                 if (targets.empty())
                     return;
@@ -258,6 +259,26 @@ class spell_cookie_throw_food_targeting : public SpellScriptLoader
         {
             return new spell_cookie_throw_food_targeting_SpellScript();
         }
+};
+
+class spell_cookie_nauseated : public AuraScript
+{
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ SPELL_COOKIE_ACHIEVEMENT_AURA });
+    }
+
+    void HandleApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        // Satiated can remove the stacks, but only a new attempt restores eligibility.
+        if (GetStackAmount() > 1)
+            GetTarget()->RemoveAurasDueToSpell(SPELL_COOKIE_ACHIEVEMENT_AURA);
+    }
+
+    void Register() override
+    {
+        AfterEffectApply.Register(&spell_cookie_nauseated::HandleApply, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL_OR_REAPPLY_MASK);
+    }
 };
 
 class spell_cookie_satiated : public SpellScriptLoader
@@ -302,5 +323,6 @@ void AddSC_boss_captain_cookie()
     using namespace Deadmines::CaptainCookie;
     new boss_captain_cookie();
     new spell_cookie_throw_food_targeting();
+    RegisterSpellScript(spell_cookie_nauseated);
     new spell_cookie_satiated();
 }
