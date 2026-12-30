@@ -109,8 +109,7 @@ struct boss_altairus : public BossAI
     {
         // His DB spawn is below the platform. The hover offset has been
         // applied by now, so resolve the floor again before the first chase.
-        if (!IsHeroic())
-            me->UpdatePositionData();
+        me->UpdatePositionData();
 
         BossAI::JustEngagedWith(who);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
@@ -271,7 +270,7 @@ class spell_altairus_upwind_of_altairus : public SpellScript
         return ValidateSpellInfo({ SPELL_DOWNWIND_OF_ALTAIRUS, SPELL_UPWIND_OF_ALTAIRUS });
     }
 
-    void SelectNormalWind(std::list<WorldObject*>& targets, bool applyDownwind)
+    void SelectWind(std::list<WorldObject*>& targets, bool applyDownwind)
     {
         targets.clear();
         Unit* air = GetCaster();
@@ -303,50 +302,19 @@ class spell_altairus_upwind_of_altairus : public SpellScript
 
     void SelectMovementSpeed(std::list<WorldObject*>& targets)
     {
-        if (!GetCaster()->GetMap()->IsHeroic())
-            SelectNormalWind(targets, false);
+        SelectWind(targets, false);
     }
 
     void FilterTargets(std::list<WorldObject*>& targets)
     {
         // Different effect radii in the client must not give a player
         // the movement bonus and the attack penalty at the same time.
-        if (!GetCaster()->GetMap()->IsHeroic())
-        {
-            SelectNormalWind(targets, true);
-            return;
-        }
-
-        if (targets.empty())
-            return;
-
-        targets.remove_if([&](WorldObject const* target)
-        {
-            if (std::abs(GetCaster()->GetOrientation() - target->GetOrientation()) <= (float(M_PI) / 2))
-            {
-                _downwindTargetGUIDs.push_back(target->GetGUID());
-                return true;
-            }
-
-            return false;
-        });
-    }
-
-    void HandleDownwind()
-    {
-        if (GetCaster()->GetMap()->IsHeroic())
-            ApplyDownwind();
+        SelectWind(targets, true);
     }
 
     void AfterWindCast()
     {
         // No AfterHit fires when the entire party is downwind.
-        if (!GetCaster()->GetMap()->IsHeroic())
-            ApplyDownwind();
-    }
-
-    void ApplyDownwind()
-    {
         for (ObjectGuid const& guid : _downwindTargetGUIDs)
         {
             if (Unit* target = ObjectAccessor::GetUnit(*GetCaster(), guid))
@@ -361,7 +329,6 @@ class spell_altairus_upwind_of_altairus : public SpellScript
     {
         OnObjectAreaTargetSelect.Register(&spell_altairus_upwind_of_altairus::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
         OnObjectAreaTargetSelect.Register(&spell_altairus_upwind_of_altairus::SelectMovementSpeed, EFFECT_1, TARGET_UNIT_SRC_AREA_ENTRY);
-        AfterHit.Register(&spell_altairus_upwind_of_altairus::HandleDownwind);
         AfterCast.Register(&spell_altairus_upwind_of_altairus::AfterWindCast);
     }
 private:
@@ -427,8 +394,7 @@ class spell_altairus_safe_area : public AuraScript
 
         if (Creature* altairus = instance->GetCreature(DATA_ALTAIRUS))
         {
-            if (altairus->isDead() || (!altairus->GetMap()->IsHeroic() &&
-                (instance->GetBossState(DATA_ALTAIRUS) != IN_PROGRESS || !target->IsAlive() || !target->IsPlayer())))
+            if (altairus->isDead() || instance->GetBossState(DATA_ALTAIRUS) != IN_PROGRESS || !target->IsAlive() || !target->IsPlayer())
                 return;
 
             altairus->AI()->Talk(SAY_ANNOUNCE_LIGHTNING_BLAST, target);

@@ -236,7 +236,7 @@ struct boss_asaad : public BossAI
                     events.ScheduleEvent(EVENT_STATIC_CLING, 12s);
                 events.ScheduleEvent(EVENT_FALL_DOWN, 7s);
                 events.ScheduleEvent(EVENT_CHAIN_LIGHTNING, 25s);
-                events.ScheduleEvent(EVENT_SUPREMACY_OF_THE_STORM, 33s);
+                events.ScheduleEvent(EVENT_SUPREMACY_OF_THE_STORM, 35s);
                 break;
             case NPC_SKYFALL_STAR:
                 summon->CastSpell(nullptr, SPELL_ARCANE_BARRAGE);
@@ -366,21 +366,20 @@ struct npc_asaad_unstable_grounding_field : public NullCreatureAI
 
     void JustAppeared() override
     {
-        DoCastAOE(SPELL_SOTS_TRIGGER);
-
-        if (!_instance)
-            return;
-
-        if (Creature* asaad = _instance->GetCreature(DATA_ASAAD))
+        // This summon belongs to a rune until the trigger registers it
+        // with Asaad. Evading in that interval must still clear the field.
+        Creature* asaad = _instance ? _instance->GetCreature(DATA_ASAAD) : nullptr;
+        if (!asaad || !asaad->IsAIEnabled() || _instance->GetBossState(DATA_ASAAD) != IN_PROGRESS)
         {
-            if (asaad->IsAIEnabled())
-            {
-                for (uint8 i = 0; i < MaxStormTargetTrianglePoints; ++i)
-                    _stormTargetGUIDs[i] = asaad->AI()->GetGUID(DATA_STORM_TARGET_1 + i);
-
-                _events.ScheduleEvent(EVENT_MOVE_TO_NEXT_CORNER, 400ms);
-            }
+            me->DespawnOrUnsummon();
+            return;
         }
+
+        DoCastAOE(SPELL_SOTS_TRIGGER);
+        for (uint8 i = 0; i < MaxStormTargetTrianglePoints; ++i)
+            _stormTargetGUIDs[i] = asaad->AI()->GetGUID(DATA_STORM_TARGET_1 + i);
+
+        _events.ScheduleEvent(EVENT_MOVE_TO_NEXT_CORNER, 400ms);
     }
 
     void MovementInform(uint32 motionType, uint32 pointId) override
@@ -396,7 +395,7 @@ struct npc_asaad_unstable_grounding_field : public NullCreatureAI
                 _events.ScheduleEvent(EVENT_MOVE_TO_NEXT_CORNER, 2s);
                 break;
             case POINT_TRIANGLE_3:
-                _events.ScheduleEvent(EVENT_LINK_STORM_TARGETS, 800ms);
+                _events.ScheduleEvent(EVENT_LINK_STORM_TARGETS, 200ms);
                 _events.ScheduleEvent(EVENT_FINISH_TRIANGLE, 400ms);
                 break;
             default:
@@ -451,7 +450,10 @@ struct npc_asaad_unstable_grounding_field : public NullCreatureAI
                     {
                         _stormTargetPositions[_stormTargetIndex] = stormTarget->GetPosition();
                         me->ClearUnitState(UNIT_STATE_CASTING); // The rune beams don't have any attribute to allow movement while channeling.
-                        me->GetMotionMaster()->MovePoint(POINT_TRIANGLE_1 + _stormTargetIndex, _stormTargetPositions[_stormTargetIndex], true, 5.f);
+                        // The warning is ten seconds from the start of the channel.
+                        // Keep the three legs equally long in time even for the larger triangles.
+                        float distance = me->GetExactDist(_stormTargetPositions[_stormTargetIndex]);
+                        me->GetMotionMaster()->MovePoint(POINT_TRIANGLE_1 + _stormTargetIndex, _stormTargetPositions[_stormTargetIndex], false, distance / 1.8f);
                     }
                     ++_stormTargetIndex;
                     break;
