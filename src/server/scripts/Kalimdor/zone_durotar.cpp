@@ -247,7 +247,7 @@ struct npc_darkspear_jailor : public PassiveAI
             if (player->GetQuestStatus(quest) == QUEST_STATUS_INCOMPLETE)
             {
                 Creature* scout = me->FindNearestCreature(NPC_CAPTIVE_SCOUT, 22.0f);
-                if (!scout || !scout->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC))
+                if (!scout || scout->IsInEvadeMode() || !scout->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC))
                     break;
 
                 player->KilledMonsterCredit(NPC_JAILOR);
@@ -283,6 +283,18 @@ struct npc_captive_spitescale_scout : public ScriptedAI
 
     void UpdateAI(uint32 diff) override
     {
+        if (_player.IsEmpty())
+            return;
+
+        // Both pits have their own cage. Stop the challenge if the player
+        // leaves the arena, including after the initial release.
+        Player* challenger = ObjectAccessor::GetPlayer(*me, _player);
+        if (!challenger || !challenger->IsAlive() || me->GetHomePosition().GetExactDist(challenger) > 26.0f)
+        {
+            EnterEvadeMode(EVADE_REASON_BOUNDARY);
+            return;
+        }
+
         if (_release)
         {
             if (_release > diff)
@@ -292,12 +304,6 @@ struct npc_captive_spitescale_scout : public ScriptedAI
             }
 
             _release = 0;
-            Player* challenger = ObjectAccessor::GetPlayer(*me, _player);
-            if (!challenger || !challenger->IsAlive() || !me->IsWithinDistInMap(challenger, 40.0f))
-            {
-                Reset();
-                return;
-            }
             me->SetReactState(REACT_AGGRESSIVE);
             AttackStart(challenger);
         }
