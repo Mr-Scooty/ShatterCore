@@ -48,6 +48,6 @@ The checklist covers 17 Deathknell quests, 45 player-facing Tirisfal quests incl
 | The return flight | 25011, 25012 | Speak to Timothy Cunningham twice. Choose his quest flight even if the delivery already shows complete. Check the landing in Brill and report to Zygand. |
 | Silverpine | 26964, 28568 | At level 9 or above, check [Warchief's Command](https://warcraft.wiki.gg/wiki/Quest%3AWarchief%27s_Command%3A_Silverpine_Forest%21) with Zygand or at the Undercity board. Try one before visiting the Bulwark and the other on a second character. Only one lead should be available once taken. |
 
-Check shopping with Gordo, Crispin, Gordon and both innkeepers. Bind at Innkeeper Renee in Brill and [Provisioner Elda](https://warcraft.wiki.gg/wiki/Provisioner_Elda) at the Bulwark. Later, check the level 20 riding mail and take the pamphlet to Velma Warnam for 14089.
+Check shopping with Gordo, Crispin, Gordon and both innkeepers. Bind at Innkeeper Renee in Brill and [Provisioner Elda](https://warcraft.wiki.gg/wiki/Provisioner_Elda) at the Bulwark. At the same outpost, check [Kramlod Farsight](https://warcraft.wiki.gg/wiki/Kramlod_Farsight) for six bows, five guns and repairs. Later, check the level 20 riding mail and take the pamphlet to Velma Warnam for 14089.
 
 The server tests use simulated characters, reposition them between stops and supply objectives for the progression check. They exercise selected interactions separately. Check travel, client visuals, ordinary combat, experience and drop pacing in game.
