@@ -24,6 +24,7 @@
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
+#include "PhasingHandler.h"
 #include "ScriptedCreature.h"
 #include "ScriptedGossip.h"
 #include "SpellAuraEffects.h"
@@ -1524,6 +1525,9 @@ struct WestfallScene : public PassiveAI
         Player* player = ObjectAccessor::GetPlayer(*me, _player);
         if (player && player->IsAlive() && player->GetQuestStatus(_quest) == QUEST_STATUS_INCOMPLETE && InScene(player))
         {
+            if (!_step && !ReadyToStart(player))
+                return;
+
             if (_delay > Milliseconds(diff))
             {
                 _delay -= Milliseconds(diff);
@@ -1541,6 +1545,7 @@ struct WestfallScene : public PassiveAI
     }
 
     virtual bool InScene(Player* player) const { return me->IsWithinDistInMap(player, 45.0f); }
+    virtual bool ReadyToStart(Player* /*player*/) const { return true; }
     virtual Milliseconds Next(Player* player, uint8 step) = 0;
     virtual void Finish(Player* player) = 0;
 
@@ -1828,6 +1833,231 @@ struct npc_westfall_vision : public WestfallScene
     }
 };
 
+enum RiseOfTheBrotherhood
+{
+    NPC_HORATIO_LAINE         = 42744,
+    NPC_INVESTIGATOR          = 42745,
+    NPC_RIPSNARL              = 42748,
+    NPC_HOPE_SALDEAN          = 42749,
+    NPC_DANUVIN               = 42751,
+    NPC_GALIAAN               = 42752,
+    NPC_HELIX                 = 42753,
+    NPC_LUMBERING_OAF         = 42754,
+    NPC_GLUBTOK               = 42755,
+    NPC_BLACKGUARD            = 42769,
+    NPC_SENTINEL_FIRE_TRIGGER = 42793,
+
+    SPELL_SUMMON_GRYAN        = 79663,
+    SPELL_SUMMON_HORATIO      = 79664,
+    SPELL_SUMMON_HOPE         = 79665,
+    SPELL_SUMMON_INVESTIGATOR_1 = 79666,
+    SPELL_SUMMON_INVESTIGATOR_2 = 79667,
+    SPELL_SUMMON_DANUVIN      = 79668,
+    SPELL_SUMMON_GALIAAN      = 79669,
+    SPELL_SUMMON_RIPSNARL     = 79670,
+    SPELL_SPAWN_SMOKE         = 79705,
+    SPELL_VANESSA_TRANSFORM   = 79709,
+    SPELL_TIED_UP             = 79724,
+    SPELL_RIPSNARL_TRANSFORM  = 79745,
+    SPELL_ADMIRALS_HAT        = 79750,
+    SPELL_SUMMON_GLUBTOK      = 79762,
+    SPELL_SUMMON_HELIX        = 79763,
+    SPELL_TOSS_TORCH          = 79778,
+    SPELL_SENTINEL_HILL_SKYBOX = 80005
+};
+
+class spell_westfall_summon_gryan : public AuraScript
+{
+    void OnRemove(AuraEffect const* /*effect*/, AuraEffectHandleModes /*mode*/)
+    {
+        // The area aura expires on completion, abandonment or leaving Sentinel Hill.
+        GetTarget()->RemoveAurasDueToSpell(SPELL_TIED_UP);
+        PhasingHandler::OnConditionChange(GetTarget());
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove.Register(&spell_westfall_summon_gryan::OnRemove, EFFECT_1, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+struct npc_westfall_rise_of_the_brotherhood : public WestfallScene
+{
+    npc_westfall_rise_of_the_brotherhood(Creature* creature) : WestfallScene(creature, QUEST_RISE_OF_THE_BROTHERHOOD) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        WestfallScene::IsSummonedBy(summoner);
+        // The area spell can fire during quest acceptance, before the status hook.
+        if (summoner)
+        {
+            PhasingHandler::OnConditionChange(summoner);
+            PhasingHandler::InheritPhaseShift(me, summoner);
+        }
+    }
+
+    bool InScene(Player* player) const override
+    {
+        return player->HasAura(SPELL_SUMMON_GRYAN) && player->GetAreaId() == 108;
+    }
+
+    // On re-entry the player can still be at the edge of the subzone.
+    bool ReadyToStart(Player* player) const override
+    {
+        return me->IsWithinDistInMap(player, 30.0f);
+    }
+
+    // Use the original summon entries and positions, but keep all of the
+    // temporary actors on the marshal's despawn list for interrupted scenes.
+    Creature* SpawnFromSpell(uint32 spellId)
+    {
+        SpellInfo const* spell = sSpellMgr->GetSpellInfo(spellId);
+        SpellTargetPosition const* pos = sSpellMgr->GetSpellTargetPosition(spellId, EFFECT_0);
+        if (!spell || !pos || pos->target_mapId != me->GetMapId())
+            return nullptr;
+
+        return Spawn(spell->Effects[EFFECT_0].MiscValue, { pos->target_X, pos->target_Y, pos->target_Z, pos->target_Orientation });
+    }
+
+    Milliseconds Next(Player* player, uint8 step) override
+    {
+        switch (step)
+        {
+            case 0:
+                SpawnFromSpell(SPELL_SUMMON_HORATIO);
+                SpawnFromSpell(SPELL_SUMMON_HOPE);
+                SpawnFromSpell(SPELL_SUMMON_INVESTIGATOR_1);
+                SpawnFromSpell(SPELL_SUMMON_INVESTIGATOR_2);
+                SpawnFromSpell(SPELL_SUMMON_DANUVIN);
+                SpawnFromSpell(SPELL_SUMMON_GALIAAN);
+                SpawnFromSpell(SPELL_SUMMON_RIPSNARL);
+                me->SetFacingToObject(player);
+                Talk(0, player);
+                return 3s;
+            case 1:
+                if (Creature* hope = Actor(NPC_HOPE_SALDEAN))
+                {
+                    me->SetFacingToObject(hope);
+                    hope->SetWalk(true);
+                    hope->GetMotionMaster()->MovePoint(0, -10506.9f, 1040.7f, 60.6f, false);
+                }
+                return 9s;
+            case 2:
+                Speak(NPC_HOPE_SALDEAN, 0, player);
+                return 3s;
+            case 3:
+                Talk(1, player);
+                return 2s;
+            case 4:
+                Speak(NPC_HOPE_SALDEAN, 1, player);
+                return 7s;
+            case 5:
+                Speak(NPC_HOPE_SALDEAN, 2, player);
+                return 9s;
+            case 6:
+                if (Creature* hope = Actor(NPC_HOPE_SALDEAN))
+                    hope->CastSpell(hope, SPELL_VANESSA_TRANSFORM, true);
+                return 2s;
+            case 7:
+                Speak(NPC_HOPE_SALDEAN, 3, player);
+                for (Position const& pos : GuardPositions)
+                    if (Creature* guard = Spawn(NPC_BLACKGUARD, pos))
+                        guard->CastSpell(guard, SPELL_SPAWN_SMOKE, true);
+                return 4s;
+            case 8:
+                Speak(NPC_HOPE_SALDEAN, 4, player);
+                DoCastSelf(SPELL_TIED_UP, true);
+                player->CastSpell(player, SPELL_TIED_UP, true);
+                for (ObjectGuid const& guid : _actors)
+                    if (guid.GetEntry() == NPC_HORATIO_LAINE || guid.GetEntry() == NPC_INVESTIGATOR ||
+                        guid.GetEntry() == NPC_DANUVIN || guid.GetEntry() == NPC_GALIAAN)
+                        if (Creature* defender = ObjectAccessor::GetCreature(*me, guid))
+                            defender->CastSpell(defender, SPELL_TIED_UP, true);
+                return 3s;
+            case 9:
+                Speak(NPC_HOPE_SALDEAN, 5, player);
+                if (Creature* ripsnarl = Actor(NPC_RIPSNARL))
+                {
+                    ripsnarl->CastSpell(ripsnarl, SPELL_RIPSNARL_TRANSFORM, true);
+                    ripsnarl->CastSpell(ripsnarl, SPELL_ADMIRALS_HAT, true);
+                }
+                return 3s;
+            case 10:
+                Speak(NPC_RIPSNARL, 0, player);
+                if (Creature* glubtok = SpawnFromSpell(SPELL_SUMMON_GLUBTOK))
+                    glubtok->GetMotionMaster()->MovePoint(0, -10502.0f, 1047.0f, 60.6f, false);
+                if (Creature* helix = SpawnFromSpell(SPELL_SUMMON_HELIX))
+                {
+                    if (Creature* oaf = Spawn(NPC_LUMBERING_OAF, helix->GetPosition()))
+                        oaf->GetMotionMaster()->MovePoint(0, -10501.0f, 1044.0f, 60.6f, false);
+                    helix->GetMotionMaster()->MovePoint(0, -10502.5f, 1044.5f, 60.6f, false);
+                }
+                return 4s;
+            case 11:
+                if (Creature* hope = Actor(NPC_HOPE_SALDEAN))
+                    hope->SetFacingToObject(player);
+                Speak(NPC_HOPE_SALDEAN, 6, player);
+                return 10s;
+            case 12:
+                Speak(NPC_HORATIO_LAINE, 0, player);
+                return 3s;
+            case 13:
+                Speak(NPC_HORATIO_LAINE, 1, player);
+                return 4s;
+            case 14:
+                Speak(NPC_HOPE_SALDEAN, 7, player);
+                return 10s;
+            case 15:
+                Speak(NPC_HOPE_SALDEAN, 8, player);
+                return 3s;
+            case 16:
+                Speak(NPC_HOPE_SALDEAN, 9, player);
+                if (Creature* fire = Spawn(NPC_SENTINEL_FIRE_TRIGGER, { -10505.0f, 1034.0f, 68.0f, 0.0f }))
+                    fire->SetDisplayId(11686);
+                for (ObjectGuid const& guid : _actors)
+                    if (guid.GetEntry() == NPC_BLACKGUARD)
+                        if (Creature* guard = ObjectAccessor::GetCreature(*me, guid))
+                        {
+                            guard->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK_THROWN);
+                            guard->CastSpell(guard, SPELL_TOSS_TORCH, true);
+                        }
+                return 4s;
+            case 17:
+                for (uint32 entry : { NPC_HOPE_SALDEAN, NPC_RIPSNARL, NPC_GLUBTOK, NPC_HELIX, NPC_LUMBERING_OAF })
+                    if (Creature* villain = Actor(entry))
+                    {
+                        villain->SetWalk(false);
+                        villain->GetMotionMaster()->MovePoint(0, -10516.0f, 1074.0f, 55.0f, false);
+                    }
+                Talk(2, player);
+                return 5s;
+            default:
+                player->RemoveAurasDueToSpell(SPELL_TIED_UP);
+                player->AreaExploredOrEventHappens(QUEST_RISE_OF_THE_BROTHERHOOD);
+                // Quest area spells are cast before the previous phase aura is removed.
+                if (player->GetQuestStatus(QUEST_RISE_OF_THE_BROTHERHOOD) == QUEST_STATUS_COMPLETE && !player->HasAura(SPELL_SENTINEL_HILL_SKYBOX))
+                    player->CastSpell(player, SPELL_SENTINEL_HILL_SKYBOX, true);
+                return 0ms;
+        }
+    }
+
+    void Finish(Player* player) override
+    {
+        if (player)
+        {
+            player->RemoveAurasDueToSpell(SPELL_TIED_UP);
+            player->RemoveAurasDueToSpell(SPELL_SUMMON_GRYAN);
+        }
+    }
+
+    inline static Position const GuardPositions[] =
+    {
+        { -10512.0f, 1043.5f, 60.6f, 0.5f },
+        { -10510.7f, 1047.2f, 60.6f, 5.6f },
+        { -10504.0f, 1046.0f, 60.6f, 3.4f },
+        { -10507.6f, 1049.3f, 60.6f, 4.5f }
+    };
+};
+
 class spell_westfall_sniper_fire_proc : public AuraScript
 {
     bool CheckProc(ProcEventInfo& eventInfo)
@@ -1913,4 +2143,6 @@ void AddSC_westfall()
     RegisterCreatureAI(npc_westfall_moonbrook_rally);
     RegisterSpellScript(spell_westfall_incense_burner);
     RegisterCreatureAI(npc_westfall_vision);
+    RegisterCreatureAI(npc_westfall_rise_of_the_brotherhood);
+    RegisterSpellScript(spell_westfall_summon_gryan);
 }
