@@ -18,7 +18,7 @@
 /* ScriptData
 SDName: Azuremyst_Isle
 SD%Complete: 75
-SDComment: Quest support: 9283, 9537, 9582, 9554, ? (special flight path, proper model for mount missing). Injured Draenei cosmetic only, 9582.
+SDComment: Quest support: 9283, 9537, 9582, 9554, ? (special flight path, proper model for mount missing). 9582.
 SDCategory: Azuremyst Isle
 EndScriptData */
 
@@ -294,7 +294,8 @@ public:
 
         void Reset() override
         {
-            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IN_COMBAT);
+            _recoveryTimer = 0;
+            me->setRegeneratingHealth(false);
             me->SetHealth(me->CountPctFromMaxHealth(15));
             switch (urand(0, 1))
             {
@@ -312,7 +313,38 @@ public:
 
         void MoveInLineOfSight(Unit* /*who*/) override { }
 
-        void UpdateAI(uint32 /*diff*/) override { }
+        void SpellHit(WorldObject* caster, SpellInfo const* spell) override
+        {
+            if (spell->Id == SPELL_FLASH_HEAL)
+                if (Player* player = caster->ToPlayer())
+                    if (player->GetQuestStatus(QUEST_AIDING_THE_INJURED) == QUEST_STATUS_INCOMPLETE)
+                    {
+                        player->KilledMonsterCredit(NPC_PRACTICE_CREDIT);
+                        if (!_recoveryTimer)
+                            _recoveryTimer = 20000;
+                    }
+        }
+
+        void UpdateAI(uint32 diff) override
+        {
+            if (!_recoveryTimer)
+                return;
+
+            if (_recoveryTimer <= diff)
+                Reset();
+            else
+                _recoveryTimer -= diff;
+        }
+
+    private:
+        enum
+        {
+            SPELL_FLASH_HEAL         = 2061,
+            QUEST_AIDING_THE_INJURED = 26970,
+            NPC_PRACTICE_CREDIT      = 44175
+        };
+
+        uint32 _recoveryTimer = 0;
     };
 
     CreatureAI* GetAI(Creature* creature) const override
