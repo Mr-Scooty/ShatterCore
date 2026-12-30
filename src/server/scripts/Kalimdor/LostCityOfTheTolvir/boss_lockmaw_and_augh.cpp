@@ -164,8 +164,7 @@ class boss_lockmaw : public CreatureScript
             void JustDied(Unit* /*killer*/) override
             {
                 _JustDied();
-                if (!IsHeroic())
-                    instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SCENT_OF_BLOOD);
+                instance->DoRemoveAurasDueToSpellOnPlayers(DUNGEON_MODE(SPELL_SCENT_OF_BLOOD, SPELL_SCENT_OF_BLOOD_HC));
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
             }
 
@@ -173,8 +172,7 @@ class boss_lockmaw : public CreatureScript
             {
                 _EnterEvadeMode();
                 summons.DespawnAll();
-                if (!IsHeroic())
-                    instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SCENT_OF_BLOOD);
+                instance->DoRemoveAurasDueToSpellOnPlayers(DUNGEON_MODE(SPELL_SCENT_OF_BLOOD, SPELL_SCENT_OF_BLOOD_HC));
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
                 _DespawnAtEvade();
             }
@@ -196,8 +194,7 @@ class boss_lockmaw : public CreatureScript
 
             void DamageTaken(Unit* /*attacker*/, uint32& damage) override
             {
-                bool enrage = IsHeroic() ? me->HealthBelowPct(30) : int64(me->GetHealth()) - damage <= me->CountPctFromMaxHealth(30);
-                if (!_enraged && enrage)
+                if (!_enraged && int64(me->GetHealth()) - damage <= me->CountPctFromMaxHealth(30))
                 {
                     DoCastSelf(SPELL_VENOMOUS_RAGE, true);
                     _enraged = true;
@@ -288,6 +285,7 @@ class boss_augh : public CreatureScript
             void JustEngagedWith(Unit* who) override
             {
                 BossAI::JustEngagedWith(who);
+                instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
                 me->HandleEmoteCommand(EMOTE_ONESHOT_NONE);
                 DoCastSelf(SPELL_FRENZY);
                 events.Reset();
@@ -297,11 +295,18 @@ class boss_augh : public CreatureScript
                 events.ScheduleEvent(EVENT_DRAGONS_BREATH, Seconds(6));
             }
 
+            void JustDied(Unit* killer) override
+            {
+                instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+                BossAI::JustDied(killer);
+            }
+
             void EnterEvadeMode(EvadeReason /*why*/) override
             {
                 _EnterEvadeMode();
+                instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
                 instance->SetBossState(DATA_AUGH, FAIL);
-                _DespawnAtEvade();
+                me->DespawnOrUnsummon();
             }
 
             void DoAction(int32 action) override
@@ -314,6 +319,7 @@ class boss_augh : public CreatureScript
                         events.ScheduleEvent(EVENT_MOVE_HOME_POS, Seconds(1));
                         break;
                     case ACTION_AUGH_ATTACKABLE:
+                        me->SetHomePosition(AughMovePoint);
                         me->SetReactState(REACT_AGGRESSIVE);
                         me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_NON_ATTACKABLE);
                         break;
@@ -353,11 +359,10 @@ class boss_augh : public CreatureScript
                         case EVENT_PLAY_EMOTE:
                             me->HandleEmoteCommand(EMOTE_STATE_SPELL_CHANNEL_OMNI);
                             events.ScheduleEvent(EVENT_MAKE_ATTACKABLE, Seconds(4), 0, PHASE_INTRO);
-                            events.ScheduleEvent(EVENT_TALK_TAUNT_1, Seconds(15), PHASE_INTRO);
+                            events.ScheduleEvent(EVENT_TALK_TAUNT_1, Seconds(15), 0, PHASE_INTRO);
                             break;
                         case EVENT_MAKE_ATTACKABLE:
-                            me->SetReactState(REACT_AGGRESSIVE);
-                            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_NON_ATTACKABLE);
+                            DoAction(ACTION_AUGH_ATTACKABLE);
                             break;
                         case EVENT_TALK_TAUNT_1:
                             Talk(SAY_AUGH_TAUNT_1);
@@ -418,8 +423,7 @@ class npc_lockmaw_frenzied_crocolisk : public CreatureScript
                 me->SetReactState(REACT_PASSIVE);
                 DoZoneInCombat();
                 _events.ScheduleEvent(EVENT_FIND_PLAYER_TARGET, Seconds(1));
-                if (!IsHeroic())
-                    _events.ScheduleEvent(EVENT_VICIOUS_BITE, 3s, 5s);
+                _events.ScheduleEvent(EVENT_VICIOUS_BITE, 3s, 5s);
             }
 
             void UpdateAI(uint32 diff) override
@@ -433,15 +437,12 @@ class npc_lockmaw_frenzied_crocolisk : public CreatureScript
                         case EVENT_FIND_PLAYER_TARGET:
                         {
                             Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, ScentOfBloodTargetSelector());
-                            if (!IsHeroic())
-                            {
-                                // A player can lose the bleed before we reach the bank.
-                                // Recheck it so surviving crocolisks follow the next mark.
-                                _events.Repeat(1s);
-                                if (!target && !me->GetVictim())
-                                    if (Creature* lockmaw = _instance->GetCreature(DATA_LOCKMAW))
-                                        target = lockmaw->AI()->SelectTarget(SELECT_TARGET_RANDOM, 0, 80.0f, true);
-                            }
+                            // A player can lose the bleed before we reach the bank.
+                            // Recheck it so surviving crocolisks follow the next mark.
+                            _events.Repeat(1s);
+                            if (!target && !me->GetVictim())
+                                if (Creature* lockmaw = _instance->GetCreature(DATA_LOCKMAW))
+                                    target = lockmaw->AI()->SelectTarget(SELECT_TARGET_RANDOM, 0, 80.0f, true);
 
                             if (target && target != me->GetVictim())
                             {
@@ -496,12 +497,9 @@ class npc_lockmaw_augh : public CreatureScript
 
                     // The stalkers are on the riverbanks, well outside the
                     // area hit by Smoke Bomb and Whirlwind.
-                    if (!IsHeroic())
-                    {
-                        me->SetReactState(REACT_PASSIVE);
-                        if (Unit* player = lockmaw->AI()->SelectTarget(SELECT_TARGET_RANDOM, 0, 80.0f, true))
-                            AttackStart(player);
-                    }
+                    me->SetReactState(REACT_PASSIVE);
+                    if (Unit* player = lockmaw->AI()->SelectTarget(SELECT_TARGET_RANDOM, 0, 80.0f, true))
+                        AttackStart(player);
                 }
 
                 DoCastSelf(SPELL_STEALTHED, true);
@@ -552,11 +550,8 @@ class npc_lockmaw_augh : public CreatureScript
                             break;
                         case EVENT_ATTACK_STOP:
                             me->AttackStop();
-                            if (!IsHeroic())
-                            {
-                                me->StopMoving();
-                                me->GetMotionMaster()->MoveIdle();
-                            }
+                            me->StopMoving();
+                            me->GetMotionMaster()->MoveIdle();
                             me->SetReactState(REACT_PASSIVE);
                             me->DespawnOrUnsummon(Seconds(6));
                             break;
@@ -578,7 +573,7 @@ class npc_lockmaw_augh : public CreatureScript
 
 static void FilterLockmawPlayers(Unit* caster, std::list<WorldObject*>& targets)
 {
-    if (caster->GetMapId() != 755 || caster->GetMap()->IsHeroic())
+    if (caster->GetMapId() != 755)
         return;
 
     if (Creature* lockmaw = caster->GetInstanceScript()->GetCreature(DATA_LOCKMAW))
@@ -666,7 +661,7 @@ class spell_lockmaw_random_aggro_taunt : public SpellScriptLoader
                 {
                     player->CastSpell(GetCaster(), GetSpellInfo()->Effects[EFFECT_0].BasePoints, true);
                     if (Creature* augh = GetCaster()->ToCreature())
-                        if (augh->GetMapId() == 755 && !augh->GetMap()->IsHeroic() && augh->IsAIEnabled())
+                        if (augh->GetMapId() == 755 && augh->IsAIEnabled())
                             augh->AI()->AttackStart(player);
                 }
             }

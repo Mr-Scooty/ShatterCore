@@ -105,6 +105,20 @@ class instance_lost_city_of_the_tolvir : public InstanceMapScript
             {
                 InstanceScript::Load(data);
 
+                // Lockmaw has a persistent spawn. His loot-bearing successor
+                // is a summon and must be restored from the individual states.
+                if (instance->IsHeroic() && GetBossState(DATA_LOCKMAW) == DONE && GetBossState(DATA_LOCKMAW_AND_AUGH) != DONE)
+                {
+                    if (GetBossState(DATA_AUGH) == DONE)
+                    {
+                        SetBossState(DATA_LOCKMAW_AND_AUGH, DONE);
+                        return;
+                    }
+
+                    heroicAughSpawned = true;
+                    events.RescheduleEvent(EVENT_SPAWN_AUGH, 1s);
+                }
+
                 if (IsSiamatEnabled())
                 {
                     bool defeated = GetBossState(DATA_SIAMAT) == DONE;
@@ -196,7 +210,7 @@ class instance_lost_city_of_the_tolvir : public InstanceMapScript
 
             void OnCreatureRemove(Creature* creature) override
             {
-                if (!instance->IsHeroic() && creature->GetEntry() == NPC_ADD_STALKER)
+                if (creature->GetEntry() == NPC_ADD_STALKER)
                     addStalkerGUIDs.erase(std::remove(addStalkerGUIDs.begin(), addStalkerGUIDs.end(), creature->GetGUID()), addStalkerGUIDs.end());
 
                 InstanceScript::OnCreatureRemove(creature);
@@ -239,7 +253,7 @@ class instance_lost_city_of_the_tolvir : public InstanceMapScript
                         if (state == DONE)
                             SetBossState(DATA_LOCKMAW_AND_AUGH, DONE);
                         else if (state == FAIL)
-                            events.ScheduleEvent(EVENT_SPAWN_AUGH, 30s);
+                            events.RescheduleEvent(EVENT_SPAWN_AUGH, 30s);
                         break;
                     case DATA_GENERAL_HUSAM:
                     case DATA_LOCKMAW_AND_AUGH:
@@ -332,15 +346,17 @@ class instance_lost_city_of_the_tolvir : public InstanceMapScript
                     switch (eventId)
                     {
                         case EVENT_SPAWN_AUGH:
-                            if (!heroicAughSpawned)
+                            if (GetBossState(DATA_AUGH) == DONE || GetBossState(DATA_LOCKMAW_AND_AUGH) == DONE || GetCreature(DATA_AUGH))
+                                break;
+
+                            if (Creature* augh = instance->SummonCreature(BOSS_AUGH, heroicAughSpawned ? AughHomePos : AughSpawnPos))
                             {
-                                if (Creature* augh = instance->SummonCreature(BOSS_AUGH, AughSpawnPos))
-                                    augh->AI()->DoAction(ACTION_AUGH_INTRO);
+                                augh->setActive(true);
+                                augh->AI()->DoAction(heroicAughSpawned ? ACTION_AUGH_ATTACKABLE : ACTION_AUGH_INTRO);
                                 heroicAughSpawned = true;
                             }
-                            else if (heroicAughSpawned)
-                                if (Creature* augh = instance->SummonCreature(BOSS_AUGH, AughHomePos))
-                                    augh->AI()->DoAction(ACTION_AUGH_ATTACKABLE);
+                            else
+                                events.Repeat(5s);
                             break;
                         default:
                             break;
