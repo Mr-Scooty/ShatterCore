@@ -4967,6 +4967,11 @@ float Player::GetRatingMultiplier(CombatRating cr) const
     if (!Rating || !classRating)
         return 1.0f;                                        // By default use minimum coefficient (not must be called)
 
+    // Cataclysm keeps slots such as CR_HIT_TAKEN_SPELL in the combat
+    // rating table with a zero divisor. They grant no bonus at any rating.
+    if (Rating->ratio == 0.0f)
+        return 0.0f;
+
     return classRating->ratio / Rating->ratio;
 }
 
