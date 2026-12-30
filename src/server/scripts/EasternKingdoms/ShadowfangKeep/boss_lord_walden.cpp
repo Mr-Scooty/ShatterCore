@@ -45,9 +45,10 @@ enum Spells
     SPELL_CONJURE_POISONOUS_MIXTURE = 93697,
     SPELL_CONJURE_MYSTERY_TOXIN     = 93695,
     SPELL_FULLY_COAGULATED          = 93660,
+    SPELL_TOXIC_COAGULANT_AOE       = 93617,
 
-    // Mystery Toxine
-    SPELL_TOXIC_COAGULENT           = 93572,
+    // Mystery Toxin
+    SPELL_TOXIC_COAGULANT           = 93572,
     SPELL_TOXIC_CATALYST            = 93573,
     SPELL_TOXIC_CATALYST_AOE        = 93689,
     SPELL_SHRINK                    = 59632
@@ -106,6 +107,7 @@ struct boss_lord_walden : public BossAI
         Talk(SAY_DEATH);
         _JustDied();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        ClearToxins();
     }
 
     void KilledUnit(Unit* target) override
@@ -119,7 +121,15 @@ struct boss_lord_walden : public BossAI
         _EnterEvadeMode();
         summons.DespawnAll();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        ClearToxins();
         _DespawnAtEvade();
+    }
+
+    void ClearToxins()
+    {
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TOXIC_COAGULANT_AOE);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_FULLY_COAGULATED);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TOXIC_CATALYST_AOE);
     }
 
     void JustSummoned(Creature* summon) override
@@ -129,19 +139,11 @@ struct boss_lord_walden : public BossAI
         switch (summon->GetEntry())
         {
             case NPC_MYSTERY_TOXIN:
-                summon->CastSpell(summon, me->GetHealthPct() > 35.f ? SPELL_TOXIC_COAGULENT : SPELL_TOXIC_CATALYST);
+                summon->CastSpell(summon, me->GetHealth() > me->CountPctFromMaxHealth(35) ? SPELL_TOXIC_COAGULANT : SPELL_TOXIC_CATALYST);
                 summon->m_Events.AddEventAtOffset([summon]()
                 {
                     summon->RemoveAurasDueToSpell(SPELL_SHRINK);
                 }, 1s + 200ms);
-
-                if (me->GetHealthPct() <= 35.f)
-                {
-                    summon->m_Events.AddEventAtOffset([summon]()
-                    {
-                        summon->CastSpell(summon, SPELL_TOXIC_CATALYST_AOE);
-                    }, 2s + 400ms);
-                }
                 break;
             default:
                 break;
@@ -163,12 +165,12 @@ struct boss_lord_walden : public BossAI
             case POINT_TALK_INTRO_2:
                 Talk(SAY_INTRO);
                 me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_USE_STANDING);
-                events.ScheduleEvent(EVENT_CLEAR_EMOTE_STATE, 47s, PHASE_INTRO);
+                events.ScheduleEvent(EVENT_CLEAR_EMOTE_STATE, 47s, 0, PHASE_INTRO);
                 break;
             case POINT_TALK_INTRO_3:
                 Talk(SAY_INTRO);
                 me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_USE_STANDING);
-                events.ScheduleEvent(EVENT_CLEAR_EMOTE_STATE, 46s, PHASE_INTRO);
+                events.ScheduleEvent(EVENT_CLEAR_EMOTE_STATE, 46s, 0, PHASE_INTRO);
                 break;
             default:
                 break;
@@ -217,44 +219,78 @@ struct boss_lord_walden : public BossAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
         DoMeleeAttackIfReady();
     }
 };
 
-class spell_walden_toxic_coagulent : public AuraScript
+class spell_walden_toxic_coagulant_targets : public SpellScript
 {
     bool Validate(SpellInfo const* /*spellInfo*/) override
     {
         return ValidateSpellInfo({ SPELL_FULLY_COAGULATED });
     }
 
-    void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (GetStackAmount() == GetSpellInfo()->StackAmount)
+        targets.remove_if([](WorldObject* target)
         {
-            GetTarget()->CastSpell(GetTarget(), SPELL_FULLY_COAGULATED, true);
-            Remove();
+            return target->ToUnit() && target->ToUnit()->isMoving();
+        });
+    }
+
+    void CheckStacks()
+    {
+        // Resolve the stun after both aura effects have landed. Removing the first effect
+        // during application would allow the slow to create a fresh stack on the same hit.
+        if (Aura* aura = GetHitAura())
+        {
+            if (aura->GetStackAmount() == GetSpellInfo()->StackAmount)
+            {
+                Unit* target = GetHitUnit();
+                aura->Remove();
+                target->CastSpell(target, SPELL_FULLY_COAGULATED, true);
+            }
         }
     }
 
     void Register() override
     {
-        AfterEffectApply.Register(&spell_walden_toxic_coagulent::AfterApply, EFFECT_1, SPELL_AURA_PERIODIC_DAMAGE, AURA_EFFECT_HANDLE_REAL_OR_REAPPLY_MASK);
+        OnObjectAreaTargetSelect.Register(&spell_walden_toxic_coagulant_targets::FilterTargets, EFFECT_ALL, TARGET_UNIT_SRC_AREA_ENEMY);
+        AfterHit.Register(&spell_walden_toxic_coagulant_targets::CheckStacks);
     }
 };
 
-class spell_walden_conjure_poisonous_mixture : public SpellScript
+class spell_walden_toxic_coagulent : public AuraScript
 {
-    void FilterTargets(std::list<WorldObject*>& targets)
+    void OnApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
-        Trinity::Containers::RandomResize(targets, 1);
+        _lastPosition = GetTarget()->GetPosition();
+    }
+
+    void OnTick(AuraEffect const* /*aurEff*/)
+    {
+        Unit* target = GetTarget();
+        bool moved = target->isMoving() || target->GetExactDistSq(_lastPosition) > 0.01f;
+        _lastPosition = target->GetPosition();
+        if (moved)
+        {
+            PreventDefaultAction();
+            GetAura()->ModStackAmount(-1);
+        }
     }
 
     void Register() override
     {
-        OnObjectAreaTargetSelect.Register(&spell_walden_conjure_poisonous_mixture::FilterTargets, EFFECT_ALL, TARGET_UNIT_DEST_AREA_ENEMY);
+        AfterEffectApply.Register(&spell_walden_toxic_coagulent::OnApply, EFFECT_1, SPELL_AURA_PERIODIC_DAMAGE, AURA_EFFECT_HANDLE_REAL);
+        OnEffectPeriodic.Register(&spell_walden_toxic_coagulent::OnTick, EFFECT_1, SPELL_AURA_PERIODIC_DAMAGE);
     }
+
+private:
+    Position _lastPosition;
 };
 
 class spell_walden_ice_shards : public AuraScript
@@ -284,9 +320,28 @@ class spell_walden_conjure_mystery_toxin : public SpellScript
         dest.RelocateOffset({ 0.0f, 0.0f, 4.58f, 0.0f });
     }
 
-    void Register()
+    void Register() override
     {
         OnDestinationTargetSelect.Register(&spell_walden_conjure_mystery_toxin::SetDest, EFFECT_0, TARGET_DEST_CASTER);
+    }
+};
+
+// The cauldron's two-second trigger is a dummy. Check for new moving targets on each pulse.
+class spell_walden_toxic_catalyst_periodic : public AuraScript
+{
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ SPELL_TOXIC_CATALYST_AOE });
+    }
+
+    void OnPulse(AuraEffect const* aurEff)
+    {
+        GetTarget()->CastSpell(GetTarget(), SPELL_TOXIC_CATALYST_AOE, aurEff);
+    }
+
+    void Register() override
+    {
+        OnEffectPeriodic.Register(&spell_walden_toxic_catalyst_periodic::OnPulse, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
     }
 };
 
@@ -297,7 +352,7 @@ class spell_walden_toxic_catalyst : public SpellScript
         targets.remove_if([](WorldObject* obj)->bool
         {
             Unit* target = obj->ToUnit();
-            return target && !target->isMoving();
+            return target && (!target->isMoving() || target->HasAura(SPELL_TOXIC_CATALYST_AOE));
         });
     }
 
@@ -314,7 +369,8 @@ void AddSC_boss_lord_walden()
     using namespace ShadowfangKeep::LordWalden;
     RegisterShadowfangKeepCreatureAI(boss_lord_walden);
     RegisterSpellScript(spell_walden_toxic_coagulent);
-    RegisterSpellScript(spell_walden_conjure_poisonous_mixture);
+    RegisterSpellScript(spell_walden_toxic_coagulant_targets);
+    RegisterSpellScript(spell_walden_toxic_catalyst_periodic);
     RegisterSpellScript(spell_walden_ice_shards);
     RegisterSpellScript(spell_walden_conjure_mystery_toxin);
     RegisterSpellScript(spell_walden_toxic_catalyst);

@@ -4572,18 +4572,6 @@ void SpellMgr::LoadSpellInfoCorrections()
 
     // END OF HALLS OF ORIGINATION SPELLS
 
-    //
-    // SHADOWFANG KEEP SPELLS
-    //
-
-    // Toxic Coagulant
-    ApplySpellFix({ 93617 }, [](SpellInfo* spellInfo)
-    {
-        spellInfo->AuraInterruptFlags = SpellAuraInterruptFlags::Moving;
-    });
-
-    // END OF SHADOWFANG KEEP SPELLS
-
     // Threatening Gaze
     ApplySpellFix({ 24314 }, [](SpellInfo* spellInfo)
     {
