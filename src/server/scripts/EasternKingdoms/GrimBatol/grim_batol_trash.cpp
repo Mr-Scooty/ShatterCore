@@ -25,17 +25,12 @@
 #include "ScriptedCreature.h"
 #include "SmartAI.h"
 #include "Spell.h"
+#include "SpellMgr.h"
 #include "SpellAuraEffects.h"
 #include "SpellScript.h"
 
 namespace GrimBatol::Trash
 {
-template<class AI>
-AI* GetNormalAI(Creature* creature)
-{
-    return creature->GetMap()->IsHeroic() ? nullptr : GetGrimBatolAI<AI>(creature);
-}
-
 enum TwilightSpells
 {
     SPELL_BLAZING_TWILIGHT_SHIELD = 76314,
@@ -94,14 +89,14 @@ struct npc_gb_crimsonborne_seer : public ScriptedAI
         switch (_events.ExecuteEvent())
         {
             case EVENT_CORRUPTED_FLAME:
-                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 30.0f, true, true, -SPELL_CORRUPTED_FLAME))
+                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 30.0f, true, true, -int32(sSpellMgr->GetSpellIdForDifficulty(SPELL_CORRUPTED_FLAME, me))))
                     DoCast(target, SPELL_CORRUPTED_FLAME);
                 _events.Repeat(7s, 10s);
                 break;
             case EVENT_BLAZING_TWILIGHT_SHIELD:
                 if (Unit* ally = DoSelectLowestHpFriendly(40.0f))
                 {
-                    if (!ally->HasAura(SPELL_BLAZING_TWILIGHT_SHIELD) && DoCast(ally, SPELL_BLAZING_TWILIGHT_SHIELD) == SPELL_CAST_OK)
+                    if (!ally->HasAura(sSpellMgr->GetSpellIdForDifficulty(SPELL_BLAZING_TWILIGHT_SHIELD, me)) && DoCast(ally, SPELL_BLAZING_TWILIGHT_SHIELD) == SPELL_CAST_OK)
                     {
                         _events.Repeat(14s, 17s);
                         break;
@@ -127,7 +122,7 @@ struct npc_gb_azureborne_seer : public ScriptedAI
     {
         // Returning home restores the template auras, including the periodic reapplication.
         me->RemoveAurasDueToSpell(SPELL_TWISTED_ARCANE_PERIODIC);
-        me->RemoveAurasDueToSpell(SPELL_TWISTED_ARCANE);
+        me->RemoveAurasDueToSpell(sSpellMgr->GetSpellIdForDifficulty(SPELL_TWISTED_ARCANE, me));
     }
 
     void AttackStart(Unit* victim) override
@@ -259,7 +254,7 @@ struct npc_gb_twilight_war_mage : public ScriptedAI
 
         if (_polymorph <= 0ms)
         {
-            if (Unit* player = SelectTarget(SELECT_TARGET_RANDOM, 0, 30.0f, true, false, -SPELL_POLYMORPH))
+            if (Unit* player = SelectTarget(SELECT_TARGET_RANDOM, 0, 30.0f, true, false, -int32(sSpellMgr->GetSpellIdForDifficulty(SPELL_POLYMORPH, me))))
                 DoCast(player, SPELL_POLYMORPH);
             _polymorph = 16s;
         }
@@ -596,7 +591,7 @@ struct npc_gb_twilight_elementalist : public ScriptedAI
         {
             if (_fire)
             {
-                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 25.0f, true, true, -SPELL_FLAME_CONDUIT))
+                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 25.0f, true, true, -int32(sSpellMgr->GetSpellIdForDifficulty(SPELL_FLAME_CONDUIT, me))))
                     DoCast(target, SPELL_FLAME_CONDUIT);
                 _special = 15s;
             }
@@ -655,7 +650,7 @@ class spell_gb_electric_blast : public SpellScript
 
     void HandleDamage(SpellEffIndex /*effIndex*/)
     {
-        if (Aura const* charge = GetCaster()->GetAura(SPELL_OVERCHARGE))
+        if (Aura const* charge = GetCaster()->GetAura(sSpellMgr->GetSpellIdForDifficulty(SPELL_OVERCHARGE, GetCaster())))
             SetHitDamage(GetHitDamage() * charge->GetStackAmount());
     }
 
@@ -675,7 +670,7 @@ class spell_gb_water_shell : public AuraScript
     void AfterRemove(AuraEffect const* aurEff, AuraEffectHandleModes /*mode*/)
     {
         // Expiry, dispel and evade are not damage breaking the shell.
-        if (!GetTarget()->GetMap()->IsHeroic() && aurEff->GetAmount() == 0 && GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::ByEnemySpell))
+        if (aurEff->GetAmount() == 0 && GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::ByEnemySpell))
             GetTarget()->CastSpell(nullptr, SPELL_WATER_EXPLOSION, true);
     }
 
@@ -899,11 +894,6 @@ private:
 
 class spell_gb_absorb_earth : public AuraScript
 {
-    bool Load() override
-    {
-        return !GetUnitOwner()->GetMap()->IsHeroic();
-    }
-
     bool Validate(SpellInfo const* /*spell*/) override
     {
         return ValidateSpellInfo({ SPELL_RIDE_FLAMESEEKER, SPELL_SHRINK_EARTH, SPELL_JAGGED_ROCK_SHIELD });
@@ -941,11 +931,6 @@ class spell_gb_absorb_earth : public AuraScript
 
 class spell_gb_jagged_rock_shield : public AuraScript
 {
-    bool Load() override
-    {
-        return !GetUnitOwner()->GetMap()->IsHeroic();
-    }
-
     bool Validate(SpellInfo const* /*spell*/) override
     {
         return ValidateSpellInfo({ SPELL_JAGGED_ROCKS });
@@ -1055,20 +1040,21 @@ private:
 
 void AddSC_grim_batol_trash()
 {
+    using namespace GrimBatol;
     using namespace GrimBatol::Trash;
 
-    RegisterCreatureAIWithFactory(npc_gb_crimsonborne_seer, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_gb_azureborne_seer, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_gb_twilight_shadow_weaver, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_gb_twilight_war_mage, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_gb_twilight_soldier, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_gb_dragonspawn_warlord, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_gb_twilight_wyrmcaller, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_gb_twilight_drake, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_gb_earthshaper_stormbreaker, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_gb_twilight_elementalist, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_gb_ascended, GetNormalAI);
-    RegisterCreatureAIWithFactory(npc_gb_faceless_corruptor, GetNormalAI);
+    RegisterGrimBatolCreatureAI(npc_gb_crimsonborne_seer);
+    RegisterGrimBatolCreatureAI(npc_gb_azureborne_seer);
+    RegisterGrimBatolCreatureAI(npc_gb_twilight_shadow_weaver);
+    RegisterGrimBatolCreatureAI(npc_gb_twilight_war_mage);
+    RegisterGrimBatolCreatureAI(npc_gb_twilight_soldier);
+    RegisterGrimBatolCreatureAI(npc_gb_dragonspawn_warlord);
+    RegisterGrimBatolCreatureAI(npc_gb_twilight_wyrmcaller);
+    RegisterGrimBatolCreatureAI(npc_gb_twilight_drake);
+    RegisterGrimBatolCreatureAI(npc_gb_earthshaper_stormbreaker);
+    RegisterGrimBatolCreatureAI(npc_gb_twilight_elementalist);
+    RegisterGrimBatolCreatureAI(npc_gb_ascended);
+    RegisterGrimBatolCreatureAI(npc_gb_faceless_corruptor);
     RegisterSpellScript(spell_gb_warped_twilight);
     RegisterSpellScript(spell_gb_meat_grinder);
     RegisterSpellScript(spell_gb_flame_conduit);
