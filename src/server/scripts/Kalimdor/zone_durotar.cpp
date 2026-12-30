@@ -1538,6 +1538,212 @@ struct npc_wayward_plainstrider : public ScriptedAI
 private:
     bool _fleeing = false;
 };
+
+enum ThunderRidge
+{
+    QUEST_THUNDER_DOWN_UNDER = 25236,
+    QUEST_FIZZLED            = 25260,
+    ITEM_MAGEWEAVE_TETHER    = 52574,
+    ITEM_FIZZLES_ORB         = 52580,
+    SPELL_REMOVE_HAND        = 74024,
+    SPELL_ATTACH_TETHER      = 73945,
+    SPELL_LIFT_LIZARD        = 73951,
+    SPELL_DISCHARGE          = 73958,
+    NPC_LABORER              = 39465
+};
+
+struct npc_fizzle_darkclaw : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    bool GossipSelect(Player* player, uint32 menu, uint32 option) override
+    {
+        if (menu != 11239)
+            return false; // Let the core follow the first page's ActionMenuID.
+
+        CloseGossipMenuFor(player);
+        if (option == 0 && player->GetQuestStatus(QUEST_FIZZLED) == QUEST_STATUS_INCOMPLETE &&
+            !player->HasItemCount(ITEM_FIZZLES_ORB))
+            player->CastSpell(player, SPELL_REMOVE_HAND, true);
+        return true;
+    }
+};
+
+struct npc_drowned_thunder_lizard : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void JustAppeared() override
+    {
+        _lifted = false;
+        _timer = urand(4000, 7000);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_lifted)
+            return;
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+
+        _timer = urand(8000, 12000);
+        me->CastSpell(me, SPELL_DISCHARGE, true);
+    }
+
+    void OnSpellClick(Unit* clicker, bool& result) override
+    {
+        Player* player = clicker->ToPlayer();
+        if (!result || _lifted || !player || !player->IsWithinDistInMap(me, 6.0f) || player->HasUnitState(UNIT_STATE_STUNNED) ||
+            player->GetQuestStatus(QUEST_THUNDER_DOWN_UNDER) != QUEST_STATUS_INCOMPLETE ||
+            !player->HasItemCount(ITEM_MAGEWEAVE_TETHER))
+            return;
+
+        _lifted = true;
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        player->CastSpell(player, SPELL_ATTACH_TETHER, true);
+        if (Creature* laborer = me->FindNearestCreature(NPC_LABORER, 8.0f))
+        {
+            Position shore = me->GetPosition();
+            shore.m_positionZ += 25.0f;
+            laborer->SetDisableGravity(true);
+            laborer->NearTeleportTo(shore);
+            laborer->CastSpell(me, SPELL_LIFT_LIZARD, true);
+            laborer->DespawnOrUnsummon(6s);
+        }
+        me->SetDisableGravity(true);
+        me->GetMotionMaster()->MovePoint(1, me->GetPositionX(), me->GetPositionY(), me->GetPositionZ() + 24.0f, false, 5.0f);
+        me->DespawnOrUnsummon(5s, 20s);
+    }
+
+private:
+    uint32 _timer = 0;
+    bool _lifted = false;
+};
+
+enum DeadeyeShore
+{
+    NPC_GHISLANIA           = 39351,
+    NPC_GAUR_ICEHORN        = 39352,
+    NPC_GRISWOLD_HANNISTON  = 39353,
+    SPELL_STATIC_BURST      = 76429,
+    SPELL_CHAIN_LIGHTNING   = 79913,
+    SPELL_TAUNKA_RAGE       = 76423,
+    SPELL_FLURRY_OF_CLAWS   = 76490
+};
+
+struct npc_deadeye_gladiator : public ScriptedAI
+{
+    using ScriptedAI::ScriptedAI;
+
+    uint32 ChallengeQuest() const
+    {
+        switch (me->GetEntry())
+        {
+            case NPC_GHISLANIA: return 25257;
+            case NPC_GRISWOLD_HANNISTON: return 25258;
+            default: return 25259;
+        }
+    }
+
+    void Reset() override
+    {
+        _challenger.Clear();
+        _enraged = false;
+        _scheduler.CancelAll();
+        me->RestoreFaction();
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+        me->SetImmuneToAll(true);
+        me->SetFullHealth();
+    }
+
+    bool GossipSelect(Player* player, uint32 menu, uint32 option) override
+    {
+        if (menu != me->GetCreatureTemplate()->GossipMenuId || option != 0)
+            return false;
+        CloseGossipMenuFor(player);
+        if (!_challenger.IsEmpty() || player->GetQuestStatus(ChallengeQuest()) != QUEST_STATUS_INCOMPLETE)
+            return true;
+
+        _challenger = player->GetGUID();
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+        me->SetFaction(14);
+        me->SetImmuneToAll(false);
+        AttackStart(player);
+        switch (me->GetEntry())
+        {
+            case NPC_GHISLANIA:
+                _scheduler.Schedule(1s, [this](TaskContext context)
+                {
+                    DoCastVictim(SPELL_STATIC_BURST);
+                    context.Repeat(4s);
+                });
+                _scheduler.Schedule(5s, [this](TaskContext context)
+                {
+                    DoCastVictim(SPELL_CHAIN_LIGHTNING);
+                    context.Repeat(10s);
+                });
+                break;
+            case NPC_GRISWOLD_HANNISTON:
+                Talk(0, player);
+                _scheduler.Schedule(5s, 8s, [this](TaskContext context)
+                {
+                    DoCastSelf(SPELL_FLURRY_OF_CLAWS);
+                    context.Repeat(10s);
+                });
+                break;
+        }
+        return true;
+    }
+
+    void DamageTaken(Unit* attacker, uint32& damage) override
+    {
+        Player* player = attacker ? attacker->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+        if (!player || player->GetGUID() != _challenger)
+        {
+            damage = 0;
+            return;
+        }
+
+        if (me->HealthBelowPctDamaged(10, damage))
+        {
+            damage = 0;
+            player->KilledMonsterCredit(me->GetEntry());
+            me->HandleEmoteCommand(EMOTE_ONESHOT_BEG);
+            EnterEvadeMode(EVADE_REASON_OTHER);
+        }
+        else if (!_enraged && me->GetEntry() == NPC_GAUR_ICEHORN && me->HealthBelowPctDamaged(30, damage))
+        {
+            _enraged = true;
+            Talk(0);
+            DoCastSelf(SPELL_TAUNKA_RAGE, true);
+        }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_challenger.IsEmpty())
+            return;
+
+        Player* player = ObjectAccessor::GetPlayer(*me, _challenger);
+        if (!player || !player->IsAlive() || !me->IsWithinDistInMap(player, 45.0f) ||
+            player->GetQuestStatus(ChallengeQuest()) != QUEST_STATUS_INCOMPLETE || !me->IsInCombat())
+        {
+            EnterEvadeMode(EVADE_REASON_NO_HOSTILES);
+            return;
+        }
+        _scheduler.Update(diff);
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    ObjectGuid _challenger;
+    TaskScheduler _scheduler;
+    bool _enraged = false;
+};
 }
 
 void AddSC_durotar()
@@ -1545,6 +1751,9 @@ void AddSC_durotar()
     using namespace Durotar;
     new spell_voodoo();
     RegisterSpellScript(spell_zuni_lvl_1_trigger_aura);
+    RegisterCreatureAI(npc_fizzle_darkclaw);
+    RegisterCreatureAI(npc_drowned_thunder_lizard);
+    RegisterCreatureAI(npc_deadeye_gladiator);
     RegisterSpellScript(spell_thonks_spyglass);
     RegisterCreatureAI(npc_watershed_telescope);
     RegisterCreatureAI(npc_thonk);
