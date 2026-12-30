@@ -155,8 +155,7 @@ struct npc_twilight_flame_caller : public ScriptedAI
     {
         _events.Reset();
         _combatPhase = true;
-        if (!IsHeroic())
-            me->CastStop();
+        me->CastStop();
         _events.ScheduleEvent(EVENT_BLAST_WAVE, urand(8000, 10000));
         _events.ScheduleEvent(EVENT_CALL_FLAMES, urand(10000, 14000));
     }
@@ -185,7 +184,7 @@ struct npc_twilight_flame_caller : public ScriptedAI
             return;
         }
 
-        if (!UpdateVictim() || (!IsHeroic() && me->HasUnitState(UNIT_STATE_CASTING)))
+        if (!UpdateVictim() || me->HasUnitState(UNIT_STATE_CASTING))
             return;
 
         while (uint32 eventId = _events.ExecuteEvent())
@@ -283,7 +282,7 @@ struct npc_twilight_torturer : public ScriptedAI
             return;
         }
 
-        if (!UpdateVictim() || (!IsHeroic() && me->HasUnitState(UNIT_STATE_CASTING)))
+        if (!UpdateVictim() || me->HasUnitState(UNIT_STATE_CASTING))
             return;
 
         while (uint32 eventId = _events.ExecuteEvent())
@@ -291,13 +290,11 @@ struct npc_twilight_torturer : public ScriptedAI
             switch (eventId)
             {
                 case EVENT_RED_HOT_POKER:
-                    DoCast(IsHeroic() ? me : me->GetVictim(), SPELL_RED_HOT_POKER);
+                    DoCastVictim(SPELL_RED_HOT_POKER);
                     _events.ScheduleEvent(EVENT_RED_HOT_POKER, 16000, 20000);
                     break;
                 case EVENT_SHACKLES:
-                    if (IsHeroic())
-                        DoCastSelf(SPELL_SHACKLES);
-                    else if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 30.0f, true, false))
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 30.0f, true, false))
                         DoCast(target, SPELL_SHACKLES);
                     else
                         DoCastVictim(SPELL_SHACKLES);
@@ -356,7 +353,7 @@ struct npc_twilight_sadist : public ScriptedAI
         _events.ScheduleEvent(EVENT_INFLICT_PAIN_TS, 9000);
         _events.ScheduleEvent(EVENT_HEART_SEEKER_BLADE, 13000);
         _events.ScheduleEvent(EVENT_SHORT_THROW, 17000);
-        _events.ScheduleEvent(EVENT_SINISTER_STRIKE, IsHeroic() ? 17s : 4s);
+        _events.ScheduleEvent(EVENT_SINISTER_STRIKE, 4s);
     }
 
     void UpdateAI(uint32 diff) override
@@ -380,62 +377,35 @@ struct npc_twilight_sadist : public ScriptedAI
             return;
         }
 
-        if (!UpdateVictim() || (!IsHeroic() && me->HasUnitState(UNIT_STATE_CASTING)))
+        if (!UpdateVictim() || me->HasUnitState(UNIT_STATE_CASTING))
             return;
 
-        if (!IsHeroic())
+        while (!me->HasUnitState(UNIT_STATE_CASTING))
         {
-            while (!me->HasUnitState(UNIT_STATE_CASTING))
-            {
-                uint32 eventId = _events.ExecuteEvent();
-                if (!eventId)
-                    break;
+            uint32 eventId = _events.ExecuteEvent();
+            if (!eventId)
+                break;
 
-                switch (eventId)
-                {
-                    case EVENT_INFLICT_PAIN_TS:
-                        DoCastVictim(SPELL_INFLICT_PAIN_1);
-                        _events.Repeat(16s, 20s);
-                        break;
-                    case EVENT_HEART_SEEKER_BLADE:
-                    case EVENT_SHORT_THROW:
-                    {
-                        uint32 const spell = eventId == EVENT_SHORT_THROW ? SPELL_SHORT_THROW : SPELL_HEART_SEEKER_BLADE;
-                        SpellTargetSelector const inRange(me, spell);
-                        if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, [&inRange](Unit const* unit)
-                            { return unit->IsPlayer() && inRange(unit); }))
-                            DoCast(target, spell);
-                        _events.Repeat(12s, 15s);
-                        break;
-                    }
-                    case EVENT_SINISTER_STRIKE:
-                        DoCastVictim(SPELL_SINISTER_STRIKE);
-                        _events.Repeat(5s, 8s);
-                        break;
-                    default:
-                        break;
-                }
-            }
-
-            DoMeleeAttackIfReady();
-            return;
-        }
-
-        while (uint32 eventId = _events.ExecuteEvent())
-        {
             switch (eventId)
             {
-                case EVENT_RED_HOT_POKER:
-                    DoCast(me, SPELL_RED_HOT_POKER);
-                    _events.ScheduleEvent(EVENT_RED_HOT_POKER, 16000, 20000);
+                case EVENT_INFLICT_PAIN_TS:
+                    DoCastVictim(SPELL_INFLICT_PAIN_1);
+                    _events.Repeat(16s, 20s);
                     break;
-                case EVENT_SHACKLES:
-                    DoCast(me, SPELL_SHACKLES);
-                    _events.ScheduleEvent(EVENT_SHACKLES, 12000, 15000);
+                case EVENT_HEART_SEEKER_BLADE:
+                case EVENT_SHORT_THROW:
+                {
+                    uint32 const spell = eventId == EVENT_SHORT_THROW ? SPELL_SHORT_THROW : SPELL_HEART_SEEKER_BLADE;
+                    SpellTargetSelector const inRange(me, spell);
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, [&inRange](Unit const* unit)
+                        { return unit->IsPlayer() && inRange(unit); }))
+                        DoCast(target, spell);
+                    _events.Repeat(12s, 15s);
                     break;
-                case EVENT_WILD_BEATDOWN:
-                    DoCast(me, SPELL_WILD_BEATDOWN);
-                    _events.ScheduleEvent(EVENT_WILD_BEATDOWN, 12000, 15000);
+                }
+                case EVENT_SINISTER_STRIKE:
+                    DoCastVictim(SPELL_SINISTER_STRIKE);
+                    _events.Repeat(5s, 8s);
                     break;
                 default:
                     break;
@@ -491,11 +461,11 @@ struct npc_mad_prisoner : public ScriptedAI
             switch (eventId)
             {
                 case EVENT_HEAD_CRACK:
-                    DoCast(IsHeroic() ? me : me->GetVictim(), SPELL_HEAD_CRACK);
+                    DoCastVictim(SPELL_HEAD_CRACK);
                     _events.ScheduleEvent(EVENT_HEAD_CRACK, 16000, 20000);
                     break;
                 case EVENT_INFECTED_WOUND:
-                    DoCast(IsHeroic() ? me : me->GetVictim(), SPELL_INFECTED_WOUND);
+                    DoCastVictim(SPELL_INFECTED_WOUND);
                     _events.ScheduleEvent(EVENT_INFECTED_WOUND, 12000, 15000);
                     break;
                 case EVENT_ENRAGE:
@@ -531,36 +501,22 @@ struct npc_crazed_mage : public ScriptedAI
 
     enum Events
     {
-        EVENT_HEAD_CRACK2 = 1,
-        EVENT_INFECTED_WOUND2,
-        EVENT_ENRAGE2,
-        EVENT_FROSTBOLT,
+        EVENT_FROSTBOLT = 1,
         EVENT_FROST_NOVA,
         EVENT_ICY_VEINS
     };
 
     void AttackStart(Unit* target) override
     {
-        if (IsHeroic())
-            ScriptedAI::AttackStart(target);
-        else
-            AttackStartCaster(target, 20.0f);
+        AttackStartCaster(target, 20.0f);
     }
 
     void JustEngagedWith(Unit* /*who*/) override
     {
         _events.Reset();
-        if (!IsHeroic())
-        {
-            _events.ScheduleEvent(EVENT_FROSTBOLT, 1ms);
-            _events.ScheduleEvent(EVENT_FROST_NOVA, 6s, 9s);
-            _events.ScheduleEvent(EVENT_ICY_VEINS, 11s, 14s);
-            return;
-        }
-
-        _events.ScheduleEvent(EVENT_HEAD_CRACK2, 9000);
-        _events.ScheduleEvent(EVENT_INFECTED_WOUND2, 13000);
-        _events.ScheduleEvent(EVENT_ENRAGE2, 17000);
+        _events.ScheduleEvent(EVENT_FROSTBOLT, 1ms);
+        _events.ScheduleEvent(EVENT_FROST_NOVA, 6s, 9s);
+        _events.ScheduleEvent(EVENT_ICY_VEINS, 11s, 14s);
     }
 
     void UpdateAI(uint32 diff) override
@@ -570,7 +526,7 @@ struct npc_crazed_mage : public ScriptedAI
 
         _events.Update(diff);
 
-        if (!IsHeroic() && me->HasUnitState(UNIT_STATE_CASTING))
+        if (me->HasUnitState(UNIT_STATE_CASTING))
             return;
 
         while (uint32 eventId = _events.ExecuteEvent())
@@ -589,18 +545,6 @@ struct npc_crazed_mage : public ScriptedAI
                     DoCastSelf(SPELL_ICY_VEINS);
                     _events.Repeat(25s, 30s);
                     return;
-                case EVENT_HEAD_CRACK2:
-                    DoCast(me, SPELL_HEAD_CRACK);
-                    _events.ScheduleEvent(EVENT_HEAD_CRACK2, 16000, 20000);
-                    break;
-                case EVENT_INFECTED_WOUND2:
-                    DoCast(me, SPELL_INFECTED_WOUND);
-                    _events.ScheduleEvent(EVENT_INFECTED_WOUND2, 12000, 15000);
-                    break;
-                case EVENT_ENRAGE2:
-                    DoCast(me, SPELL_ENRAGE);
-                    _events.ScheduleEvent(EVENT_ENRAGE2, 12000, 15000);
-                    break;
                 default:
                     break;
             }
@@ -809,11 +753,10 @@ class spell_brc_burning_heat : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (!GetCaster()->GetMap()->IsHeroic())
-            targets.remove_if([](WorldObject* obj)
-            {
-                return obj->GetEntry() != NPC_QUICKSILVER && obj->GetEntry() != NPC_MOLTEN_QUICKSILVER;
-            });
+        targets.remove_if([](WorldObject* obj)
+        {
+            return obj->GetEntry() != NPC_QUICKSILVER && obj->GetEntry() != NPC_MOLTEN_QUICKSILVER;
+        });
     }
 
     void Register() override
@@ -826,7 +769,7 @@ class spell_brc_heart_seeker_blade : public SpellScript
 {
     void HandleHit()
     {
-        if (!GetCaster()->GetMap()->IsHeroic() && GetHitUnit()->HealthAbovePct(75))
+        if (GetHitUnit()->HealthAbovePct(75))
             SetHitDamage(GetHitDamage() * 3);
     }
 
@@ -846,9 +789,9 @@ class spell_brc_shadow_prison : public AuraScript
     void HandleTick(AuraEffect const* effect)
     {
         Unit* target = GetTarget();
-        if (!target->GetMap()->IsHeroic() && target->isMoving())
+        if (target->isMoving())
         {
-            _damage += effect->GetAmount();
+            _damage += _damage ? GetSpellInfo()->Effects[EFFECT_1].CalcValue() : effect->GetAmount();
             target->CastSpell(target, SPELL_SHADOW_PRISON_DAMAGE, CastSpellExtraArgs(effect).AddSpellBP0(_damage));
         }
     }
@@ -883,7 +826,6 @@ enum RazTheCrazed
     SPELL_FURIOUS_SWIPE_DUMMY           = 80340,
     SPELL_FURIOUS_RAGE                  = 80218,
     SPELL_STOP_HEART                    = 82393,
-    SPELL_INSTAKILL_SELF                = 29878,
 
     EVENT_SAY_SMASH                     = 1,
     EVENT_START_ESCORT_PATH,
@@ -899,7 +841,12 @@ enum RazTheCrazed
 
 Position const RazPathRomogg[] =
 {
-    { 208.311f,  946.102f,  191.0072f },
+    // Sweep the northern patrol and both prison groups first.
+    { 211.0f,    937.0f,    191.1f    },
+    { 250.6f,    991.2f,    191.0f    },
+    { 219.5f,    978.3f,    191.0f    },
+    { 186.0f,    958.0f,    190.9f    },
+    { 199.0f,    913.0f,    191.0f    },
     { 216.6545f, 913.2952f, 190.9795f },
     { 230.5486f, 910.7917f, 191.057f  },
     { 242.2326f, 905.5382f, 190.97f   },
@@ -909,7 +856,7 @@ Position const RazPathRomogg[] =
     { 314.5087f, 949.7239f, 191.1788f },
     { 345.4254f, 948.5174f, 190.9669f },
     { 375.7309f, 949.0417f, 192.2794f },
-    { 398.0313f, 945.6302f, 193.3367f },
+    { 406.0f,    949.0f,    194.0f    }, // Last zealot before the leap
     { 470.9601f, 905.092f,  165.8345f }
 };
 
@@ -947,8 +894,7 @@ struct npc_raz_the_crazed : public EscortAI
         }
         else if (_instance->GetData(DATA_RAZ_LAST_AREA_INDEX) == RAZ_AREA_INDEX_CORLA)
         {
-            if (!IsHeroic())
-                me->setActive(true);
+            me->setActive(true);
             _events.ScheduleEvent(EVENT_LEAP_FROM_LEDGE, 2s);
             BuildCorlaPath();
         }
@@ -969,8 +915,7 @@ struct npc_raz_the_crazed : public EscortAI
     {
         if (action == ACTION_BREAK_OUT_OF_PRISON)
         {
-            if (!IsHeroic())
-                me->setActive(true);
+            me->setActive(true);
             me->RemoveAurasDueToSpell(SPELL_HIGH_SECURITY_SHADOW_PRISON);
             me->SetDisableGravity(false);
             me->SetHover(false);
@@ -984,8 +929,7 @@ struct npc_raz_the_crazed : public EscortAI
     {
         if (spell->Id == SPELL_STOP_HEART)
         {
-            if (!IsHeroic())
-                me->RemoveAurasDueToSpell(SPELL_AGGRO_NEARBY_TARGETS);
+            me->RemoveAurasDueToSpell(SPELL_AGGRO_NEARBY_TARGETS);
 
             _events.ScheduleEvent(EVENT_KILL_RAZ, 4s);
         }
@@ -993,25 +937,8 @@ struct npc_raz_the_crazed : public EscortAI
 
     void BuildRomoggPath()
     {
-        // Sweep the northern patrol route and the two prison groups
-        // before joining the original path across the first bridge.
-        if (!IsHeroic())
-        {
-            AddWaypoint(0, 211.0f, 937.0f, 191.1f);
-            AddWaypoint(12, 250.6f, 991.2f, 191.0f);
-            AddWaypoint(13, 219.5f, 978.3f, 191.0f);
-            AddWaypoint(14, 186.0f, 958.0f, 190.9f);
-            AddWaypoint(15, 199.0f, 913.0f, 191.0f);
-        }
-
-        for (uint32 i = IsHeroic() ? 0 : 1; i < std::size(RazPathRomogg); ++i)
-        {
-            // Reach the far zealot before turning to jump off the side.
-            if (i == 10 && !IsHeroic())
-                AddWaypoint(i, 406.0f, 949.0f, 194.0f);
-            else
-                AddWaypoint(i, RazPathRomogg[i].GetPositionX(), RazPathRomogg[i].GetPositionY(), RazPathRomogg[i].GetPositionZ());
-        }
+        for (uint32 i = 0; i < std::size(RazPathRomogg); ++i)
+            AddWaypoint(i, RazPathRomogg[i].GetPositionX(), RazPathRomogg[i].GetPositionY(), RazPathRomogg[i].GetPositionZ());
     }
 
     void BuildCorlaPath()
@@ -1022,12 +949,10 @@ struct npc_raz_the_crazed : public EscortAI
 
     void WaypointReached(uint32 id, uint32 /*pathId*/) override
     {
-        if (id == 10 && _instance->GetData(DATA_RAZ_LAST_AREA_INDEX) == RAZ_AREA_INDEX_ROMOGG)
+        if (id == std::size(RazPathRomogg) - 2 && _instance->GetData(DATA_RAZ_LAST_AREA_INDEX) == RAZ_AREA_INDEX_ROMOGG)
         {
             SetEscortPaused(true);
             _events.ScheduleEvent(EVENT_FACE_TO_THE_SIDE, 1s);
-            if (IsHeroic())
-                me->DespawnOrUnsummon(12s);
         }
         else if (id == 1 && _instance->GetData(DATA_RAZ_LAST_AREA_INDEX) == RAZ_AREA_INDEX_CORLA)
             _events.ScheduleEvent(EVENT_LEAP_OVER_BORER_PACKS, 1s);
@@ -1061,7 +986,7 @@ struct npc_raz_the_crazed : public EscortAI
                 case EVENT_FACE_TO_THE_SIDE:
                     // His proximity aura can miss the last zealot between
                     // pulses. Finish the fight before committing to the jump.
-                    if (!IsHeroic() && !me->IsEngaged())
+                    if (!me->IsEngaged())
                         if (Creature* zealot = me->FindNearestCreature(NPC_EVOLVED_TWILIGHT_ZEALOT, 20.0f))
                             AttackStart(zealot);
 
@@ -1077,8 +1002,7 @@ struct npc_raz_the_crazed : public EscortAI
                     if (!me->IsEngaged())
                     {
                         DoCastSelf(SPELL_LEAP_FROM_BRIDGE);
-                        if (!IsHeroic())
-                            me->DespawnOrUnsummon(10s);
+                        me->DespawnOrUnsummon(10s);
                         _events.ScheduleEvent(EVENT_RESUME_ESCORT, 500ms);
                     }
                     else
@@ -1099,8 +1023,7 @@ struct npc_raz_the_crazed : public EscortAI
                 case EVENT_LEAP_AT_OBSIDIUS:
                     Talk(SAY_SMASH);
                     DoCastSelf(SPELL_LEAP_AT_OBSIDIUS);
-                    if (!IsHeroic())
-                        _events.ScheduleEvent(EVENT_ENGAGE_WARDENS, 3s);
+                    _events.ScheduleEvent(EVENT_ENGAGE_WARDENS, 3s);
                     break;
                 case EVENT_ENGAGE_WARDENS:
                     // The far side of the formation can load after the
@@ -1116,10 +1039,7 @@ struct npc_raz_the_crazed : public EscortAI
                     }
                     break;
                 case EVENT_KILL_RAZ:
-                    if (IsHeroic())
-                        DoCastSelf(SPELL_INSTAKILL_SELF);
-                    else
-                        me->KillSelf();
+                    me->KillSelf();
                     break;
                 default:
                     break;
@@ -1150,26 +1070,19 @@ class spell_brc_furious_swipe_dummy : public SpellScript
             // Furious Swipe stuns Raz for a second. Pause the current
             // waypoint before the stun stops its spline, so the escort
             // resumes that leg even when the victim dies on the first hit.
-            if (!caster->GetMap()->IsHeroic() && caster->GetMotionMaster()->GetCurrentMovementGeneratorType() == WAYPOINT_MOTION_TYPE)
+            if (caster->GetMotionMaster()->GetCurrentMovementGeneratorType() == WAYPOINT_MOTION_TYPE)
                 caster->PauseMovement(1000, MOTION_SLOT_IDLE);
 
             caster->SetFacingTo(caster->GetAngle(GetHitUnit()));
             caster->SetOrientationTowards(GetHitUnit()); // Update orientation immediately
-            if (caster->GetMap()->IsHeroic())
-            {
-                caster->CastSpell(nullptr, SPELL_FURIOUS_SWIPE);
-                caster->CastSpell(nullptr, SPELL_FURIOUS_SWIPE);
-            }
-            else
-            {
-                // The swipe selector includes combat reach. Casters and
-                // drakonids can be selected beyond the 12-yard cone, so
-                // Raz would repeatedly stun himself without hitting them.
-                CastSpellExtraArgs args(TRIGGERED_NONE);
-                if (caster->GetExactDist2d(GetHitUnit()) > 12.0f || GetHitUnit()->GetEntry() == NPC_TWILIGHT_ELEMENT_WARDEN)
-                    args.AddSpellMod(SPELLVALUE_RADIUS_MOD, 12500); // 12 -> 15 yards
-                caster->CastSpell(nullptr, SPELL_FURIOUS_SWIPE, args);
-            }
+
+            // The swipe selector includes combat reach. Casters and
+            // drakonids can be selected beyond the 12-yard cone, so
+            // Raz would repeatedly stun himself without hitting them.
+            CastSpellExtraArgs args(TRIGGERED_NONE);
+            if (caster->GetExactDist2d(GetHitUnit()) > 12.0f || GetHitUnit()->GetEntry() == NPC_TWILIGHT_ELEMENT_WARDEN)
+                args.AddSpellMod(SPELLVALUE_RADIUS_MOD, 12500); // 12 -> 15 yards
+            caster->CastSpell(nullptr, SPELL_FURIOUS_SWIPE, args);
         }
     }
 
@@ -1244,12 +1157,7 @@ class at_raz_obsidius_event : public AreaTriggerScript
 
                 // A party can miss the earlier ledge trigger, or return
                 // after an unload partway through the warden fight.
-                if (player->GetMap()->IsHeroic())
-                {
-                    if (instance->GetData(DATA_RAZ_LAST_AREA_INDEX) != RAZ_AREA_INDEX_CORLA)
-                        return true;
-                }
-                else if (instance->GetBossState(DATA_ROMOGG_BONECRUSHER) != DONE || instance->GetData(DATA_OBSIDIUS_WARDENS_DEFEATED))
+                if (instance->GetBossState(DATA_ROMOGG_BONECRUSHER) != DONE || instance->GetData(DATA_OBSIDIUS_WARDENS_DEFEATED))
                     return true;
 
                 instance->SetData(DATA_RAZ_LAST_AREA_INDEX, RAZ_AREA_INDEX_OBSIDIUS);
@@ -1302,9 +1210,9 @@ void AddSC_blackrock_caverns()
     RegisterBlackrockCavernsCreatureAI(npc_twilight_sadist);
     RegisterBlackrockCavernsCreatureAI(npc_mad_prisoner);
     RegisterBlackrockCavernsCreatureAI(npc_crazed_mage);
-    RegisterNormalBlackrockCavernsCreatureAI(npc_brc_twilight_zealot);
-    RegisterNormalBlackrockCavernsCreatureAI(npc_brc_incendiary_spark);
-    RegisterNormalBlackrockCavernsCreatureAI(npc_brc_quicksilver);
+    RegisterBlackrockCavernsCreatureAI(npc_brc_twilight_zealot);
+    RegisterBlackrockCavernsCreatureAI(npc_brc_incendiary_spark);
+    RegisterBlackrockCavernsCreatureAI(npc_brc_quicksilver);
     RegisterBlackrockCavernsCreatureAI(npc_raz_the_crazed);
     RegisterSpellScript(spell_brc_burning_heat);
     RegisterSpellScript(spell_brc_heart_seeker_blade);

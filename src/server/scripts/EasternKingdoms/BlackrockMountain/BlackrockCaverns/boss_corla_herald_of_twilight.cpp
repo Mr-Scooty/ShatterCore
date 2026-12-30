@@ -45,7 +45,7 @@ enum Spells
     // Corla
     SPELL_EVOLUTION                             = 75610,
     SPELL_DRAIN_ESSENSE                         = 75645,
-    SPELL_AURA_OF_ACCELERATION                  = 87376,
+    SPELL_AURA_OF_ACCELERATION                  = 75817,
     SPELL_TWILIGHT_EVOLUTION                    = 75732,
     SPELL_WEAR_CHRISTMAS_HAT_RED_SELF_DND       = 61400,
 
@@ -134,7 +134,7 @@ struct TwilightDrakonidSpells
     void Update(UnitAI& ai, Unit* owner, uint32 diff)
     {
         _events.Update(diff);
-        while (owner->GetMap()->IsHeroic() || !owner->HasUnitState(UNIT_STATE_CASTING))
+        while (!owner->HasUnitState(UNIT_STATE_CASTING))
         {
             uint32 eventId = _events.ExecuteEvent();
             if (!eventId)
@@ -228,10 +228,12 @@ private:
 
 struct boss_corla_herald_of_twilight : public BossAI
 {
-    boss_corla_herald_of_twilight(Creature* creature) : BossAI(creature, DATA_CORLA_HERALD_OF_TWILIGHT), _killedZealots(0) { }
+    boss_corla_herald_of_twilight(Creature* creature) : BossAI(creature, DATA_CORLA_HERALD_OF_TWILIGHT) { }
 
-    void JustAppeared() override
+    void Reset() override
     {
+        _Reset();
+        _killedZealots = 0;
         events.SetPhase(PHASE_OUT_OF_COMBAT);
         events.ScheduleEvent(EVENT_DRAIN_ESSENSE, 1ms, 0, PHASE_OUT_OF_COMBAT);
 
@@ -251,7 +253,7 @@ struct boss_corla_herald_of_twilight : public BossAI
         DoCastSelf(SPELL_AURA_OF_ACCELERATION);
 
         events.SetPhase(PHASE_IN_COMBAT);
-        events.ScheduleEvent(EVENT_DARK_COMMAND, IsHeroic() ? 24s : 22s, 0, PHASE_IN_COMBAT);
+        events.ScheduleEvent(EVENT_DARK_COMMAND, 22s, 0, PHASE_IN_COMBAT);
 
         for (ObjectGuid guid : summons)
             if (Creature* zealot = ObjectAccessor::GetCreature(*me, guid))
@@ -261,9 +263,6 @@ struct boss_corla_herald_of_twilight : public BossAI
 
     PlayerAI* GetAIForCharmedPlayer(Player* player) override
     {
-        if (IsHeroic())
-            return nullptr;
-
         return new TwilightDrakonidPlayerAI(player);
     }
 
@@ -296,9 +295,10 @@ struct boss_corla_herald_of_twilight : public BossAI
             me->MakeInterruptable(false);
     }
 
-    void SummonedCreatureDies(Creature* /*summon*/, Unit* /*killer*/) override
+    void SummonedCreatureDies(Creature* summon, Unit* /*killer*/) override
     {
-        _killedZealots++;
+        if (summon->GetEntry() == NPC_EVOLVED_TWILIGHT_ZEALOT)
+            ++_killedZealots;
     }
 
     uint32 GetData(uint32 type) const override
@@ -340,10 +340,7 @@ struct boss_corla_herald_of_twilight : public BossAI
                         me->MakeInterruptable(true);
                         DoCast(target, SPELL_DARK_COMMAND);
                     }
-                    if (IsHeroic())
-                        events.Repeat(23s, 28s);
-                    else
-                        events.Repeat(25s);
+                    events.Repeat(25s);
                     break;
                 default:
                     break;
@@ -355,14 +352,13 @@ struct boss_corla_herald_of_twilight : public BossAI
 private:
     void ClearAuras()
     {
-        if (!IsHeroic())
-            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TWILIGHT_EVOLUTION);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TWILIGHT_EVOLUTION);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DARK_COMMAND);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_EVOLUTION_STACKS_N);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_EVOLUTION_STACKS_HC);
     }
 
-    uint8 _killedZealots;
+    uint8 _killedZealots = 0;
 };
 
 struct npc_corla_twilight_zealot : public ScriptedAI
@@ -571,6 +567,7 @@ class spell_corla_evolution : public SpellScript
             if (!instance)
                 return;
 
+            aura->Remove();
             if (Creature* corla = instance->GetCreature(DATA_CORLA_HERALD_OF_TWILIGHT))
             {
                 corla->AI()->Talk(SAY_EVOLUTION_COMPLETE);
@@ -585,8 +582,6 @@ class spell_corla_evolution : public SpellScript
                 else if (target->GetTypeId() == TYPEID_PLAYER)
                     corla->CastSpell(target, SPELL_TWILIGHT_EVOLUTION, true);
             }
-
-            aura->Remove();
         }
     }
 
@@ -634,7 +629,7 @@ void AddSC_boss_corla()
     using namespace BlackrockCaverns::CorlaHeraldOfTwilight;
     RegisterBlackrockCavernsCreatureAI(boss_corla_herald_of_twilight);
     RegisterBlackrockCavernsCreatureAI(npc_corla_twilight_zealot);
-    RegisterNormalBlackrockCavernsCreatureAI(npc_brc_evolved_twilight_zealot);
+    RegisterBlackrockCavernsCreatureAI(npc_brc_evolved_twilight_zealot);
     RegisterSpellScript(spell_corla_nether_dragon_essence);
     RegisterSpellScript(spell_corla_nether_dragon_essence_visual);
     RegisterSpellScript(spell_corla_nether_beam);

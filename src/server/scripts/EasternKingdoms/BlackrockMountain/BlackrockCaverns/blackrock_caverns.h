@@ -66,7 +66,6 @@ enum BRCCreatureIds
     NPC_EVOLVED_TWILIGHT_ZEALOT         = 39987,
 
     /*Karsh Steelbender*/
-    NPC_INVISIBLE_STALKER               = 39842,
     NPC_BOUND_FLAMES                    = 50417,
 
     /*Beauty*/
@@ -115,16 +114,6 @@ inline AI* GetBlackrockCavernsAI(T* obj)
     return GetInstanceAI<AI>(obj, BCScriptName);
 }
 
-template <class AI, class T>
-inline AI* GetNormalBlackrockCavernsAI(T* obj)
-{
-    if (obj->GetMap()->IsHeroic())
-        return nullptr;
-
-    return GetBlackrockCavernsAI<AI>(obj);
-}
-
-#define RegisterNormalBlackrockCavernsCreatureAI(ai_name) RegisterCreatureAIWithFactory(ai_name, GetNormalBlackrockCavernsAI)
 #define RegisterBlackrockCavernsCreatureAI(ai_name) RegisterCreatureAIWithFactory(ai_name, GetBlackrockCavernsAI)
 }
 

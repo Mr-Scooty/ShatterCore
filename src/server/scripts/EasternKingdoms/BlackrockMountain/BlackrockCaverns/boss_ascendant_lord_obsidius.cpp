@@ -60,8 +60,7 @@ enum SpellVisualKits
 enum Events
 {
     // Ascendant Lord Obsidius
-    EVENT_FINISH_RAZ_INTRO = 1,
-    EVENT_STONE_BLOW ,
+    EVENT_STONE_BLOW = 1,
     EVENT_TWILIGHT_CORRUPTION,
     EVENT_THUNDERCLAP,
 };
@@ -86,13 +85,11 @@ struct boss_ascendant_lord_obsidius : public BossAI
     {
         _Reset();
         _transformationCount = 0;
-        _deadElementalWardenCount = 0;
 
         for (uint8 i = 0; i < (IsHeroic() ? 3 : 2); ++i)
             DoSummon(NPC_SHADOW_OF_OBSIDIUS, ShadowOfObsidiusPositions[i], 0, TEMPSUMMON_MANUAL_DESPAWN);
 
-        if (IsHeroic() ? instance->GetData(DATA_RAZ_LAST_AREA_INDEX) == RAZ_AREA_INDEX_OBSIDIUS
-                       : instance->GetData(DATA_OBSIDIUS_WARDENS_DEFEATED))
+        if (instance->GetData(DATA_OBSIDIUS_WARDENS_DEFEATED))
             ReleaseFromPrison();
     }
 
@@ -168,10 +165,10 @@ struct boss_ascendant_lord_obsidius : public BossAI
         if (type != DATA_DEAD_ELEMENTAL_WARDEN)
             return;
 
-        if (IsHeroic() ? ++_deadElementalWardenCount == 7 : instance->GetData(DATA_OBSIDIUS_WARDENS_DEFEATED))
+        if (instance->GetData(DATA_OBSIDIUS_WARDENS_DEFEATED))
         {
             ReleaseFromPrison();
-            DoCastAOE(SPELL_STOP_HEART, !IsHeroic());
+            DoCastAOE(SPELL_STOP_HEART, true);
         }
     }
 
@@ -211,7 +208,6 @@ struct boss_ascendant_lord_obsidius : public BossAI
     }
 private:
     uint8 _transformationCount;
-    uint8 _deadElementalWardenCount;
 };
 
 class spell_obsidius_twitchy : public AuraScript
