@@ -138,7 +138,7 @@ class spell_deadmines_go_bananas : public SpellScript
 
     bool Load() override
     {
-        return GetGObjCaster() && !GetGObjCaster()->GetMap()->IsHeroic();
+        return GetGObjCaster() != nullptr;
     }
 
     void FilterTargets(std::list<WorldObject*>& targets)
