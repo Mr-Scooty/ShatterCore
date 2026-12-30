@@ -756,6 +756,12 @@ void DBCManager::LoadStores(const std::string& dataPath, uint32 defaultLocale)
                 bool ok = false;
                 for (TaxiPathSetForSource::const_iterator dest_i = src_i->second.begin(); dest_i != src_i->second.end(); ++dest_i)
                 {
+                    // A paid quest flight can use the same placeholder at both ends.
+                    // Exodar flight master Stephanos is closer to one of these
+                    // than to the public stop. Keep the path available to scripts.
+                    if (node->Flags == TAXI_NODE_FLAG_SCRIPT && dest_i->first == node->ID)
+                        continue;
+
                     // not spell path
                     if (dest_i->second.price || spellPaths.find(dest_i->second.ID) == spellPaths.end())
                     {
