@@ -267,11 +267,11 @@ class instance_throne_of_the_tides : public InstanceMapScript
                     case NPC_GILGOBLIN_AQUAMAGE:
                         // The window and corridor summons bypass the database
                         // spawn path that fills mana after calculating max power.
-                        if (!instance->IsHeroic() && creature->IsSummon())
+                        if (creature->IsSummon())
                             creature->SetFullPower(POWER_MANA);
                         break;
                     case NPC_CAPTAIN_TAYLOR:
-                        if (!instance->IsHeroic() && instance->GetTeamIdInInstance() == TEAM_HORDE)
+                        if (instance->GetTeamIdInInstance() == TEAM_HORDE)
                             creature->UpdateEntry(NPC_LEGIONNAIRE_NAZGRIM);
                         break;
                     case BOSS_OZUMAT:
@@ -311,8 +311,7 @@ class instance_throne_of_the_tides : public InstanceMapScript
                         _geyserGUIDs.push_back(creature->GetGUID());
                         break;
                     case NPC_VICIOUS_MINDLASHER:
-                        if (!instance->IsHeroic())
-                            creature->SetFullPower(POWER_MANA);
+                        creature->SetFullPower(POWER_MANA);
                         [[fallthrough]];
                     case NPC_DEEP_MURLOC_INVADER:
                     case NPC_UNYIELDING_BEHEMOTH:
@@ -362,11 +361,11 @@ class instance_throne_of_the_tides : public InstanceMapScript
                 switch (go->GetEntry())
                 {
                     case GO_DOODAD_ABYSSAL_MAW_DOOR_1:
-                        if (!instance->IsHeroic() && !_gauntletCleared)
+                        if (!_gauntletCleared)
                             go->SetGoState(GO_STATE_READY);
                         break;
                     case GO_DOODAD_ABYSSAL_MAW_DOOR_2:
-                        if (!instance->IsHeroic() && GetBossState(DATA_LADY_NAZJAR) == DONE && _eventIndex < EVENT_INDEX_DEFENSE_SYSTEM_ACTIVATED)
+                        if (GetBossState(DATA_LADY_NAZJAR) == DONE && _eventIndex < EVENT_INDEX_DEFENSE_SYSTEM_ACTIVATED)
                             go->SetGoState(GO_STATE_READY);
                         break;
                     case GO_DOODAD_ABYSSAL_MAW_DOOR_4:
@@ -668,7 +667,7 @@ class instance_throne_of_the_tides : public InstanceMapScript
                 // The six invaders are temporary. Replay an unfinished
                 // gauntlet after a reload instead of locking the party out.
                 uint32 progress = _eventIndex;
-                if (!instance->IsHeroic() && progress == EVENT_INDEX_LADY_NAZJAR_GAUNTLET && !_gauntletCleared)
+                if (progress == EVENT_INDEX_LADY_NAZJAR_GAUNTLET && !_gauntletCleared)
                     progress = EVENT_INDEX_FIRST_INVADERS;
 
                 data << progress << ' ' << (_killedTaintedSentryCount >= 4);

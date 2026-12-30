@@ -178,13 +178,13 @@ struct boss_commander_ulthok : public BossAI
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, NonTankTargetSelector(me)))
                     {
                         // Enrage shares a cooldown category with Squeeze.
-                        if (DoCast(target, SPELL_SQUEEZE) == SPELL_FAILED_NOT_READY && !IsHeroic())
+                        if (DoCast(target, SPELL_SQUEEZE) == SPELL_FAILED_NOT_READY)
                         {
                             events.Repeat(500ms);
                             break;
                         }
                     }
-                    events.Repeat(IsHeroic() ? 20s : 29s);
+                    events.Repeat(29s);
                     break;
                 case EVENT_ENRAGE:
                     DoCastSelf(SPELL_ENRAGE);
@@ -197,13 +197,13 @@ struct boss_commander_ulthok : public BossAI
                     break;
                 case EVENT_DARK_FISSURE:
                     DoCastSelf(SPELL_DARK_FISSURE);
-                    events.Repeat(20s, IsHeroic() ? 23s : 20s);
+                    events.Repeat(20s);
                     break;
                 default:
                     break;
             }
 
-            if (!IsHeroic() && me->HasUnitState(UNIT_STATE_CASTING))
+            if (me->HasUnitState(UNIT_STATE_CASTING))
                 return;
         }
         DoMeleeAttackIfReady();
