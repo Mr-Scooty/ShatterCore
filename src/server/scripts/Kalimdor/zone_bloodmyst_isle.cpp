@@ -18,7 +18,8 @@
 #include "ScriptMgr.h"
 #include "CellImpl.h"
 #include "GridNotifiersImpl.h"
-#include "Group.h"
+#include "GameObject.h"
+#include "GameObjectAI.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
@@ -98,7 +99,6 @@ enum EndingTheirWorldMisc
 
     NPC_SIRONAS                     = 17678,
     NPC_BLOODMYST_TESLA_COIL        = 17979,
-    NPC_LEGOSO                      = 17982,
 
     GO_DRAENEI_EXPLOSIVES_1         = 182088,
     GO_DRAENEI_EXPLOSIVES_2         = 182091,
@@ -168,8 +168,6 @@ enum EndingTheirWorldMisc
     PHASE_SIRONAS_SLAIN_EMOTE_2     = 34,
     PHASE_SIRONAS_SLAIN_SPEECH_2    = 35,
 
-    DATA_EVENT_STARTER_GUID         = 0,
-
     MAX_EXPLOSIVES                  = 5,
 
     QUEST_ENDING_THEIR_WORLD        = 9759
@@ -209,7 +207,16 @@ public:
         void Reset() override
         {
             _events.Reset();
+            _legosoGUID.Clear();
             me->SetDisplayFromModel(1);
+            me->SetObjectScale(1.0f);
+            me->SetImmuneToAll(true);
+            me->SetReactState(REACT_PASSIVE);
+        }
+
+        void SetGUID(ObjectGuid const& guid, int32 /*id*/) override
+        {
+            _legosoGUID = guid;
         }
 
         void JustEngagedWith(Unit* /*who*/) override
@@ -219,23 +226,14 @@ public:
             _events.ScheduleEvent(EVENT_CURSE_OF_BLOOD, 5 * IN_MILLISECONDS);
         }
 
-        void JustDied(Unit* killer) override
+        void JustDied(Unit* /*killer*/) override
         {
             me->SetObjectScale(1.0f);
             _events.Reset();
 
-            if (!killer)
-                return;
-
-            if (Creature* legoso = me->FindNearestCreature(NPC_LEGOSO, SIZE_OF_GRIDS))
-            {
-                Group* group = me->GetLootRecipientGroup();
-
-                if (killer->GetGUID() == legoso->GetGUID() ||
-                    (group && group->IsMember(killer->GetGUID())) ||
-                    killer->GetGUID().GetCounter() == legoso->AI()->GetData(DATA_EVENT_STARTER_GUID))
-                    legoso->AI()->DoAction(ACTION_LEGOSO_SIRONAS_KILLED);
-            }
+            // Credit the active escort, including kills by pets and other helpers.
+            if (Creature* legoso = ObjectAccessor::GetCreature(*me, _legosoGUID))
+                legoso->AI()->DoAction(ACTION_LEGOSO_SIRONAS_KILLED);
         }
 
         void UpdateAI(uint32 diff) override
@@ -289,13 +287,10 @@ public:
                 case ACTION_SIRONAS_CHANNEL_STOP:
                 {
                     me->InterruptNonMeleeSpells(true, SPELL_SIRONAS_CHANNELING);
-                    std::list<Creature*> creatureList;
-                    GetCreatureListWithEntryInGrid(creatureList, me, NPC_BLOODMYST_TESLA_COIL, 500.0f);
-                    if (!creatureList.empty())
-                    {
-                        for (std::list<Creature*>::iterator itr = creatureList.begin(); itr != creatureList.end(); ++itr)
-                            (*itr)->InterruptNonMeleeSpells(true, SPELL_BLOODMYST_TESLA);
-                    }
+                    for (ObjectGuid const& guid : _beamGuidList)
+                        if (Creature* coil = ObjectAccessor::GetCreature(*me, guid))
+                            coil->InterruptNonMeleeSpells(true, SPELL_BLOODMYST_TESLA);
+                    _beamGuidList.clear();
                     break;
                 }
                 default:
@@ -304,6 +299,7 @@ public:
         }
 
     private:
+        ObjectGuid _legosoGUID;
         GuidList _beamGuidList;
         EventMap _events;
     };
@@ -325,53 +321,19 @@ public:
 
     struct npc_demolitionist_legosoAI : public EscortAI
     {
-        npc_demolitionist_legosoAI(Creature* creature) : EscortAI(creature)
-        {
-            Initialize();
-        }
+        using EscortAI::EscortAI;
 
         void QuestAccept(Player* player, Quest const* quest) override
         {
             if (quest->GetQuestId() == QUEST_ENDING_THEIR_WORLD)
-            {
-                SetData(DATA_EVENT_STARTER_GUID, player->GetGUID().GetCounter());
                 Start(true, true, player->GetGUID(), quest);
-            }
-        }
-
-        uint32 GetData(uint32 id) const override
-        {
-            switch (id)
-            {
-                case DATA_EVENT_STARTER_GUID:
-                    return _eventStarterGuidLow;
-                default:
-                    return 0;
-            }
-        }
-
-        void SetData(uint32 data, uint32 value) override
-        {
-            switch (data)
-            {
-                case DATA_EVENT_STARTER_GUID:
-                    _eventStarterGuidLow = value;
-                    break;
-                default:
-                    break;
-            }
-        }
-
-        void Initialize()
-        {
-            _phase = PHASE_NONE;
-            _moveTimer = 0;
-            _eventStarterGuidLow = 0;
         }
 
         void Reset() override
         {
-            Initialize();
+            _phase = PHASE_NONE;
+            _moveTimer = 0;
+            _explosivesGuids.clear();
             me->SetCanDualWield(true);
 
             _events.Reset();
@@ -381,7 +343,7 @@ public:
             _events.ScheduleEvent(EVENT_STRENGTH_OF_EARTH_TOTEM, 20 * IN_MILLISECONDS);
         }
 
-        void UpdateAI(uint32 diff) override
+        void UpdateEscortAI(uint32 diff) override
         {
             _events.Update(diff);
 
@@ -431,12 +393,7 @@ public:
                 DoMeleeAttackIfReady();
             }
 
-            if (HasEscortState(STATE_ESCORT_NONE))
-                return;
-
-            EscortAI::UpdateAI(diff);
-
-            if (_phase)
+            if (HasEscortState(STATE_ESCORT_ESCORTING) && _phase)
             {
                 if (_moveTimer <= diff)
                 {
@@ -607,10 +564,7 @@ public:
                             }
                             _explosivesGuids.clear();
                             if (Creature* sironas = me->FindNearestCreature(NPC_SIRONAS, SIZE_OF_GRIDS))
-                            {
-                                sironas->SetImmuneToAll(false);
                                 me->SetFacingToObject(sironas);
-                            }
                             _moveTimer = 1 * IN_MILLISECONDS;
                             _phase = PHASE_FIGHT_SIRONAS_STOP;
                             break;
@@ -633,19 +587,23 @@ public:
                             _moveTimer = 1 * IN_MILLISECONDS;
                             _phase = PHASE_FIGHT_SIRONAS_START;
                             break;
-                        case PHASE_FIGHT_SIRONAS_START: // legoso exclamation at aggro
-                            if (Creature* sironas = me->FindNearestCreature(NPC_SIRONAS, SIZE_OF_GRIDS))
+                        case PHASE_FIGHT_SIRONAS_START:
+                            // Keep the escort paused until Sironas dies. If she evades,
+                            // restart the fight without replaying the demolition.
+                            if (Creature* sironas = me->FindNearestCreature(NPC_SIRONAS, 100.0f))
                             {
-                                Unit* target = GetPlayerForEscort();
-                                if (!target)
-                                    target = me;
-
-                                AddThreat(sironas, 0.001f, target);
-                                sironas->Attack(target, true);
-                                sironas->GetMotionMaster()->MoveChase(target);
+                                if (!sironas->IsEngaged())
+                                {
+                                    sironas->AI()->SetGUID(me->GetGUID());
+                                    sironas->SetObjectScale(3.0f);
+                                    sironas->SetImmuneToAll(false);
+                                    sironas->SetReactState(REACT_AGGRESSIVE);
+                                    Unit* target = GetPlayerForEscort();
+                                    sironas->AI()->AttackStart(target ? target : me);
+                                    AttackStart(sironas);
+                                }
                             }
-                            _moveTimer = 10 * IN_MILLISECONDS;
-                            _phase = PHASE_CONTINUE;
+                            _moveTimer = 2 * IN_MILLISECONDS;
                             break;
                         case PHASE_SIRONAS_SLAIN_SPEECH_1: // legoso exclamation after battle - stage 1.1
                             Talk(SAY_LEGOSO_20);
@@ -761,6 +719,9 @@ public:
             switch (param)
             {
                 case ACTION_LEGOSO_SIRONAS_KILLED:
+                    if (!HasEscortState(STATE_ESCORT_ESCORTING) || _phase != PHASE_FIGHT_SIRONAS_START)
+                        return;
+
                     _phase = PHASE_SIRONAS_SLAIN_SPEECH_1;
                     _moveTimer = 5 * IN_MILLISECONDS;
                     break;
@@ -770,9 +731,8 @@ public:
         }
 
     private:
-        int8 _phase;
-        uint32 _moveTimer;
-        ObjectGuid::LowType _eventStarterGuidLow;
+        int8 _phase = PHASE_NONE;
+        uint32 _moveTimer = 0;
         GuidList _explosivesGuids;
         EventMap _events;
     };
@@ -782,6 +742,39 @@ public:
         return new npc_demolitionist_legosoAI(creature);
     }
 };
+
+// 182026 - The Sun Gate. Each consumable controller has a matching beam
+// caster. The four casters respawn independently with their controllers.
+struct go_bloodmyst_sun_gate : GameObjectAI
+{
+    using GameObjectAI::GameObjectAI;
+
+    bool IsStabilized() const
+    {
+        return me->FindNearestCreature(17886, 60.0f) != nullptr;
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_checkTimer > diff)
+        {
+            _checkTimer -= diff;
+            return;
+        }
+
+        me->ApplyModFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE, IsStabilized());
+        _checkTimer = 1000;
+    }
+
+    bool GossipHello(Player* /*player*/) override
+    {
+        // Recheck on use as a controller may have respawned since the last tick.
+        return IsStabilized();
+    }
+
+private:
+    uint32 _checkTimer = 0;
+};
 }
 
 void AddSC_bloodmyst_isle()
@@ -790,4 +783,5 @@ void AddSC_bloodmyst_isle()
     RegisterCreatureAI(npc_webbed_creature);
     new npc_sironas();
     new npc_demolitionist_legoso();
+    RegisterGameObjectAI(go_bloodmyst_sun_gate);
 }
