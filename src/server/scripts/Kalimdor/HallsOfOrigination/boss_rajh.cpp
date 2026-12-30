@@ -81,7 +81,6 @@ enum Events
     EVENT_MOVE_ARROUND,
 
     // Orb of the Sun
-    EVENT_SUMMON_BLAZING_INFERNO,
     EVENT_RIDE_VEHICLE,
     EVENT_BLAZING_INFERNO
 };
@@ -142,7 +141,7 @@ struct boss_rajh : public BossAI
     {
         // Successful cast starts the three-second channel. It still has to be
         // interruptible until the orb is actually summoned.
-        if (!IsHeroic() && spell->Id == SPELL_SUMMON_SUN_ORB && reason == SPELL_FINISHED_SUCCESSFUL_CAST)
+        if (spell->Id == SPELL_SUMMON_SUN_ORB && reason == SPELL_FINISHED_SUCCESSFUL_CAST)
             return;
 
         if (spell->Id == SPELL_SUMMON_SUN_ORB || spell->Id == SPELL_INFERNO_LEAP_VEHICLE)
@@ -150,7 +149,7 @@ struct boss_rajh : public BossAI
 
         // Boarding also cancels the cast. Never remove the vehicle from inside
         // its join event. Only an interrupted wind-up leaves an unused marker.
-        if (!IsHeroic() && spell->Id == SPELL_INFERNO_LEAP_VEHICLE && reason == SPELL_FINISHED_CANCELED && !me->GetVehicle())
+        if (spell->Id == SPELL_INFERNO_LEAP_VEHICLE && reason == SPELL_FINISHED_CANCELED && !me->GetVehicle())
             if (Creature* marker = me->FindNearestCreature(NPC_INFERNO_LEAP, 100.0f))
                 marker->DespawnOrUnsummon(100ms);
     }
@@ -201,36 +200,35 @@ struct boss_rajh : public BossAI
                 case EVENT_SOLAR_WINDS:
                     // Solar Winds shares a cooldown with Summon Sun Orb. Its first
                     // spell pays the energy cost, so never summon on a failed cast.
-                    if (!IsHeroic() && !me->GetSpellHistory()->IsReady(sSpellMgr->GetSpellInfo(SPELL_SOLAR_WINDS_DUMMY)))
+                    if (!me->GetSpellHistory()->IsReady(sSpellMgr->GetSpellInfo(SPELL_SOLAR_WINDS_DUMMY)))
                     {
                         events.Repeat(500ms);
                         break;
                     }
-                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, IsHeroic() ? 0.0f : 40.0f, true))
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 40.0f, true))
                     {
                         me->StopMoving();
-                        if (DoCast(target, SPELL_SOLAR_WINDS_DUMMY) == SPELL_CAST_OK || IsHeroic())
+                        if (DoCast(target, SPELL_SOLAR_WINDS_DUMMY) == SPELL_CAST_OK)
                         {
                             events.Repeat(15s, 23s);
                             events.ScheduleEvent(EVENT_SUMMON_SOLAR_WINDS, 1s);
                             break;
                         }
                     }
-                    if (!IsHeroic())
-                        events.Repeat(1s);
+                    events.Repeat(1s);
                     break;
                 case EVENT_SUMMON_SOLAR_WINDS:
                     DoCastSelf(SPELL_SOLAR_WINDS_SUMMON);
                     break;
                 case EVENT_SUMMON_SUN_ORB:
-                    if (!IsHeroic() && !me->GetSpellHistory()->IsReady(sSpellMgr->GetSpellInfo(SPELL_SUMMON_SUN_ORB)))
+                    if (!me->GetSpellHistory()->IsReady(sSpellMgr->GetSpellInfo(SPELL_SUMMON_SUN_ORB)))
                     {
                         events.Repeat(500ms);
                         break;
                     }
                     me->StopMoving();
                     me->MakeInterruptable(true);
-                    if (DoCastSelf(SPELL_SUMMON_SUN_ORB) != SPELL_CAST_OK && !IsHeroic())
+                    if (DoCastSelf(SPELL_SUMMON_SUN_ORB) != SPELL_CAST_OK)
                         me->MakeInterruptable(false);
                     if (_randomTimerCase == 0)
                         events.Repeat(35s, 36s);
@@ -251,7 +249,7 @@ struct boss_rajh : public BossAI
                 case EVENT_BLESSING_OF_THE_SUN:
                     DoCastSelf(SPELL_BLESSING_OF_THE_SUN);
                     events.ScheduleEvent(EVENT_TALK_BLESSING, 1s + 500ms);
-                    events.ScheduleEvent(EVENT_REENGAGE, 21s);
+                    events.ScheduleEvent(EVENT_REENGAGE, 20s);
                     me->SetFacingTo(3.124139f);
                     break;
                 case EVENT_TALK_BLESSING:
@@ -277,7 +275,7 @@ struct boss_rajh : public BossAI
                     break;
                 case EVENT_INFERNO_LEAP_CAST:
                     me->MakeInterruptable(true);
-                    if (DoCastAOE(SPELL_INFERNO_LEAP_VEHICLE) != SPELL_CAST_OK && !IsHeroic())
+                    if (DoCastAOE(SPELL_INFERNO_LEAP_VEHICLE) != SPELL_CAST_OK)
                         me->MakeInterruptable(false);
                     break;
                 default:
@@ -350,12 +348,9 @@ struct npc_rajh_orb_of_the_sun : public ScriptedAI
     void IsSummonedBy(Unit* /*summoner*/) override
     {
         _events.ScheduleEvent(EVENT_GROW, 1s);
-        if (!IsHeroic())
-        {
-            // Mark the landing site while the selected player is still below the orb.
-            DoCastSelf(SPELL_SUMMON_METEOR);
-            _events.ScheduleEvent(EVENT_RIDE_VEHICLE, 4s);
-        }
+        // Mark the landing site while the selected player is still below the orb.
+        DoCastSelf(SPELL_SUMMON_METEOR);
+        _events.ScheduleEvent(EVENT_RIDE_VEHICLE, 4s);
     }
 
     void SpellHitTarget(WorldObject* /*target*/, SpellInfo const* spell) override
@@ -374,12 +369,6 @@ struct npc_rajh_orb_of_the_sun : public ScriptedAI
             {
                 case EVENT_GROW:
                     me->SetObjectScale(1.0f);
-                    if (IsHeroic())
-                        _events.ScheduleEvent(EVENT_SUMMON_BLAZING_INFERNO, 1s);
-                    break;
-                case EVENT_SUMMON_BLAZING_INFERNO:
-                    DoCastSelf(SPELL_SUMMON_METEOR);
-                    _events.ScheduleEvent(EVENT_RIDE_VEHICLE, 2s);
                     break;
                 case EVENT_RIDE_VEHICLE:
                     if (Creature* inferno = me->FindNearestCreature(NPC_BLAZING_INFERNO, 200.0f, true))
@@ -403,8 +392,7 @@ class spell_rajh_sun_strike_burn : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (!GetCaster()->GetMap()->IsHeroic())
-            targets.remove_if([victim = GetCaster()->GetVictim()](WorldObject* target) { return target != victim; });
+        targets.remove_if([victim = GetCaster()->GetVictim()](WorldObject* target) { return target != victim; });
     }
 
     void Register() override
@@ -418,15 +406,10 @@ class spell_rajh_summon_meteor : public SpellScript
     void FilterTargets(std::list<WorldObject*>& targets)
     {
         Unit* caster = GetCaster();
-        if (caster->GetMap()->IsHeroic())
-            Trinity::Containers::RandomResize(targets, 1);
-        else
-        {
-            targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
-            targets.sort(Trinity::ObjectDistanceOrderPred(caster));
-            if (targets.size() > 1)
-                targets.resize(1);
-        }
+        targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
+        targets.sort(Trinity::ObjectDistanceOrderPred(caster));
+        if (targets.size() > 1)
+            targets.resize(1);
     }
 
     void Register() override
@@ -440,14 +423,14 @@ class spell_rajh_summon_sun_orb : public SpellScript
     void SetDest(SpellDestination& dest)
     {
         if (Creature* rajh = GetCaster()->ToCreature())
-            if (!rajh->GetMap()->IsHeroic() && rajh->IsAIEnabled())
+            if (rajh->IsAIEnabled())
                 if (Unit* target = rajh->AI()->SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
                     dest.Relocate(target->GetPosition());
 
         dest.RelocateOffset({ 0.0f, 0.0f, 15.0f, 0.0f });
     }
 
-    void Register()
+    void Register() override
     {
         OnDestinationTargetSelect.Register(&spell_rajh_summon_sun_orb::SetDest, EFFECT_0, TARGET_DEST_CASTER_FRONT_RIGHT);
     }
