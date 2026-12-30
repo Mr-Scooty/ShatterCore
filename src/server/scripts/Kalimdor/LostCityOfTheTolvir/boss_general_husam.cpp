@@ -26,6 +26,7 @@
 #include "ScriptedCreature.h"
 #include "Spell.h"
 #include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "SpellScript.h"
 #include "TemporarySummon.h"
 #include "Vehicle.h"
@@ -174,8 +175,7 @@ struct boss_general_husam : public BossAI
                 break;
             }
             case NPC_TOLVIR_LAND_MINE_TARGET:
-                if (!IsHeroic())
-                    summons.Summon(summon);
+                summons.Summon(summon);
                 DoCast(summon, SPELL_THROW_LAND_MINES);
                 summon->DespawnOrUnsummon(6s);
                 break;
@@ -195,7 +195,7 @@ struct boss_general_husam : public BossAI
     {
         if (apply)
             events.ScheduleEvent(EVENT_THROW_PLAYER, 1s);
-        else if (!IsHeroic())
+        else
         {
             events.CancelEvent(EVENT_THROW_PLAYER);
             DismountAtGround(passenger, me->GetPosition());
@@ -210,7 +210,7 @@ struct boss_general_husam : public BossAI
         // A dodge around a pillar can briefly break the chase path. If the
         // tank steps straight back into reach, no new path is requested to
         // clear the failure before the evade timer runs out.
-        if (!IsHeroic() && me->CanNotReachTarget())
+        if (me->CanNotReachTarget())
             if (Unit* victim = me->GetVictim())
                 if (me->IsWithinMeleeRange(victim) && victim->isInAccessiblePlaceFor(me) && me->IsWithinLOSInMap(victim))
                     me->SetCannotReachTarget(false);
@@ -234,13 +234,9 @@ struct boss_general_husam : public BossAI
                     break;
                 case EVENT_BAD_INTENTIONS:
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, NonTankTargetSelector(me)))
-                    {
-                        // Hammer Fist shares the charge's cooldown. Retry on a
-                        // blocked charge without tying the next one to Shockwave.
-                        SpellCastResult result = DoCast(target, SPELL_BAD_INTENTIONS);
-                        if (!IsHeroic())
-                            events.Repeat(result == SPELL_CAST_OK ? 25s : 2s);
-                    }
+                        events.Repeat(DoCast(target, SPELL_BAD_INTENTIONS) == SPELL_CAST_OK ? 25s : 2s);
+                    else
+                        events.Repeat(2s);
                     break;
                 case EVENT_SHOCKWAVE:
                     Talk(SAY_ANNOUNCE_SHOCKWAVE);
@@ -252,8 +248,6 @@ struct boss_general_husam : public BossAI
 
                     events.RescheduleEvent(EVENT_MYSTIC_TRAP, 8s, 10s);
                     events.RescheduleEvent(EVENT_HAMMER_FIST, 10s, 12s);
-                    if (IsHeroic())
-                        events.RescheduleEvent(EVENT_BAD_INTENTIONS, 17s);
                     events.Repeat(39s);
                     break;
                 case EVENT_DETONATE_TRAPS:
@@ -294,18 +288,17 @@ struct npc_husam_tolvir_land_mine : public NullCreatureAI
         switch (action)
         {
             case ACTION_INITIATE_COUNTDOWN:
-                _events.RescheduleEvent(EVENT_START_COUNTDOWN, 1ms);
+                // A spent trap remains in the world during its explosion visual.
+                if (me->HasAura(SPELL_LAND_MINE_PLAYER_SEARCH_TRIGGER) && !me->HasAura(CountdownSpell()))
+                    _events.RescheduleEvent(EVENT_START_COUNTDOWN, 1ms);
                 break;
             case ACTION_DETONATE:
                 // The search spell hits once per nearby unit.
-                if (!me->GetMap()->IsHeroic() && !me->HasAura(SPELL_LAND_MINE_PLAYER_SEARCH_TRIGGER))
+                if (!me->HasAura(SPELL_LAND_MINE_PLAYER_SEARCH_TRIGGER))
                     break;
                 _events.Reset();
                 DoCastSelf(SPELL_MYSTIC_TRAP_DAMAGE);
-                me->RemoveAurasDueToSpell(SPELL_LAND_MINE_PLAYER_SEARCH_TRIGGER);
-                me->RemoveAurasDueToSpell(SPELL_TOLVIR_LAND_MINE_VISUAL);
-                me->RemoveAurasDueToSpell(SPELL_LAND_MINE_PERIODIC);
-                me->DespawnOrUnsummon(6s);
+                Retire();
                 break;
             default:
                 break;
@@ -330,9 +323,7 @@ struct npc_husam_tolvir_land_mine : public NullCreatureAI
                     _events.ScheduleEvent(EVENT_CLEAR_AURAS, 5s);
                     break;
                 case EVENT_CLEAR_AURAS:
-                    me->RemoveAurasDueToSpell(SPELL_TOLVIR_LAND_MINE_VISUAL);
-                    me->RemoveAurasDueToSpell(SPELL_LAND_MINE_PLAYER_SEARCH_TRIGGER);
-                    me->DespawnOrUnsummon(6s);
+                    Retire();
                     break;
                 default:
                     break;
@@ -341,6 +332,21 @@ struct npc_husam_tolvir_land_mine : public NullCreatureAI
     }
 
 private:
+    uint32 CountdownSpell() const
+    {
+        return sSpellMgr->GetSpellIdForDifficulty(SPELL_LAND_MINE_PERIODIC, me);
+    }
+
+    void Retire()
+    {
+        me->RemoveAurasDueToSpell(SPELL_LAND_MINE_PLAYER_SEARCH_TRIGGER);
+        me->RemoveAurasDueToSpell(SPELL_TOLVIR_LAND_MINE_VISUAL);
+        me->RemoveAurasDueToSpell(CountdownSpell());
+        if (Creature* vehicle = me->GetVehicleCreatureBase())
+            vehicle->DespawnOrUnsummon(7s);
+        me->DespawnOrUnsummon(6s);
+    }
+
     EventMap _events;
 };
 
@@ -362,7 +368,7 @@ struct npc_husam_bad_intentions_target : public NullCreatureAI
                 target->CastSpell(target, SPELL_EJECT_ALL_PASSENGERS);
             }, 400ms);
         }
-        else if (!me->GetMap()->IsHeroic())
+        else
         {
             // The targets sit above ledges. Slide down to the arena side
             // during Hard Impact, including for server-controlled players.
@@ -452,6 +458,7 @@ class spell_husam_mystic_trap : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
+        targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
         if (targets.size() < 3)
             return;
 
@@ -525,7 +532,7 @@ class spell_husam_land_mine_player_search_effect : public SpellScript
     {
         if (Unit* caster = GetCaster())
             if (Creature* creature = caster->ToCreature())
-                if (creature->IsAIEnabled() && (creature->GetMap()->IsHeroic() || GetHitPlayer()))
+                if (creature->IsAIEnabled() && GetHitPlayer())
                     creature->AI()->DoAction(ACTION_DETONATE);
     }
 
