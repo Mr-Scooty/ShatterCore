@@ -3328,6 +3328,12 @@ void SpellMgr::LoadSpellInfoCorrections()
         spellInfo->Effects[EFFECT_1].ApplyAuraName = SPELL_AURA_MOD_INCREASE_ENERGY_PERCENT;
     });
 
+    // Summon Tree Disguise Kit - Odesyus gives the kit to a friendly player.
+    ApplySpellFix({ 30353 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->Targets = TARGET_FLAG_UNIT_ALLY;
+    });
+
     // Nether Portal - Perseverence
     ApplySpellFix({ 30421 }, [](SpellInfo* spellInfo)
     {
