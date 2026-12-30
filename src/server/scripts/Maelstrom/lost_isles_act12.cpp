@@ -1034,8 +1034,9 @@ public:
                 {
                     me->SetCanFly(true);
                     me->SetDisableGravity(true);
-                    me->SetSpeedRate(MOVE_FLIGHT, 6.43f); // sniff: 45 yd/s
-                    me->GetMotionMaster()->MoveSmoothPath(uint32(std::size(GyrochoppaPath) - 1), GyrochoppaPath, std::size(GyrochoppaPath), false, true);
+                    // Scripted flights can still have ground movement flags.
+                    // Specify the spline speed so the ride takes about 18s.
+                    me->GetMotionMaster()->MoveSmoothPath(uint32(std::size(GyrochoppaPath) - 1), GyrochoppaPath, std::size(GyrochoppaPath), false, true, 45.0f);
                 }
             }
         }
@@ -1117,11 +1118,15 @@ public:
             if (apply)
             {
                 _passengerGUID = passenger->GetGUID();
-                me->SetSpeedRate(MOVE_FLIGHT, 1.63f); // sniff: 11.4 yd/s circuit
-                me->GetMotionMaster()->MoveSmoothPath(POINT_CYCLONE_LIFTOFF, CycloneLiftOffPath, std::size(CycloneLiftOffPath), false, true);
+                me->GetMotionMaster()->MoveSmoothPath(POINT_CYCLONE_LIFTOFF, CycloneLiftOffPath, std::size(CycloneLiftOffPath), false, true, 11.4f);
             }
-            else if (!_departing && me->IsSummon())
-                me->DespawnOrUnsummon(2000);
+            else
+            {
+                _passengerGUID.Clear();
+                passenger->RemoveAurasDueToSpell(SPELL_TO_THE_WILD_OVERLOOK);
+                if (me->IsSummon())
+                    me->DespawnOrUnsummon(2000);
+            }
         }
 
         void MovementInform(uint32 type, uint32 pointId) override
@@ -1132,12 +1137,10 @@ public:
             switch (pointId)
             {
                 case POINT_CYCLONE_LIFTOFF:
-                    me->GetMotionMaster()->MoveSmoothPath(POINT_CYCLONE_CIRCUIT, CycloneCircuitPath, std::size(CycloneCircuitPath), false, true);
-                    break;
                 case POINT_CYCLONE_CIRCUIT:
                     // Loop the circuit until the player finishes the objective.
-                    if (!_departing)
-                        me->GetMotionMaster()->MoveSmoothPath(POINT_CYCLONE_CIRCUIT, CycloneCircuitPath, std::size(CycloneCircuitPath), false, true);
+                    if (!_departing && _passengerGUID)
+                        me->GetMotionMaster()->MoveSmoothPath(POINT_CYCLONE_CIRCUIT, CycloneCircuitPath, std::size(CycloneCircuitPath), false, true, 11.4f);
                     break;
                 case POINT_CYCLONE_OVERLOOK:
                     if (Player* player = ObjectAccessor::GetPlayer(*me, _passengerGUID))
@@ -1165,9 +1168,7 @@ public:
                         _departing = true;
                         player->CastSpell(me, SPELL_CYCLONE_END, true);
                         player->CastSpell(player, SPELL_TO_THE_WILD_OVERLOOK, true);
-                        player->TextEmote("Heading to the Wild Overlook.", player, true);
-                        me->SetSpeedRate(MOVE_FLIGHT, 4.65f); // sniff: 32.6 yd/s
-                        me->GetMotionMaster()->MoveSmoothPath(POINT_CYCLONE_OVERLOOK, CycloneDeparturePath, std::size(CycloneDeparturePath), false, true);
+                        me->GetMotionMaster()->MoveSmoothPath(POINT_CYCLONE_OVERLOOK, CycloneDeparturePath, std::size(CycloneDeparturePath), false, true, 32.6f);
                     }
                 }
             }
@@ -1304,7 +1305,7 @@ public:
                 {
                     me->SetCanFly(true);
                     me->SetDisableGravity(true);
-                    me->GetMotionMaster()->MoveSmoothPath(uint32(std::size(SlingRocketPath) - 1), SlingRocketPath, std::size(SlingRocketPath), false, true);
+                    me->GetMotionMaster()->MoveSmoothPath(uint32(std::size(SlingRocketPath) - 1), SlingRocketPath, std::size(SlingRocketPath), false, true, 45.0f);
                 }
             }
         }
@@ -1914,15 +1915,9 @@ public:
                 }
                 break;
             case QUEST_WARCHIEFS_REVENGE:
+                // The cyclone flies its passenger back to Thrall on completion.
                 if (status == QUEST_STATUS_INCOMPLETE)
                     CastAcceptSpell(player, SPELL_SUMMON_CYCLONE);
-                else if (status == QUEST_STATUS_COMPLETE)
-                {
-                    if (player->GetVehicleBase() && player->GetVehicleBase()->GetEntry() == NPC_CYCLONE_OF_THE_ELEMENTS)
-                        player->ExitVehicle();
-                    if (sSpellMgr->GetSpellInfo(SPELL_CYCLONE_END))
-                        player->CastSpell(player, SPELL_CYCLONE_END, true);
-                }
                 else if (status == QUEST_STATUS_NONE || status == QUEST_STATUS_FAILED || status == QUEST_STATUS_REWARDED)
                 {
                     if (status == QUEST_STATUS_NONE && sSpellMgr->GetSpellInfo(SPELL_CYCLONE_ABANDON))
