@@ -76,10 +76,7 @@ enum Spells
     SPELL_FIERY_BLAZE                   = 93484,
 
     // Vanessa VanCleef Nightmare
-    SPELL_SITTING                       = 89279,
-    SPELL_NOXIOUS_CONCOCTION            = 92100,
-    SPELL_NIGHTMARE_ELIXIR              = 92113,
-    SPELL_VANESSAS_BLACKOUT_AURA        = 92120
+    SPELL_SITTING                       = 89279
 };
 
 enum Events
@@ -524,7 +521,8 @@ class npc_vanessa_vanessa_van_cleef : public CreatureScript
                             _events.ScheduleEvent(EVENT_NOXIOUS_CONCOCTION, Seconds(2) + Milliseconds(200));
                             break;
                         case EVENT_NOXIOUS_CONCOCTION:
-                            DoCastAOE(SPELL_NOXIOUS_CONCOCTION);
+                            if (DoCastAOE(SPELL_NOXIOUS_CONCOCTION) == SPELL_CAST_OK)
+                                _instance->TriggerGameEvent(EventStartVigorousVanCleefVindicator);
                             _events.ScheduleEvent(EVENT_TALK_INTRO_5, Seconds(2) + Milliseconds(600));
                             break;
                         case EVENT_TALK_INTRO_5:
@@ -584,7 +582,8 @@ class npc_vanessa_note_from_vanessa : public CreatureScript
 
             bool GossipSelect(Player* /*player*/, uint32 /*menuId*/, uint32 /*gossipListId*/) override
             {
-                if (_instance->GetData(DATA_VANESSA_VAN_CLEEF_ENCOUNTER) != IN_PROGRESS)
+                if (IsHeroic() && _instance->GetBossState(DATA_CAPTAIN_COOKIE) == DONE && _instance->GetBossState(DATA_VANESSA_VAN_CLEEF) != DONE
+                    && _instance->GetData(DATA_VANESSA_VAN_CLEEF_ENCOUNTER) == NOT_STARTED)
                 {
                     _instance->SetData(DATA_VANESSA_VAN_CLEEF_ENCOUNTER, IN_PROGRESS);
                     me->DespawnOrUnsummon(Seconds(7));

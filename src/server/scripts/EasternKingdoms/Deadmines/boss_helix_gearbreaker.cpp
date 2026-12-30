@@ -60,7 +60,6 @@ enum Spells
     SPELL_RIDE_VEHICLE_OAF              = 52391,
     SPELL_RIDE_VEHICLE                  = 88360,
     SPELL_HELIX_RIDE_FACE_TIMER_AURA    = 88351,
-    SPELL_HELIX_RIDE                    = 88337,
     SPELL_HELIX_CHEST_BOMB_EMOTE        = 91572,
     SPELL_CHEST_BOMB                    = 88352,
     SPELL_CHEST_BOMB_DAMAGE             = 88250,
@@ -821,6 +820,12 @@ class spell_helix_helix_ride_face_timer_aura : public AuraScript
         InstanceScript* instance = target->GetInstanceScript();
         if (!instance || !target->IsAlive() || !target->IsInCombat() || !GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired))
             return;
+
+        if (target->GetEntry() == NPC_HELIX_GEARBREAKER_NIGHTMARE)
+        {
+            target->ExitVehicle();
+            return;
+        }
 
         if (target->GetMap()->IsHeroic())
         {

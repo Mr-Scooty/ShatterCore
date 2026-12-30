@@ -23,6 +23,7 @@
 #include "Map.h"
 #include "MotionMaster.h"
 #include "TemporarySummon.h"
+#include "Vehicle.h"
 #include "VehicleDefines.h"
 #include "Player.h"
 #include "CreatureAIImpl.h"
@@ -59,7 +60,9 @@ enum EventIds
     EVENT_ANNOUNCE_SAVE_CALISSA_HARRINGTON,
     EVENT_ANNOUNCE_ELIXIR_WEARS_OFF,
     EVENT_SUMMON_VANESSA_VANCLEEF_BOSS,
-    EVENT_CHECK_DEAD_PLAYERS
+    EVENT_CHECK_DEAD_PLAYERS,
+    EVENT_CHECK_TRAP_PASSENGERS,
+    EVENT_EXPIRE_VIGOROUS_VANCLEEF_VINDICATOR
 };
 
 enum TextIds
@@ -82,6 +85,7 @@ ObjectData const creatureData[] =
     { BOSS_FOE_REAPER_5000,             DATA_FOE_REAPER_5000                },
     { BOSS_ADMIRAL_RIPSNARL,            DATA_ADMIRAL_RIPSNARL               },
     { BOSS_CAPTAIN_COOKIE,              DATA_CAPTAIN_COOKIE                 },
+    { NPC_VANESSA_VAN_CLEEF_INTRO,      DATA_VANESSA_INTRO                  },
     { BOSS_VANESSA_VAN_CLEEF,           DATA_VANESSA_VAN_CLEEF              },
     { NPC_LUMBERING_OAF,                DATA_LUMBERING_OAF                  },
     { NPC_FOE_REAPER_TARGETING_BUNNY,   DATA_FOE_REAPER_BUNNY               },
@@ -140,7 +144,6 @@ class instance_deadmines : public InstanceMapScript
                 _firstCookieSpawn = true;
                 _cookieSpawnChecked = false;
                 _noteSpawnChecked = false;
-                _ropesSpawned = false;
             }
 
             void OnPlayerEnter(Player* /*player*/) override
@@ -162,14 +165,6 @@ class instance_deadmines : public InstanceMapScript
                     if (GetBossState(DATA_CAPTAIN_COOKIE) == DONE && GetBossState(DATA_VANESSA_VAN_CLEEF) != DONE)
                         events.ScheduleEvent(EVENT_SUMMON_NOTE_FROM_VANESSA, Milliseconds(1));
                     _noteSpawnChecked = true;
-                }
-
-                if (!_ropesSpawned)
-                {
-                    for (uint8 i = 0; i < 5; i++)
-                        if (Creature* anchor = instance->SummonCreature(NPC_VANESSAS_ROPE_ANCHOR, RopeAnchorPos[i]))
-                            _anchorGuidSet.insert(anchor->GetGUID());
-                    _ropesSpawned = true;
                 }
             }
 
@@ -229,9 +224,14 @@ class instance_deadmines : public InstanceMapScript
                         else if (Creature* cookie = GetCreature(DATA_CAPTAIN_COOKIE))
                             cookie->AI()->JustSummoned(creature);
                         break;
+                    case NPC_VANESSAS_ROPE_ANCHOR:
+                        // Match each database anchor to its rope independently of grid load order.
+                        for (size_t i = 0; i < _ropeAnchorPairs.size(); ++i)
+                            if (creature->GetExactDist(&RopeAnchorPos[i]) < 1.0f)
+                                _ropeAnchorPairs[i].anchorGuid = creature->GetGUID();
+                        [[fallthrough]];
                     case NPC_VANESSAS_TRAP_BUNNY:
                     case NPC_VANESSA_ANCHOR_BUNNY_JMF:
-                    case NPC_VANESSAS_ROPE_ANCHOR:
                         creature->setActive(true);
                         creature->SetFarVisible(true);
                         break;
@@ -319,17 +319,34 @@ class instance_deadmines : public InstanceMapScript
                         break;
                     case DATA_VANESSA_VAN_CLEEF:
                         if (state == FAIL)
-                        {
                             ResetVanessasNightmare();
-                            _ropeAnchorPairs.clear();
-                        }
-                        else if (state == DONE)
-                            _ropeAnchorPairs.clear();
+
+                        if (state == FAIL || state == DONE)
+                            DespawnRopes();
                         break;
                     default:
                         break;
                 }
                 return true;
+            }
+
+            void DespawnRopes()
+            {
+                for (auto& pair : _ropeAnchorPairs)
+                {
+                    if (Creature* rope = instance->GetCreature(pair.ropeGuid))
+                        rope->DespawnOrUnsummon();
+                    pair.ropeGuid.Clear();
+                }
+            }
+
+            void ProcessEvent(WorldObject* /*object*/, uint32 eventId, WorldObject* /*invoker*/) override
+            {
+                if (eventId == EventStartVigorousVanCleefVindicator && instance->IsHeroic())
+                {
+                    DoUpdateWorldState(WorldStateVigorousVanCleefVindicator, 0);
+                    events.RescheduleEvent(EVENT_EXPIRE_VIGOROUS_VANCLEEF_VINDICATOR, 5min);
+                }
             }
 
             void OnUnitDeath(Unit* unit) override
@@ -345,6 +362,7 @@ class instance_deadmines : public InstanceMapScript
                             SetData(DATA_VANESSA_VAN_CLEEF_ENCOUNTER, NIGHTMARE_STAGE_HELIX);
                             break;
                         case NPC_HELIX_GEARBREAKER_NIGHTMARE:
+                            DoRemoveAurasDueToSpellOnPlayers(SPELL_HELIX_RIDE);
                             unit->ToCreature()->DespawnOrUnsummon(Seconds(5) + Milliseconds(500));
                             SetData(DATA_VANESSA_VAN_CLEEF_ENCOUNTER, NIGHTMARE_STAGE_FOE_REAPER);
                             break;
@@ -400,6 +418,14 @@ class instance_deadmines : public InstanceMapScript
             {
                 SetData(DATA_VANESSA_VAN_CLEEF_ENCOUNTER, NOT_STARTED);
                 events.Reset();
+                DoUpdateWorldState(WorldStateVigorousVanCleefVindicator, 1);
+                for (uint32 aura : { SPELL_NOXIOUS_CONCOCTION, SPELL_NIGHTMARE_ELIXIR, SPELL_VANESSAS_BLACKOUT_AURA,
+                    SPELL_NIGHTMARE_SLOW, SPELL_NIGHTMARE_AURA, SPELL_NIGHTMARE_AURA_GLUBTOK, SPELL_NIGHTMARE_AURA_HELIX,
+                    SPELL_NIGHTMARE_AURA_MECHANICAL, SPELL_NIGHTMARE_AURA_RIPSNARL, SPELL_ADRENALINE, SPELL_HELIX_RIDE })
+                    DoRemoveAurasDueToSpellOnPlayers(aura);
+
+                if (Creature* intro = GetCreature(DATA_VANESSA_INTRO))
+                    intro->DespawnOrUnsummon();
                 events.ScheduleEvent(EVENT_SUMMON_NOTE_FROM_VANESSA, Seconds(30));
                 _activatedVentCounter = 0;
                 _deadEnragedWorgen = 0;
@@ -509,7 +535,7 @@ class instance_deadmines : public InstanceMapScript
 
                                 break;
                             case FAIL:
-                                ResetVanessasNightmare();
+                                SetBossState(DATA_VANESSA_VAN_CLEEF, FAIL);
                                 break;
                             case NIGHTMARE_STATE_PREPARE_TRAP:
                                 if (Creature* trapBunny = GetCreature(DATA_VANESSAS_TRAP_BUNNY))
@@ -519,8 +545,10 @@ class instance_deadmines : public InstanceMapScript
                             case NIGHTMARE_STAGE_MAGMA_TRAP:
                                 if (Creature* trapBunny = GetCreature(DATA_VANESSAS_TRAP_BUNNY))
                                     trapBunny->CastSpell(trapBunny, SPELL_RIDE_MAGMA_VEHICLE, true);
+                                events.ScheduleEvent(EVENT_CHECK_TRAP_PASSENGERS, 2s);
                                 break;
                             case NIGHTMARE_STAGE_GLUBTOK:
+                                events.CancelEvent(EVENT_CHECK_TRAP_PASSENGERS);
                                 events.ScheduleEvent(EVENT_CAST_NIGHTMARE_AURA_1, Seconds(4));
                                 events.ScheduleEvent(EVENT_ANNOUNCE_NIGHTMARE_ELIXIR_TAKES_HOLD, Seconds(4) + Milliseconds(200));
                                 break;
@@ -552,45 +580,18 @@ class instance_deadmines : public InstanceMapScript
                         }
                         break;
                     case DATA_SUMMON_ROPES:
-                    {
-                        uint8 i = 0;
-                        if (!_ropeAnchorPairs.empty())
+                        DespawnRopes();
+                        for (size_t i = 0; i < _ropeAnchorPairs.size(); ++i)
                         {
-                            for (auto itr = _ropeAnchorPairs.begin(); itr != _ropeAnchorPairs.end();)
-                            {
-                                if (!instance->GetCreature(itr->ropeGuid))
+                            RopeAnchorPair& pair = _ropeAnchorPairs[i];
+                            if (Creature* anchor = instance->GetCreature(pair.anchorGuid))
+                                if (Creature* rope = instance->SummonCreature(NPC_ROPE, RopePos[i]))
                                 {
-                                    if (Creature* anchor = instance->GetCreature(itr->anchorGuid))
-                                    {
-                                        if (Creature* rope = instance->SummonCreature(NPC_ROPE, itr->ropePosition))
-                                        {
-                                            anchor->CastSpell(rope, SPELL_ROPE_BEAM);
-                                            _ropeAnchorPairs.push_back({ anchor->GetGUID(), rope->GetGUID(), itr->ropePosition });
-                                        }
-                                    }
-                                    _ropeAnchorPairs.erase(itr);
-                                    itr = _ropeAnchorPairs.begin();
+                                    pair.ropeGuid = rope->GetGUID();
+                                    anchor->CastSpell(rope, SPELL_ROPE_BEAM, true);
                                 }
-                                else
-                                    itr++;
-                            }
-                        }
-                        else
-                        {
-                            for (auto itr = _anchorGuidSet.begin(); itr != _anchorGuidSet.end(); itr++, i++)
-                            {
-                                if (Creature* anchor = instance->GetCreature((*itr)))
-                                {
-                                    if (Creature* rope = instance->SummonCreature(NPC_ROPE, RopePos[i]))
-                                    {
-                                        anchor->CastSpell(rope, SPELL_ROPE_BEAM);
-                                        _ropeAnchorPairs.push_back({ anchor->GetGUID(), rope->GetGUID(), RopePos[i] });
-                                    }
-                                }
-                            }
                         }
                         break;
-                    }
                     case DATA_GOBLIN_EVENT:
                         if (_goblinEventState != DONE)
                         {
@@ -641,6 +642,9 @@ class instance_deadmines : public InstanceMapScript
                                 }
                             }
                             break;
+                        case EVENT_EXPIRE_VIGOROUS_VANCLEEF_VINDICATOR:
+                            DoUpdateWorldState(WorldStateVigorousVanCleefVindicator, 1);
+                            break;
                         case EVENT_SUMMON_NOTE_FROM_VANESSA:
                             instance->SummonCreature(NPC_A_NOTE_FROM_VANESSA, noteFromVanessaSpawnPos);
                             break;
@@ -687,7 +691,10 @@ class instance_deadmines : public InstanceMapScript
                             break;
                         case EVENT_SUMMON_GLUBTOK:
                             if (Creature* glubtok = instance->SummonCreature(NPC_GLUBTOK_NIGHTMARE, GlubtokNightmareSpawnPos))
-                                glubtok->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_IMMUNE_TO_PC);
+                            {
+                                glubtok->SetUnkillable(false);
+                                glubtok->SetImmuneToAll(false);
+                            }
                             break;
                         case EVENT_CAST_NIGHTMARE_AURA_2:
                             if (Creature* trapBunny = GetCreature(DATA_VANESSAS_TRAP_BUNNY))
@@ -762,7 +769,8 @@ class instance_deadmines : public InstanceMapScript
                         case EVENT_SUMMON_FOE_REAPER:
                             if (Creature* reaper = instance->SummonCreature(NPC_FOE_REAPER_5000_NIGHTMARE, FoeReaperNightmareSpawnPos))
                             {
-                                reaper->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_IMMUNE_TO_PC);
+                                reaper->SetUnkillable(false);
+                                reaper->SetImmuneToAll(false);
                                 reaper->RemoveAurasDueToSpell(SPELL_OFF_LINE);
                             }
                             break;
@@ -834,6 +842,8 @@ class instance_deadmines : public InstanceMapScript
                                 if (Creature* calissa = instance->SummonCreature(NPC_CALISSA_HARRINGTON, CalissaHarringtonSpawnPos))
                                 {
                                     james->SetReactState(REACT_PASSIVE);
+                                    // As a passenger she is never engaged and would regenerate through Choking.
+                                    calissa->setRegeneratingHealth(false);
                                     calissa->CastSpell(james, VEHICLE_SPELL_RIDE_HARDCODED, true);
                                     calissa->SetInCombatWith(james);
                                 }
@@ -857,6 +867,16 @@ class instance_deadmines : public InstanceMapScript
                         case EVENT_SUMMON_VANESSA_VANCLEEF_BOSS:
                             instance->SummonCreature(BOSS_VANESSA_VAN_CLEEF, bossVanessaVanCleefSpawnPos);
                             break;
+                        case EVENT_CHECK_TRAP_PASSENGERS:
+                        {
+                            // The valves require riders. Don't strand the group if no one boarded or all riders left.
+                            Creature* trap = GetCreature(DATA_VANESSAS_TRAP_BUNNY);
+                            if (!trap || !trap->GetVehicleKit() || !trap->GetVehicleKit()->IsVehicleInUse())
+                                SetBossState(DATA_VANESSA_VAN_CLEEF, FAIL);
+                            else
+                                events.Repeat(2s);
+                            break;
+                        }
                         case EVENT_CHECK_DEAD_PLAYERS:
                         {
                             uint8 instancePlayersCount = instance->GetPlayersCountExceptGMs();
@@ -874,7 +894,7 @@ class instance_deadmines : public InstanceMapScript
                                         deadPlayersCount++;
 
                                     if (deadPlayersCount == instancePlayersCount)
-                                        ResetVanessasNightmare();
+                                        SetBossState(DATA_VANESSA_VAN_CLEEF, FAIL);
                                 }
                             }
                             break;
@@ -908,7 +928,6 @@ class instance_deadmines : public InstanceMapScript
             {
                 ObjectGuid anchorGuid;
                 ObjectGuid ropeGuid;
-                Position ropePosition;
             };
 
             EventMap events;
@@ -924,12 +943,10 @@ class instance_deadmines : public InstanceMapScript
             GuidSet _helixNightmareGuidSet;
             GuidSet _mechanicalNightmareGuidSet;
             GuidSet _ripsnarlNightareGuidSet;
-            GuidSet _anchorGuidSet;
-            std::vector<RopeAnchorPair> _ropeAnchorPairs;
+            std::array<RopeAnchorPair, std::size(RopePos)> _ropeAnchorPairs;
             bool _firstCookieSpawn;
             bool _cookieSpawnChecked;
             bool _noteSpawnChecked;
-            bool _ropesSpawned;
         };
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override

@@ -56,7 +56,8 @@ enum DMDataTypes
     DATA_EMME_HARRINGTON,
     DATA_ERIK_HARRINGTON,
     DATA_CALISSA_HARRINGTON,
-    DATA_SUMMON_ROPES
+    DATA_SUMMON_ROPES,
+    DATA_VANESSA_INTRO
 };
 
 enum DMCreatures
@@ -152,6 +153,10 @@ enum DMSpells
     SPELL_FOG                               = 88768,
 
     // -- Vanessa VanCleef Encounter
+    SPELL_NOXIOUS_CONCOCTION                = 92100,
+    SPELL_NIGHTMARE_ELIXIR                  = 92113,
+    SPELL_VANESSAS_BLACKOUT_AURA            = 92120,
+    SPELL_HELIX_RIDE                        = 88337,
     SPELL_RIDE_MAGMA_VEHICLE                = 92378,
     SPELL_MOLTEN_MAGMA                      = 92424,
     SPELL_FORCE_MAGMA_TRAP_THROW            = 92489,
@@ -161,6 +166,10 @@ enum DMSpells
     SPELL_ADRENALINE                        = 92604,
     SPELL_NIGHTMARE_SLOW                    = 92559,
     SPELL_NIGHTMARE_AURA                    = 92563,
+    SPELL_NIGHTMARE_AURA_GLUBTOK            = 92565,
+    SPELL_NIGHTMARE_AURA_HELIX              = 92566,
+    SPELL_NIGHTMARE_AURA_MECHANICAL         = 92567,
+    SPELL_NIGHTMARE_AURA_RIPSNARL           = 92568,
     SPELL_CANCEL_NIGHTMARE_AURA_GLUBTOK     = 92584,
     SPELL_CANCEL_NIGHTMARE_AURA_HELIX       = 92585,
     SPELL_CANCEL_NIGHTMARE_AURA_MECHANICAL  = 92586,
@@ -171,6 +180,9 @@ enum DMSpells
     SPELL_NIGHTMARES_END                    = 92603,
     SPELL_CANCEL_NIGHTMARE_ELIXIR           = 92609,
 };
+
+uint32 const EventStartVigorousVanCleefVindicator = 27527;
+uint32 const WorldStateVigorousVanCleefVindicator = 5743;
 
 enum DMVanessasNightmareStages
 {

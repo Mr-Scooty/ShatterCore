@@ -188,10 +188,12 @@ class spell_deadmines_go_bananas : public SpellScript
 enum VanessasTrapBunny
 {
     EVENT_MOVE_DOWN = 1,
+    EVENT_RELOCATE_PASSENGERS,
     EVENT_SUMMON_VALVES,
     EVENT_ANNOUNCE_VALVES,
 
     SAY_ANNOUNCE_ACTIVATE_VALVES = 0,
+    SPELL_CLICK_VALVE = 94557,
 
     POINT_MOLTEN_MAGMA = 1,
 };
@@ -213,41 +215,39 @@ class npc_deadmines_vanessas_trap_bunny : public CreatureScript
 
         struct npc_deadmines_vanessas_trap_bunnyAI : public ScriptedAI
         {
-            npc_deadmines_vanessas_trap_bunnyAI(Creature* creature) : ScriptedAI(creature), _instance(creature->GetInstanceScript())
-            {
-                Inizialize();
-            }
-
-            void Inizialize()
-            {
-                _movementStarted = false;
-            }
+            npc_deadmines_vanessas_trap_bunnyAI(Creature* creature) : ScriptedAI(creature) { }
 
             void Reset() override
             {
-                Inizialize();
+                _events.Reset();
+                _movementStarted = false;
             }
 
             void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
             {
-                if (!passenger)
+                if (!passenger->IsPlayer())
                     return;
 
-                if (apply && passenger->GetTypeId() == TYPEID_PLAYER && !_movementStarted)
+                passenger->SetDisableGravity(apply);
+                if (apply && !_movementStarted)
                 {
-                    passenger->SetDisableGravity(true);
+                    // The party boards from the ship, outside the trap's visibility range.
+                    _events.ScheduleEvent(EVENT_RELOCATE_PASSENGERS, 1ms);
                     _events.ScheduleEvent(EVENT_SUMMON_VALVES, Seconds(2) + Milliseconds(900));
                     _events.ScheduleEvent(EVENT_MOVE_DOWN, Seconds(6));
                     _movementStarted = true;
                 }
-                else if (!apply)
-                    passenger->SetDisableGravity(false);
             }
 
             void DoAction(int32 action) override
             {
                 if (action == ACTION_EJECT_PLAYERS)
                 {
+                    _events.Reset();
+                    me->GetMotionMaster()->Clear();
+                    me->StopMoving();
+                    me->RemoveAurasDueToSpell(SPELL_MOLTEN_MAGMA);
+
                     if (Vehicle* vehicle = me->GetVehicleKit())
                         for (uint8 i = 0; i < 5; i++)
                             if (Unit* passenger = vehicle->GetPassenger(i))
@@ -284,6 +284,10 @@ class npc_deadmines_vanessas_trap_bunny : public CreatureScript
                 {
                     switch (eventId)
                     {
+                        case EVENT_RELOCATE_PASSENGERS:
+                            if (Vehicle* vehicle = me->GetVehicleKit())
+                                vehicle->RelocatePassengers();
+                            break;
                         case EVENT_MOVE_DOWN:
                             me->SetSpeed(MOVE_RUN, me->GetSpeed(MOVE_WALK) * 0.5f); // Moving down very, very slow
                             me->GetMotionMaster()->MovePoint(POINT_MOLTEN_MAGMA, trapBunnyMoveDownPos, false);
@@ -304,8 +308,7 @@ class npc_deadmines_vanessas_trap_bunny : public CreatureScript
             }
         private:
             EventMap _events;
-            InstanceScript* _instance;
-            bool _movementStarted;
+            bool _movementStarted = false;
         };
 
         CreatureAI* GetAI(Creature* creature) const override
@@ -323,13 +326,19 @@ class npc_deadmines_steam_valve : public CreatureScript
         {
             npc_deadmines_steam_valveAI(Creature* creature) : ScriptedAI(creature), _instance(creature->GetInstanceScript()) { }
 
-            void OnSpellClick(Unit* /*clicker*/, bool& /*result*/) override
+            void OnSpellClick(Unit* clicker, bool& result) override
             {
-                if (!me->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE))
+                if (me->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE) || !clicker->IsPlayer() || !clicker->IsAlive()
+                    || _instance->GetData(DATA_VANESSA_VAN_CLEEF_ENCOUNTER) != NIGHTMARE_STAGE_MAGMA_TRAP
+                    || !clicker->GetVehicleBase() || clicker->GetVehicleBase() != _instance->GetCreature(DATA_VANESSAS_TRAP_BUNNY))
                 {
-                    _instance->SetData(DATA_ACTIVATED_VENT, DONE);
-                    me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                    result = false;
+                    return;
                 }
+
+                me->RemoveAurasDueToSpell(SPELL_CLICK_VALVE);
+                me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                _instance->SetData(DATA_ACTIVATED_VENT, DONE);
             }
 
         private:
@@ -376,10 +385,6 @@ enum VanessaVanCleefGauntlet
     EVENT_ADRENALINE,
 
     SPELL_CANCEL_NIGHTMARE_AURA         = 92583,
-    SPELL_NIGHTMARE_AURA_GLUBTOK        = 92565,
-    SPELL_NIGHTMARE_AURA_HELIX          = 92566,
-    SPELL_NIGHTMARE_AURA_MECHANICAL     = 92567,
-    SPELL_NIGHTMARE_AURA_RIPSNARL       = 92568,
 };
 
 class npc_deadmines_vanessa_van_cleef_nightmare : public CreatureScript
@@ -510,7 +515,6 @@ enum HelixNightmare
     SAY_ANNOUNCE_HELIX_NIGHTMARE    = 0,
     SAY_ANNOUNCE_NIGHTMAR_SPIDERS   = 1,
 
-    SPELL_HELIX_RIDE            = 88337,
     SPELL_RIDE_FACE_TARGETING   = 88349,
     SPELL_PESTILENCE            = 91939,
     SPELL_SHADOW_FOG            = 92792,
@@ -557,7 +561,8 @@ class npc_deadmines_helix_nightmare : public CreatureScript
                     switch (eventId)
                     {
                         case EVENT_MAKE_ATTACKABLE:
-                            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+                            me->SetUnkillable(false);
+                            me->SetImmuneToAll(false);
                             break;
                         case EVENT_SPIRIT_STRIKE:
                             DoCastVictim(SPELL_SPIRIT_STRIKE);
@@ -568,6 +573,7 @@ class npc_deadmines_helix_nightmare : public CreatureScript
                             _events.ScheduleEvent(EVENT_SUMMON_NIGHTMARE_SKITTERLINGS, Milliseconds(600));
                             break;
                         case EVENT_RIDE_PLAYER:
+                            DoCastAOE(SPELL_HELIX_RIDE, true);
                             DoCastAOE(SPELL_RIDE_FACE_TARGETING, true);
                             _events.Repeat(Seconds(11));
                             break;
