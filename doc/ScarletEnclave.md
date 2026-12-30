@@ -20,10 +20,14 @@ The world database has 59 active death knight starting quest IDs. One character 
 
 ## New Avalon
 
+For **The Plaguebringer's Request** (12716), stand outside the breach at **1852, -5922, 106** on map 609. Try both the ride from Death's Breach and a login at the wall with nobody in Havenshire. Allow about two minutes for the first ghouls to reach the wall after the chapter starts. Watch several groups engage the Scarlet guards, then follow them through the opening and loot the Empty Cauldron in the inn basement at **1784, -5878, 109**. Another player joining should see the same battle.
+
+The [AzerothCore assault](https://github.com/azerothcore/azerothcore-wotlk/commit/c581abc4c) uses six necromancers and Gothik. Between rituals, each necromancer patrols for 20–30 seconds and Gothik for 50–60 seconds. Travel and casting add time. Only Gothik can raise a fallen gryphon, so air support varies. The [patrols](https://github.com/azerothcore/azerothcore-wotlk/commit/f9cbfcbe6) on the walls should have one commander or preacher per route.
+
 | Quest IDs | What to check |
 | --- | --- |
 | 12714, 12715 | Check the new Death's Breach phase and follow the orders to the Crypt of Remembrance. |
-| 12716, 12717, 12718 | Collect the cauldron, chain and ten skulls. Try Noth's brew before finishing the Crypt jobs. Turn in at the plague cauldron and repeat with twenty more skulls. |
+| 12716, 12717, 12718 | Collect the cauldron from the inn, the chain from the forge and ten skulls from Scarlet troops. Try Noth's brew before finishing the Crypt jobs. Turn in at the plague cauldron and repeat with twenty more skulls. |
 | 12719, 12720, 12722 | Kill the mayor, take the registry and open the box for Keleseth's Persuaders. Use them against living Scarlet troops until one talks. Check the counters for ten troops and fifteen citizens. |
 | 12723, 12724, 12725 | [Behind Scarlet Lines](https://warcraft.wiki.gg/wiki/Behind_Scarlet_Lines) requires 12716, 12720 and 12722. At the tavern, pick up the patrol schedule assignment and the search for Koltira. |
 | 12727, 12738 | At the rack, let Koltira move to his shield. Survive three acolyte waves, kill Valroth and loot his head from his remains. Return to Thassarian and visit Plaguefist. |
