@@ -25,6 +25,7 @@
 #include "Player.h"
 #include "ScriptedCreature.h"
 #include "ScriptMgr.h"
+#include "SpellAuras.h"
 #include "SpellScript.h"
 
 namespace ElwynnForest
@@ -626,9 +627,13 @@ enum COG_GameEvent
 
 struct npc_cameron : public ScriptedAI
 {
-    npc_cameron(Creature* creature) : ScriptedAI(creature)
+    npc_cameron(Creature* creature) : ScriptedAI(creature) { }
+
+    void JustAppeared() override
     {
-        _started = false;
+        // The house grid may first load after the daily start notification.
+        if (IsEventActive(GAME_EVENT_CHILDREN_OF_GOLDSHIRE))
+            OnGameEvent(true, GAME_EVENT_CHILDREN_OF_GOLDSHIRE);
     }
 
     static uint32 SoundPicker()
@@ -657,20 +662,17 @@ struct npc_cameron : public ScriptedAI
 
         Trinity::Containers::RandomShuffle(MovePosPositions);
 
-        // first we break formation because children will need to move on their own now
-        for (auto guid : _childrenGUIDs)
-            if (Creature* child = ObjectAccessor::GetCreature(*me, guid))
-                if (child->GetFormation())
-                    child->GetFormation()->RemoveMember(child);
-
-        // Move each child to an random position
+        // Replace the formation movement so it cannot resume after the point move.
         for (uint32 i = 0; i < _childrenGUIDs.size(); ++i)
         {
-            if (Creature* children = ObjectAccessor::GetCreature(*me, _childrenGUIDs[i]))
+            if (Creature* child = ObjectAccessor::GetCreature(*me, _childrenGUIDs[i]))
             {
-                children->SetWalk(true);
-                children->GetMotionMaster()->MovePoint(0, MovePosPositions.at(i));
-                me->SetHomePosition(MovePosPositions.at(i));
+                if (CreatureGroup* formation = child->GetFormation())
+                    formation->RemoveMember(child);
+                child->GetMotionMaster()->MoveIdle();
+                child->SetWalk(true);
+                child->SetHomePosition(MovePosPositions[i]);
+                child->GetMotionMaster()->MovePoint(0, MovePosPositions[i]);
             }
         }
         me->SetWalk(true);
@@ -680,6 +682,9 @@ struct npc_cameron : public ScriptedAI
 
     void WaypointReached(uint32 waypointId, uint32 pathId) override
     {
+        if (!_started)
+            return;
+
         switch (pathId)
         {
             case STORMWIND_PATH:
@@ -716,7 +721,6 @@ struct npc_cameron : public ScriptedAI
             {
                 if (waypointId == HOUSE_WAYPOINT)
                 {
-                    // Move childeren at last point
                     MoveTheChildren();
 
                     // After 30 seconds a random sound should play
@@ -729,18 +733,37 @@ struct npc_cameron : public ScriptedAI
 
     void OnGameEvent(bool start, uint16 eventId) override
     {
-        if (start && eventId == GAME_EVENT_CHILDREN_OF_GOLDSHIRE)
+        if (eventId != GAME_EVENT_CHILDREN_OF_GOLDSHIRE || start == _started)
+            return;
+
+        _started = start;
+        _events.Reset();
+        if (start)
         {
-            // Start event at 7 am
-            // Begin pathing
-            _events.ScheduleEvent(EVENT_BEGIN_EVENT, Seconds(2));
-            _started = true;
+            me->setActive(true);
+            _events.ScheduleEvent(EVENT_BEGIN_EVENT, 2s);
         }
-        else if (!start && eventId == GAME_EVENT_CHILDREN_OF_GOLDSHIRE)
+        else
         {
-            // Reset event at 8 am
-            _started = false;
-            _events.Reset();
+            // An interrupted walk should not strand the formation away from the house.
+            auto finish = [](Creature* child)
+            {
+                child->setActive(false);
+                float x, y, z, o;
+                child->GetRespawnPosition(x, y, z, &o);
+                if (!child->IsWithinDist3d(x, y, z, 10.0f))
+                {
+                    child->GetMotionMaster()->Clear();
+                    child->GetMotionMaster()->MoveIdle();
+                    child->SetHomePosition(x, y, z, o);
+                    child->NearTeleportTo(x, y, z, o);
+                }
+            };
+            for (ObjectGuid const& guid : _childrenGUIDs)
+                if (Creature* child = ObjectAccessor::GetCreature(*me, guid))
+                    finish(child);
+            finish(me);
+            _childrenGUIDs.clear();
         }
     }
 
@@ -778,35 +801,28 @@ struct npc_cameron : public ScriptedAI
                     }
                     break;
                 case EVENT_PLAY_SOUNDS:
+                    for (ObjectGuid const& guid : _childrenGUIDs)
+                        if (Creature* child = ObjectAccessor::GetCreature(*me, guid))
+                            child->SetFacingTo(child->GetHomePosition().GetOrientation());
+                    me->SetFacingTo(me->GetHomePosition().GetOrientation());
                     me->PlayDistanceSound(SoundPicker());
                     break;
                 case EVENT_BEGIN_EVENT:
                 {
-                    _childrenGUIDs.clear();
+                    if (!me->GetFormation())
+                        me->SearchFormation();
 
-                    // Get all childeren's guid's.
-                    if (Creature* dana = me->FindNearestCreature(NPC_DANA, 25.0f))
-                        _childrenGUIDs.push_back(dana->GetGUID());
-
-                    if (Creature* john = me->FindNearestCreature(NPC_JOHN, 25.0f))
-                        _childrenGUIDs.push_back(john->GetGUID());
-
-                    if (Creature* lisa = me->FindNearestCreature(NPC_LISA, 25.0f))
-                        _childrenGUIDs.push_back(lisa->GetGUID());
-
-                    if (Creature* aaron = me->FindNearestCreature(NPC_AARON, 25.0f))
-                        _childrenGUIDs.push_back(aaron->GetGUID());
-
-                    if (Creature* jose = me->FindNearestCreature(NPC_JOSE, 25.0f))
-                        _childrenGUIDs.push_back(jose->GetGUID());
-
-                    // If Formation was disbanded, remake.
-                    if (!me->GetFormation()->isFormed())
-                        for (auto guid : _childrenGUIDs)
-                            if (Creature* child = ObjectAccessor::GetCreature(*me, guid))
+                    for (uint32 entry : { NPC_DANA, NPC_JOHN, NPC_LISA, NPC_AARON, NPC_JOSE })
+                    {
+                        if (Creature* child = me->FindNearestCreature(entry, 25.0f))
+                        {
+                            _childrenGUIDs.push_back(child->GetGUID());
+                            if (!child->GetFormation())
                                 child->SearchFormation();
+                            child->setActive(true);
+                        }
+                    }
 
-                    // Start movement
                     me->GetMotionMaster()->MovePath(STORMWIND_PATH, false);
 
                     break;
@@ -819,8 +835,27 @@ struct npc_cameron : public ScriptedAI
 
 private:
     EventMap _events;
-    bool _started;
+    bool _started = false;
     GuidVector _childrenGUIDs;
+};
+
+// 62000 - Stinker Periodic
+class spell_elwynn_stinker_periodic : public AuraScript
+{
+    void AfterRemove(AuraEffect const* /*effect*/, AuraEffectHandleModes /*mode*/)
+    {
+        // The house cats share their entries with player companions. Only the
+        // permanent spawns need to walk home after fleeing from the skunk.
+        Creature* cat = GetTarget()->ToCreature();
+        if (cat && cat->GetSpawnId() && cat->GetZoneId() == 12 && cat->IsAlive() && !cat->IsInCombat() &&
+            GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired))
+            cat->GetMotionMaster()->MoveTargetedHome();
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove.Register(&spell_elwynn_stinker_periodic::AfterRemove, EFFECT_0, SPELL_AURA_MOD_FEAR, AURA_EFFECT_HANDLE_REAL);
+    }
 };
 }
 
@@ -833,4 +868,5 @@ void AddSC_elwynn_forest()
     RegisterCreatureAI(npc_hogger);
     RegisterCreatureAI(npc_elwynn_stormwind_charger);
     RegisterCreatureAI(npc_cameron);
+    RegisterSpellScript(spell_elwynn_stinker_periodic);
 }
