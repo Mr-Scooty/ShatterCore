@@ -177,15 +177,11 @@ enum RollingBoulders
     SEAT_0                                  = 0
 };
 
-uint32 boulderCombinationFirst[] =
+constexpr uint32 BoulderSequence[] =
 {
     SPELL_ROLLING_BOULDERS_SUMMON_RIGHT,
     SPELL_ROLLING_BOULDERS_SUMMON_CENTER,
-    SPELL_ROLLING_BOULDERS_SUMMON_LEFT
-};
-
-uint32 boulderCombinationSecond[] =
-{
+    SPELL_ROLLING_BOULDERS_SUMMON_LEFT,
     SPELL_ROLLING_BOULDERS_SUMMON_RIGHT,
     SPELL_ROLLING_BOULDERS_SUMMON_LEFT,
     SPELL_ROLLING_BOULDERS_SUMMON_CENTER
@@ -239,7 +235,7 @@ struct npc_zulgurub_berserking_boulder_roller : public ScriptedAI
     void Initialize()
     {
         me->SetReactState(REACT_PASSIVE);
-        _useSecondCombination = false;
+        _boulderIndex = 0;
     }
 
     void Reset() override
@@ -257,7 +253,7 @@ struct npc_zulgurub_berserking_boulder_roller : public ScriptedAI
     {
         _EnterEvadeMode();
         _events.Reset();
-        me->SetReactState(REACT_PASSIVE);
+        Initialize();
         me->GetMotionMaster()->MoveTargetedHome();
     }
 
@@ -278,16 +274,9 @@ struct npc_zulgurub_berserking_boulder_roller : public ScriptedAI
     {
         if (action == ACTION_ROLL_BOULDER)
         {
-            uint32 spellId = !_useSecondCombination ? boulderCombinationFirst[_boulderCount] : boulderCombinationSecond[_boulderCount];
-            DoCastSelf(spellId, true);
-
-            if (_boulderCount < 2)
-                _boulderCount++;
-            else
-            {
-                _boulderCount = 0;
-                _useSecondCombination = !_useSecondCombination ? true : false;
-            }
+            DoCastSelf(BoulderSequence[_boulderIndex], true);
+            if (++_boulderIndex == std::size(BoulderSequence))
+                _boulderIndex = 0;
         }
     }
 
@@ -306,7 +295,7 @@ struct npc_zulgurub_berserking_boulder_roller : public ScriptedAI
                 destination = BoulderMovePosRight;
                 break;
             default:
-                break;
+                return;
         }
 
         Movement::MoveSplineInit init(summon);
@@ -349,8 +338,7 @@ struct npc_zulgurub_berserking_boulder_roller : public ScriptedAI
 
 private:
     EventMap _events;
-    uint8 _boulderCount;
-    bool _useSecondCombination;
+    uint8 _boulderIndex;
 };
 
 class spell_zulgurub_rolling_boulders : public AuraScript
