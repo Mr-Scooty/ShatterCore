@@ -374,7 +374,12 @@ struct boss_murozond : public BossAI
                 me->CancelSpellMissiles(SPELL_DISTORTION_BOMB_2, true);
                 me->RemoveAllDynObjects();
                 DoCastSelf(SPELL_FADING);
-                DoCastAOE(SPELL_ACHIEVEMENT_CREDIT, true);
+
+                // Spell hits credit individual players only. Report the scripted
+                // victory once for each eligible guild and once to Dungeon Finder.
+                instance->DoUpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_BE_SPELL_TARGET, SPELL_ACHIEVEMENT_CREDIT, 0, me);
+                instance->UpdateEncounterStateForSpellCast(SPELL_ACHIEVEMENT_CREDIT, me);
+
                 me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
                 Talk(SAY_DEATH);
 
