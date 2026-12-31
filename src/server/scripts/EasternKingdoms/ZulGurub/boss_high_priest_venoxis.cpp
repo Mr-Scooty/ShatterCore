@@ -228,7 +228,7 @@ struct boss_high_priest_venoxis : public BossAI
 
         events.ScheduleEvent(EVENT_VENOMOUS_EFFUSION, 2s + 200ms);
         events.ScheduleEvent(EVENT_WHISPERS_OF_HETHISS, 6s);
-        events.ScheduleEvent(EVENT_TOXIC_LINK, 14s + 400ms);
+        events.ScheduleEvent(EVENT_TOXIC_LINK, 12s);
         events.ScheduleEvent(EVENT_BLESSING_OF_THE_SNAKE_GOD, 34s);
         instance->TriggerGameEvent(GAME_EVENT_ENABLE_ACHIEVEMENT);
     }
@@ -340,11 +340,13 @@ struct boss_high_priest_venoxis : public BossAI
                         DoCast(target, SPELL_WHISPERS_OF_HETHISS);
                     }
 
-                    if (events.GetTimeUntilEvent(EVENT_BLESSING_OF_THE_SNAKE_GOD) > 8000) // Avoid some conflicts with phase 2
+                    // Leave time for the full eight second channel on the next cast.
+                    if (events.GetTimeUntilEvent(EVENT_BLESSING_OF_THE_SNAKE_GOD) > 17000)
                         events.Repeat(8s + 500ms, 9s);
                     break;
                 case EVENT_TOXIC_LINK:
                     DoCastAOE(SPELL_TOXIC_LINK);
+                    events.Repeat(13s, 15s);
                     break;
                 case EVENT_BLESSING_OF_THE_SNAKE_GOD:
                     events.Reset();
@@ -365,16 +367,17 @@ struct boss_high_priest_venoxis : public BossAI
                     events.Repeat(13s);
                     break;
                 case EVENT_PREPARE_BLOODVENOM:
-                    events.Reset();
                     if (me->IsMovementPreventedByCasting())
-                        events.Repeat(1s);
-                    else
                     {
-                        DoCastSelf(SPELL_TRANSFORM_REMOVAL_PRIMER, true);
-                        me->AttackStop();
-                        me->SetReactState(REACT_PASSIVE);
-                        me->GetMotionMaster()->MovePoint(POINT_ALTAR, AltarPos);
+                        events.Repeat(1s);
+                        break;
                     }
+
+                    events.Reset();
+                    DoCastSelf(SPELL_TRANSFORM_REMOVAL_PRIMER, true);
+                    me->AttackStop();
+                    me->SetReactState(REACT_PASSIVE);
+                    me->GetMotionMaster()->MovePoint(POINT_ALTAR, AltarPos);
                     break;
                 case EVENT_TALK_BLOODVENOM:
                     Talk(SAY_BLOODVENOM);
@@ -425,6 +428,9 @@ struct boss_high_priest_venoxis : public BossAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
 
         DoMeleeAttackIfReady();
@@ -473,7 +479,10 @@ class spell_venoxis_toxic_link_targeting : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (targets.size() > 2)
+        targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
+        if (targets.size() < 2)
+            targets.clear();
+        else if (targets.size() > 2)
             Trinity::Containers::RandomResize(targets, 2);
     }
 
@@ -513,12 +522,7 @@ class spell_venoxis_toxic_link_ally : public SpellScript
 
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (targets.empty())
-        {
-            GetCaster()->RemoveAurasDueToSpell(SPELL_TOXIC_LINK_AURA);
-            return;
-        }
-
+        targets.remove(GetCaster());
         targets.remove_if(Trinity::UnitAuraCheck(false, SPELL_TOXIC_LINK_AURA));
 
         if (targets.empty())
@@ -558,6 +562,7 @@ class spell_venoxis_blood_venom_forcecast : public SpellScript
         if (targets.empty())
             return;
 
+        targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
         if (targets.size() > 3)
             Trinity::Containers::RandomResize(targets, 3);
     }

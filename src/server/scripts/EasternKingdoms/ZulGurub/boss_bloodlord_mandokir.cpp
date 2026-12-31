@@ -118,6 +118,9 @@ struct boss_bloodlord_mandokir : public BossAI
 
     void JustEngagedWith(Unit* who) override
     {
+        _ohganotSoFast = true;
+        _reanimateOhganCooldown = false;
+        _reviveGUID.Clear();
         BossAI::JustEngagedWith(who);
         Talk(SAY_AGGRO);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
@@ -195,6 +198,10 @@ struct boss_bloodlord_mandokir : public BossAI
     {
         if (me->HealthBelowPctDamaged(20, damage) && !me->HasAura(SPELL_FRENZY))
         {
+            // In Frenzy the only remaining offensive cast is Decapitate.
+            uint32 nextDecapitate = events.GetTimeUntilEvent(EVENT_DECAPITATE);
+            events.Reset();
+            events.ScheduleEvent(EVENT_DECAPITATE, std::min(nextDecapitate, 17500u));
             DoCast(me, SPELL_FRENZY, true);
             Talk(SAY_FRENZY);
             Talk(EMOTE_FRENZY);
@@ -206,14 +213,16 @@ struct boss_bloodlord_mandokir : public BossAI
         switch (action)
         {
             case ACTION_OHGAN_IS_DEATH:
-                events.ScheduleEvent(EVENT_REANIMATE_OHGAN, 4s);
+                if (!me->HasAura(SPELL_FRENZY))
+                    events.RescheduleEvent(EVENT_REANIMATE_OHGAN, 4s);
                 _ohganotSoFast = false;
                 break;
             case ACTION_START_REVIVE:
             {
                 std::list<Creature*> creatures;
                 GetCreatureListWithEntryInGrid(creatures, me, NPC_CHAINED_SPIRIT, 200.0f);
-                creatures.remove_if(Trinity::AnyDeadUnitCheck());
+                // A single slam can kill several players. Each needs a free spirit.
+                creatures.remove_if([](Creature* spirit) { return !spirit->IsAlive() || !spirit->IsAIEnabled() || spirit->AI()->GetGUID(); });
                 creatures.remove_if(Trinity::UnitAuraCheck(true, SPELL_OHGAN_ORDERS_TRIGGER));
                 Trinity::Containers::RandomResize(creatures, 1);
                 if (creatures.empty())
@@ -330,6 +339,10 @@ struct npc_mandokir_ohgan : public ScriptedAI
         if (damage >= me->GetHealth())
         {
             damage = 0;
+            if (me->HasAura(SPELL_PERMANENT_FEIGN_DEATH))
+                return;
+
+            _events.Reset();
             me->AttackStop();
             me->SetHealth(0);
             me->SetTarget(ObjectGuid::Empty);
@@ -361,7 +374,7 @@ struct npc_mandokir_ohgan : public ScriptedAI
 
     void UpdateAI(uint32 diff) override
     {
-        if (!UpdateVictim() && _allowPlayerCombat)
+        if (me->HasAura(SPELL_PERMANENT_FEIGN_DEATH) || (!UpdateVictim() && _allowPlayerCombat))
             return;
 
         _events.Update(diff);
@@ -405,6 +418,11 @@ struct npc_mandokir_chained_spirit : public PassiveAI
     void SetGUID(ObjectGuid const& guid, int32 /*id = 0 */) override
     {
         _revivePlayerGUID = guid;
+    }
+
+    ObjectGuid GetGUID(int32) const override
+    {
+        return _revivePlayerGUID;
     }
 
     void DoAction(int32 action) override
@@ -466,7 +484,7 @@ class NonVictimTargetSelector
         bool operator() (WorldObject* target)
         {
             if (Unit* victim = _me->GetVictim())
-                return victim == target;
+                return !target->IsPlayer() || victim == target;
 
             return true;
         }
@@ -665,9 +683,9 @@ class achievement_ohganot_so_fast : public AchievementCriteriaScript
    public:
        achievement_ohganot_so_fast() : AchievementCriteriaScript("achievement_ohganot_so_fast") { }
 
-       bool OnCheck(Player* /*player*/, Unit* target)
+       bool OnCheck(Player* /*player*/, Unit* target) override
        {
-           return target && target->GetAI()->GetData(DATA_OHGANOT_SO_FAST);
+           return target && target->IsAIEnabled() && target->GetAI()->GetData(DATA_OHGANOT_SO_FAST);
        }
 };
 }

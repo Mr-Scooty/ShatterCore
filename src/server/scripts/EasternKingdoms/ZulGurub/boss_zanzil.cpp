@@ -145,6 +145,8 @@ struct boss_zanzil : public BossAI
         _zombieGroupToRespawn = 0;
         _berserkerToRespawn = 0;
         _lastSecretTechnique = TECHNIQUE_NONE;
+        _reservedTargetGUIDs.clear();
+        _toxicGasGUIDs.clear();
     }
 
     void Reset() override
@@ -163,6 +165,7 @@ struct boss_zanzil : public BossAI
     void JustEngagedWith(Unit* who) override
     {
         BossAI::JustEngagedWith(who);
+        instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
         Talk(SAY_AGGRO);
         events.ScheduleEvent(EVENT_ZANZILI_FIRE, 13s, 14s);
         events.ScheduleEvent(EVENT_TERRIBLE_TONIC, 10s, 11s);
@@ -173,6 +176,7 @@ struct boss_zanzil : public BossAI
     void JustDied(Unit* /*killer*/) override
     {
         _JustDied();
+        instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_ZANZILS_GRAVEYARD_GAS_DAMAGE);
 
         for (ObjectGuid guid : _toxicGasGUIDs)
@@ -184,6 +188,7 @@ struct boss_zanzil : public BossAI
 
     void EnterEvadeMode(EvadeReason /*why*/) override
     {
+        instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         _EnterEvadeMode();
         summons.DespawnAll();
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_ZANZILS_GRAVEYARD_GAS_DAMAGE);
@@ -267,17 +272,16 @@ struct boss_zanzil : public BossAI
                     events.RescheduleEvent(EVENT_TERRIBLE_TONIC, 12s);
                     events.RescheduleEvent(EVENT_VOODOO_BOLT, 12s + 100ms);
 
-                    SecretTechniques technique = RAND(TECHNIQUE_BLUE_RESURRECTION_ELIXIR, TECHNIQUE_GRAVEYARD_GAS);
-                    // Make sure that we wont get the same technique twice
-                    if (technique == _lastSecretTechnique)
-                        technique = SecretTechniques(technique + 1);
-                    if (technique > TECHNIQUE_GRAVEYARD_GAS)
-                        technique = RAND(TECHNIQUE_BLUE_RESURRECTION_ELIXIR, TECHNIQUE_RED_RESURRECTION_ELIXIR);
+                    SecretTechniques technique;
+                    do
+                        technique = SecretTechniques(urand(TECHNIQUE_BLUE_RESURRECTION_ELIXIR, TECHNIQUE_GRAVEYARD_GAS));
+                    while (technique == _lastSecretTechnique);
 
                     switch (technique)
                     {
                         case TECHNIQUE_BLUE_RESURRECTION_ELIXIR:
                         {
+                            _berserkerToRespawn = 0;
                             Position nearestPos = ZanziliBerserkerPositions[0];
                             for (uint8 i = 1; i < 3; i++)
                             {
@@ -297,6 +301,7 @@ struct boss_zanzil : public BossAI
                         case TECHNIQUE_RED_RESURRECTION_ELIXIR:
                         {
                             _reservedTargetGUIDs.clear();
+                            _zombieGroupToRespawn = 0;
                             Position nearestPos = ZanziliZombieSpellDestinations[0];
                             for (uint8 i = 1; i < 4; i++)
                             {
@@ -346,13 +351,19 @@ struct boss_zanzil : public BossAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
         DoMeleeAttackIfReady();
     }
 
-    GuidVector const GetAlreadyTargetedObjectGuids()
+    void RemoveReservedTargets(std::list<WorldObject*>& targets) const
     {
-            return _reservedTargetGUIDs;
+        targets.remove_if([this](WorldObject* target)
+        {
+            return std::find(_reservedTargetGUIDs.begin(), _reservedTargetGUIDs.end(), target->GetGUID()) != _reservedTargetGUIDs.end();
+        });
     }
 
 private:
@@ -507,23 +518,6 @@ class spell_zanzil_zanzils_resurrection_elixir : public AuraScript
     }
 };
 
-class UnusedGuidTargetSelector
-{
-    public:
-        UnusedGuidTargetSelector(GuidVector reservedGuids) : _reservedGuids(reservedGuids) { }
-
-        bool operator() (WorldObject* target)
-        {
-            for (ObjectGuid guid : _reservedGuids)
-                if (guid == target->GetGUID())
-                    return true;
-
-            return false;
-        }
-
-        GuidVector _reservedGuids;
-};
-
 class spell_zanzil_zanzils_resurrection_elixir_red_script : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
@@ -531,16 +525,10 @@ class spell_zanzil_zanzils_resurrection_elixir_red_script : public SpellScript
         if (targets.empty())
             return;
 
-        // Create a backup which we are going to use if we have no unique target left anymore
-        std::list<WorldObject*> targetsCopy = targets;
-
-        // This is ugly as fuck but there is no other way to get already targeted zombies
+        // Each pulse should awaken fresh zombies from this group.
         if (Creature* creature = GetCaster()->ToCreature())
-            if (creature->IsAIEnabled())
-                targets.remove_if(UnusedGuidTargetSelector(CAST_AI(boss_zanzil, creature->AI())->GetAlreadyTargetedObjectGuids()));
-
-        if (targets.empty())
-            targets = targetsCopy;
+            if (boss_zanzil* zanzil = CAST_AI(boss_zanzil, creature->AI()))
+                zanzil->RemoveReservedTargets(targets);
 
         Trinity::Containers::RandomResize(targets, 5);
     }
@@ -595,16 +583,9 @@ class spell_zanzil_zanzils_graveyard_gas : public SpellScript
         if (targets.empty())
             return;
 
-        // Create a backup which we are going to use if we have no unique target left anymore
-        std::list<WorldObject*> targetsCopy = targets;
-
-        // This is ugly as fuck but there is no other way to get already targeted gas stalkers
         if (Creature* creature = GetCaster()->ToCreature())
-            if (creature->IsAIEnabled())
-                targets.remove_if(UnusedGuidTargetSelector(CAST_AI(boss_zanzil, creature->AI())->GetAlreadyTargetedObjectGuids()));
-
-        if (targets.empty())
-            targets = targetsCopy;
+            if (boss_zanzil* zanzil = CAST_AI(boss_zanzil, creature->AI()))
+                zanzil->RemoveReservedTargets(targets);
 
         Trinity::Containers::RandomResize(targets, 3);
     }

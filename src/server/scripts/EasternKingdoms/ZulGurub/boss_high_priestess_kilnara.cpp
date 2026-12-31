@@ -16,6 +16,7 @@
  */
 
 #include "GridNotifiers.h"
+#include "MotionMaster.h"
 #include "ObjectMgr.h"
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
@@ -45,6 +46,7 @@ enum Spells
     SPELL_KILNARA_HOVER_VISUAL_1    = 97459,
     SPELL_KILNARA_HOVER_VISUAL_2    = 97428,
     SPELL_SHADOW_BOLT               = 96516,
+    SPELL_SHADOW_BOLT_HEROIC        = 96956,
     SPELL_TEARS_OF_BLOOD            = 96438,
     SPELL_WAIL_OF_SORROW            = 96909,
     SPELL_LASH_OF_ANGUISH           = 96423,
@@ -71,7 +73,6 @@ enum Events
     // High Priestess Kilnara
     EVENT_SHADOW_BOLT = 1,
     EVENT_TEARS_OF_BLOOD,
-    EVENT_WAIL_OF_SORROW,
     EVENT_LASH_OF_ANGUISH,
     EVENT_WAVE_OF_AGONY,
     EVENT_MAKE_PANTHERS_ATTACKABLE,
@@ -104,6 +105,7 @@ struct boss_high_priestess_kilnara : public BossAI
     void Initialize()
     {
         _transformed = false;
+        _ravageTarget.Clear();
     }
 
     void Reset() override
@@ -159,6 +161,7 @@ struct boss_high_priestess_kilnara : public BossAI
     {
         if (!_transformed && me->HealthBelowPctDamaged(50, damage))
         {
+            me->InterruptNonMeleeSpells(true);
             events.Reset();
             events.ScheduleEvent(EVENT_TRANSFORM, 1ms);
             _transformed = true;
@@ -167,6 +170,9 @@ struct boss_high_priestess_kilnara : public BossAI
 
     void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason reason) override
     {
+        if (spell->Id == SPELL_SHADOW_BOLT || spell->Id == SPELL_SHADOW_BOLT_HEROIC)
+            me->MakeInterruptable(false);
+
         if (reason != SPELL_FINISHED_SUCCESSFUL_CAST)
             return;
 
@@ -215,6 +221,7 @@ struct boss_high_priestess_kilnara : public BossAI
             switch (eventId)
             {
                 case EVENT_SHADOW_BOLT:
+                    me->MakeInterruptable(true);
                     DoCastVictim(SPELL_SHADOW_BOLT);
                     events.Repeat(2s, 2s + 500ms);
                     break;
@@ -287,25 +294,34 @@ struct boss_high_priestess_kilnara : public BossAI
                     break;
                 case EVENT_PREPARE_RAVAGE:
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
-                        AttackStart(target);
+                    {
+                        _ravageTarget = target->GetGUID();
+                        me->GetMotionMaster()->MoveChase(target, 0.0f, float(M_PI));
+                    }
                     events.ScheduleEvent(EVENT_RAVAGE_CAMOUFLAGE, 4s);
                     break;
                 case EVENT_RAVAGE_CAMOUFLAGE:
                     me->SetReactState(REACT_AGGRESSIVE);
                     me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_NON_ATTACKABLE);
                     me->RemoveAurasDueToSpell(SPELL_CAMOUFLAGE);
-                    if (Player* player = me->SelectNearestPlayer(10.0f))
-                        DoCast(player, SPELL_RAVAGE_CAMOUFLAGE);
+                    if (Player* player = ObjectAccessor::GetPlayer(*me, _ravageTarget))
+                        me->SetFacingToObject(player);
+                    DoCastAOE(SPELL_RAVAGE_CAMOUFLAGE);
+                    _ravageTarget.Clear();
                     break;
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
 
         if (_transformed)
             DoMeleeAttackIfReady();
     }
 private:
+    ObjectGuid _ravageTarget;
     bool _transformed;
 };
 

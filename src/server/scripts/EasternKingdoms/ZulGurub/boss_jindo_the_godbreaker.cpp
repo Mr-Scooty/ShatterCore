@@ -225,12 +225,14 @@ struct boss_jindo_the_godbreaker : public BossAI
     void Initialize()
     {
         _brokenChainsCount = 0;
+        berserkersByMaskMap.clear();
     }
 
     void Reset() override
     {
         _Reset();
         Initialize();
+        me->SetReactState(REACT_AGGRESSIVE);
         events.SetPhase(PHASE_PRE_FIGHT);
         events.ScheduleEvent(EVENT_DRAIN_SPIRIT_ESSENCE, 1s, 0, PHASE_PRE_FIGHT);
         PhasingHandler::AddPhase(me, PHASE_ID_SPIRIT_WORLD, true);
@@ -238,7 +240,8 @@ struct boss_jindo_the_godbreaker : public BossAI
 
     void JustAppeared() override
     {
-        SetupEncounter();
+        if (instance->GetBossState(DATA_JINDO_THE_GODBREAKER) != DONE)
+            SetupEncounter();
     }
 
     void JustEngagedWith(Unit* who) override
@@ -262,18 +265,33 @@ struct boss_jindo_the_godbreaker : public BossAI
     void JustDied(Unit* /*killer*/) override
     {
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        // Keep Hakkar and both actors alive for the scheduled epilogue.
+        // _JustDied() would immediately despawn the entire summon list.
+        events.Reset();
+        scheduler.CancelAll();
+        instance->SetBossState(DATA_JINDO_THE_GODBREAKER, DONE);
         DoCastSelf(SPELL_TRANSFORM, true);
     }
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (me->HealthBelowPctDamaged(70, damage) && !events.IsInPhase(PHASE_TWO))
+        if (events.IsInPhase(PHASE_TWO))
         {
+            damage = 0;
+            return;
+        }
+
+        if (me->HealthBelowPctDamaged(70, damage))
+        {
+            // Only breaking all three chains can end the encounter.
+            damage = me->GetHealth() > me->CountPctFromMaxHealth(70) ? me->GetHealth() - me->CountPctFromMaxHealth(70) : 0;
             events.SetPhase(PHASE_TWO);
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
             me->InterruptNonMeleeSpells(true);
             me->AttackStop();
             me->SetReactState(REACT_PASSIVE);
             me->GetMotionMaster()->MovePoint(POINT_ENTER_SPIRIT_WORLD, JindoPhaseTwoMovePosition);
+            events.ScheduleEvent(EVENT_ENTER_SPIRIT_WORLD, 10s, 0, PHASE_TWO);
             Talk(SAY_JINDO_SPIRIT_PHASE);
         }
     }
@@ -286,8 +304,7 @@ struct boss_jindo_the_godbreaker : public BossAI
         if (id == POINT_ENTER_SPIRIT_WORLD)
         {
             me->SetFacingTo(1.570796f);
-            events.ScheduleEvent(EVENT_ENTER_SPIRIT_WORLD, 1s);
-            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+            events.RescheduleEvent(EVENT_ENTER_SPIRIT_WORLD, 1s, 0, PHASE_TWO);
         }
     }
 
@@ -363,10 +380,13 @@ struct boss_jindo_the_godbreaker : public BossAI
                 }
                 break;
             case NPC_HAKKARS_CHAINS:
+                if (!events.IsInPhase(PHASE_TWO) || _brokenChainsCount >= 3)
+                    break;
+
                 summon->DespawnOrUnsummon(2s + 500ms);
                 if (Creature* spirit = instance->GetCreature(DATA_SPIRIT_OF_HAKKAR))
                 {
-                    if (_brokenChainsCount < 2)
+                    if (++_brokenChainsCount < 3)
                         spirit->PlayDirectSound(SOUND_SPIRIT_OF_HAKKAR_LAUGH);
                     else
                     {
@@ -376,10 +396,7 @@ struct boss_jindo_the_godbreaker : public BossAI
                             {
                                 if (summon->GetEntry() != NPC_JINDO_THE_GODBREAKER && summon->GetEntry() != NPC_SPIRIT_OF_HAKKAR
                                     && summon->GetEntry() != NPC_SHADOW_OF_HAKKAR)
-                                {
-                                    summon->KillSelf();
                                     summon->DespawnOrUnsummon(1s);
-                                }
                             }
                         }
 
@@ -405,7 +422,6 @@ struct boss_jindo_the_godbreaker : public BossAI
                             jindo->m_Events.AddEventAtOffset(new DelayedTalkEvent(jindo, SAY_JINDO_DEFEATED), 18s + 500ms);
                         }
                     }
-                    _brokenChainsCount++;
                 }
                 break;
             default:
@@ -418,7 +434,7 @@ struct boss_jindo_the_godbreaker : public BossAI
         switch (action)
         {
             case ACTION_TRIGGER_JINDO_INTRO:
-                if (me->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE))
+                if (events.IsInPhase(PHASE_PRE_FIGHT) && me->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE))
                 {
                     me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
                     me->RemoveAurasDueToSpell(SPELL_COSMETIC_ALPHA_STATE_25_PCT);
@@ -466,6 +482,7 @@ struct boss_jindo_the_godbreaker : public BossAI
                     events.Repeat(19s, 20s);
                     break;
                 case EVENT_ENTER_SPIRIT_WORLD:
+                    me->GetMotionMaster()->MoveIdle();
                     DoCastAOE(SPELL_ADD_PLAYERS_TO_THREAT_LIST);
                     DoCastAOE(SPELL_SPIRIT_WORLD);
                     DoCastSelf(SPELL_VANISH);
