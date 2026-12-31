@@ -18,19 +18,9 @@
 /*
  * Asira Dawnslayer (54968) - second boss of Hour of Twilight.
  *
- * Choreography from retail sniffs + era DBM:
- *  - She rides the incoming Life Warden down (killing it - the drake crash-lands
- *    and lies wounded), leaps off at the crash and banters with Thrall for ~21s,
- *    then opens combat herself ("Let's get to work, shall we?").
- *  - Mark of Silence every 8.5s (metronomic); Choking Smoke Bomb first at ~10s
- *    then every 23.1s (with her combat bark); Throw Knife is the era mechanic:
- *    a body-blockable projectile that silences a marked target it strikes
- *    (rider spell 103587, wired through the knife's dummy effect).
- *  - Blade Barrier at 30%: hits under 40k are reduced to 1; a bigger hit
- *    shatters it. It cascades into Lesser Blade Barrier (30k) when removed -
- *    sniffs show the cascade at exactly the 12s aura expiry too.
- *  - Thrall fights alongside: Lava Burst filler and a Rising Fire Totem every
- *    ~23s (handled in hour_of_twilight.cpp).
+ * One caster at a time receives a mark. Spell casts trigger an interceptable
+ * knife. Smoke stays at the point of deployment when the tank moves Asira.
+ * The large and lesser barriers use their own spell data for the thresholds.
  */
 
 #include "ScriptMgr.h"
@@ -69,7 +59,6 @@ enum Events
     EVENT_INTRO_THRALL_REPLY,   // Thrall: "I haven't come to be stopped..."
     EVENT_INTRO_ENGAGE,         // "Let's get to work, shall we?"
     EVENT_MARK_OF_SILENCE,
-    EVENT_THROW_KNIFE,
     EVENT_SMOKE_BOMB
 };
 
@@ -101,7 +90,7 @@ struct boss_asira_dawnslayer : public BossAI
     void JustAppeared() override
     {
         // Grid reload after the arrival RP: stand at the crash site, open for pulls.
-        if (instance->GetData(DATA_ESCORT_STAGE) >= STAGE_ASIRA_READY && instance->GetBossState(DATA_ASIRA_DAWNSLAYER) != DONE && me->IsVisible())
+        if (!me->GetVehicle() && !_arrived && me->IsVisible() && instance->GetData(DATA_ESCORT_STAGE) == STAGE_ASIRA_READY)
         {
             _arrived = true;
             OpenForPulls();
@@ -114,6 +103,7 @@ struct boss_asira_dawnslayer : public BossAI
         if (action != ACTION_ASIRA_ARRIVES || _arrived)
             return;
         _arrived = true;
+        me->SetHomePosition(AsiraJumpPosition);
         me->SetVisible(true);
         me->NearTeleportTo(AsiraJumpPosition.GetPositionX() - 3.0f, AsiraJumpPosition.GetPositionY() + 3.0f, AsiraJumpPosition.GetPositionZ() + 18.0f, AsiraJumpPosition.GetOrientation());
         DoCastSelf(SPELL_ASIRA_DISMOUNT, true);
@@ -124,7 +114,7 @@ struct boss_asira_dawnslayer : public BossAI
             if (Creature* warden = instance->GetCreature(DATA_LIFE_WARDEN_THRALLS))
                 me->CastSpell(warden, SPELL_MUTILATE, true);
             if (thrall->IsAIEnabled())
-                thrall->AI()->Talk(SAY_THRALL_ASSASSIN); // +4.9s on retail; acceptable up front
+                thrall->AI()->Talk(SAY_THRALL_ASSASSIN);
         }
         events.ScheduleEvent(EVENT_INTRO_BANTER_1, 8s);
         events.ScheduleEvent(EVENT_INTRO_THRALL_REPLY, 20s);
@@ -150,8 +140,7 @@ struct boss_asira_dawnslayer : public BossAI
         BossAI::JustEngagedWith(who);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
         events.ScheduleEvent(EVENT_MARK_OF_SILENCE, 1s);
-        events.ScheduleEvent(EVENT_THROW_KNIFE, 6s);
-        events.ScheduleEvent(EVENT_SMOKE_BOMB, 10s);
+        events.ScheduleEvent(EVENT_SMOKE_BOMB, 16s);
         if (Creature* thrall = instance->GetCreature(DATA_THRALL_GALAKROND))
             if (thrall->IsAIEnabled())
                 thrall->AI()->DoAction(ACTION_ASIRA_ENGAGED);
@@ -159,7 +148,7 @@ struct boss_asira_dawnslayer : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (_barrierTriggered || !me->HealthBelowPctDamaged(30, damage))
+        if (_barrierTriggered || damage >= me->GetHealth() || !me->HealthBelowPctDamaged(30, damage))
             return;
         _barrierTriggered = true;
         DoCastSelf(SPELL_BLADE_BARRIER, true);
@@ -174,6 +163,7 @@ struct boss_asira_dawnslayer : public BossAI
     void JustDied(Unit* /*killer*/) override
     {
         _JustDied();
+        ClearEffects();
         Talk(SAY_DEATH);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         if (Creature* thrall = instance->GetCreature(DATA_THRALL_GALAKROND))
@@ -181,8 +171,20 @@ struct boss_asira_dawnslayer : public BossAI
                 thrall->AI()->DoAction(ACTION_ASIRA_DEAD);
     }
 
+    void ClearEffects()
+    {
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_MARK_OF_SILENCE);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SILENCED);
+        me->RemoveDynObject(SPELL_CHOKING_SMOKE_BOMB);
+        if (Creature* totem = me->FindNearestCreature(NPC_RISING_FIRE_TOTEM, 150.0f))
+            totem->DespawnOrUnsummon();
+    }
+
     void EnterEvadeMode(EvadeReason why) override
     {
+        ClearEffects();
+        if (Creature* thrall = instance->GetCreature(DATA_THRALL_GALAKROND))
+            thrall->AI()->DoAction(ACTION_RESET_SUPPORT);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         BossAI::EnterEvadeMode(why);
     }
@@ -190,6 +192,9 @@ struct boss_asira_dawnslayer : public BossAI
     void UpdateAI(uint32 diff) override
     {
         events.Update(diff);
+
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
 
         // Intro banter runs outside of combat.
         while (uint32 eventId = events.ExecuteEvent())
@@ -224,35 +229,10 @@ struct boss_asira_dawnslayer : public BossAI
                     DoCastAOE(SPELL_MARK_OF_SILENCE);
                     events.Repeat(8500ms);
                     break;
-                case EVENT_THROW_KNIFE:
-                {
-                    // Prefer the marked target - forcing the party to body-block.
-                    Unit* target = nullptr;
-                    Map::PlayerList const& players = me->GetMap()->GetPlayers();
-                    for (auto const& ref : players)
-                        if (Player* player = ref.GetSource())
-                            if (player->IsAlive() && player->HasAura(SPELL_MARK_OF_SILENCE))
-                            {
-                                target = player;
-                                break;
-                            }
-                    if (!target)
-                        target = SelectTarget(SELECT_TARGET_RANDOM, 0, 80.0f, true);
-                    if (target)
-                        DoCast(target, SPELL_THROW_KNIFE);
-                    events.Repeat(10s);
-                    break;
-                }
                 case EVENT_SMOKE_BOMB:
                     Talk(SAY_BARK);
-                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, [this](Unit* who)
-                        {
-                            return who->GetTypeId() == TYPEID_PLAYER && me->GetDistance(who) > 10.0f;
-                        }))
-                        me->CastSpell(target->GetPosition(), SPELL_CHOKING_SMOKE_BOMB, false);
-                    else if (Unit* anyTarget = SelectTarget(SELECT_TARGET_RANDOM, 0, 60.0f, true))
-                        me->CastSpell(anyTarget->GetPosition(), SPELL_CHOKING_SMOKE_BOMB, false);
-                    events.Repeat(23100ms);
+                    me->CastSpell(me->GetPosition(), SPELL_CHOKING_SMOKE_BOMB, false);
+                    events.Repeat(24s);
                     break;
                 default:
                     break;
@@ -268,32 +248,39 @@ private:
     bool _arrived;
 };
 
-// Mark of Silence (102726) - the DBC effect is a map-wide enemy-area aura;
-// retail marks a single (caster-type) player.
+// The mark lasts 20 seconds. The aura procs at cast time, including heals.
 class spell_asira_mark_of_silence : public SpellScript
 {
     void SelectMark(std::list<WorldObject*>& targets)
     {
-        std::list<WorldObject*> manaUsers;
-        for (WorldObject* target : targets)
-            if (Unit* unit = target->ToUnit())
-                if (unit->GetTypeId() == TYPEID_PLAYER && unit->GetPowerType() == POWER_MANA)
-                    manaUsers.push_back(target);
-
-        std::list<WorldObject*>& pool = manaUsers.empty() ? targets : manaUsers;
-        if (pool.empty())
+        targets.remove_if([](WorldObject* target)
         {
-            targets.clear();
-            return;
-        }
-        WorldObject* mark = Trinity::Containers::SelectRandomContainerElement(pool);
-        targets.clear();
-        targets.push_back(mark);
+            Player* player = target->ToPlayer();
+            return !player || player->GetPowerType() != POWER_MANA;
+        });
+        if (targets.size() > 1)
+            Trinity::Containers::RandomResize(targets, 1);
     }
 
     void Register() override
     {
         OnObjectAreaTargetSelect.Register(&spell_asira_mark_of_silence::SelectMark, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
+    }
+};
+
+class spell_asira_mark_of_silence_AuraScript : public AuraScript
+{
+    void ThrowKnife(AuraEffect const* /*aurEff*/, ProcEventInfo& /*eventInfo*/)
+    {
+        PreventDefaultAction();
+        if (Unit* asira = GetCaster())
+            if (asira->IsAlive() && asira->IsInCombat())
+                asira->CastSpell(GetTarget(), SPELL_THROW_KNIFE, true);
+    }
+
+    void Register() override
+    {
+        OnEffectProc.Register(&spell_asira_mark_of_silence_AuraScript::ThrowKnife, EFFECT_0, SPELL_AURA_PROC_TRIGGER_SPELL);
     }
 };
 
@@ -314,6 +301,12 @@ class spell_asira_throw_knife : public SpellScript
 
         float const lineWidth = 2.0f;
         float intendedDist = caster->GetExactDist2d(intended);
+        if (intendedDist < 0.01f)
+        {
+            targets.clear();
+            targets.push_back(intended);
+            return;
+        }
         float dirX = (intended->GetPositionX() - caster->GetPositionX()) / intendedDist;
         float dirY = (intended->GetPositionY() - caster->GetPositionY()) / intendedDist;
 
@@ -321,7 +314,7 @@ class spell_asira_throw_knife : public SpellScript
         float best = intendedDist;
         for (WorldObject* target : targets)
         {
-            if (target == intended || !target->IsUnit() || !target->ToUnit()->IsAlive())
+            if (target == intended || !target->IsPlayer() || !target->ToUnit()->IsAlive())
                 continue;
             float relX = target->GetPositionX() - caster->GetPositionX();
             float relY = target->GetPositionY() - caster->GetPositionY();
@@ -336,27 +329,20 @@ class spell_asira_throw_knife : public SpellScript
 
         targets.clear();
         targets.push_back(hit);
-        _hitGUID = hit->GetGUID();
     }
 
-    void HandleSilenceRider()
+    void HandleSilenceRider(SpellEffIndex /*effIndex*/)
     {
-        Unit* caster = GetCaster();
-        if (!caster)
-            return;
-        if (Unit* hit = ObjectAccessor::GetUnit(*caster, _hitGUID))
+        if (Unit* hit = GetHitUnit())
             if (hit->HasAura(SPELL_MARK_OF_SILENCE))
-                caster->CastSpell(hit, SPELL_SILENCED, true);
+                GetCaster()->CastSpell(hit, SPELL_SILENCED, true);
     }
 
     void Register() override
     {
         OnObjectAreaTargetSelect.Register(&spell_asira_throw_knife::SelectBlocker, EFFECT_1, TARGET_UNIT_CONE_ENEMY_24);
-        AfterCast.Register(&spell_asira_throw_knife::HandleSilenceRider);
+        OnEffectHitTarget.Register(&spell_asira_throw_knife::HandleSilenceRider, EFFECT_1, SPELL_EFFECT_SCHOOL_DAMAGE);
     }
-
-private:
-    ObjectGuid _hitGUID;
 };
 
 // Choking Smoke Bomb (103558) - the periodic dummy drives the cloud: each tick
@@ -377,11 +363,11 @@ class spell_asira_choking_smoke_bomb : public AuraScript
     }
 };
 
-// Blade Barrier (103419 / 103562) - hits under the threshold are reduced to 1;
-// a hit at or above it shatters the barrier. The big barrier cascades into the
-// lesser one when it goes away for any reason (shatter or 12s expiry - sniffed).
+// Only a shattering hit triggers the Lesser Blade Barrier.
 class spell_asira_blade_barrier : public AuraScript
 {
+    bool _shattered = false;
+
     void CalculateAmount(AuraEffect const* /*aurEff*/, int32& amount, bool& /*canBeRecalculated*/)
     {
         amount = -1; // absorb everything; Absorb() decides how much actually gets through
@@ -389,9 +375,10 @@ class spell_asira_blade_barrier : public AuraScript
 
     void Absorb(AuraEffect* /*aurEff*/, DamageInfo& dmgInfo, uint32& absorbAmount)
     {
-        uint32 threshold = GetId() == SPELL_BLADE_BARRIER ? 40000 : 30000;
+        uint32 threshold = GetSpellInfo()->Effects[EFFECT_0].BasePoints;
         if (dmgInfo.GetDamage() >= threshold)
         {
+            _shattered = true;
             absorbAmount = 0; // the full hit lands and shatters the barrier
             Remove();
         }
@@ -401,7 +388,7 @@ class spell_asira_blade_barrier : public AuraScript
 
     void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
-        if (GetId() != SPELL_BLADE_BARRIER)
+        if (!_shattered || GetId() != SPELL_BLADE_BARRIER)
             return;
         Unit* target = GetTarget();
         if (target->IsAlive() && target->IsInCombat())
@@ -423,7 +410,7 @@ void AddSC_boss_asira_dawnslayer()
     using namespace HourOfTwilight;
     using namespace HourOfTwilight::AsiraDawnslayer;
     RegisterHourOfTwilightCreatureAI(boss_asira_dawnslayer);
-    RegisterSpellScript(spell_asira_mark_of_silence);
+    RegisterSpellAndAuraScriptPair(spell_asira_mark_of_silence, spell_asira_mark_of_silence_AuraScript);
     RegisterSpellScript(spell_asira_throw_knife);
     RegisterSpellScript(spell_asira_choking_smoke_bomb);
     RegisterSpellScript(spell_asira_blade_barrier);

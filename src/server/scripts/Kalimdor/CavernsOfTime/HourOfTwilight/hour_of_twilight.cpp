@@ -19,9 +19,6 @@
  * Hour of Twilight (map 940) - Thrall escort framework, canyon/road/gauntlet
  * trash choreography, the Life Warden flight and the exit teleporter.
  *
- * All waypoints, hold positions and bark beats are taken from retail sniffs
- * (see the per-leg comments); the modern client still runs the 4.3.4 stalker-
- * creature implementation, so everything maps 1:1 onto era entries.
  */
 
 #include "ScriptMgr.h"
@@ -38,6 +35,7 @@
 #include "ScriptedCreature.h"
 #include "ScriptedGossip.h"
 #include "SpellScript.h"
+#include "SpellAuraEffects.h"
 #include "TemporarySummon.h"
 #include "Vehicle.h"
 #include "hour_of_twilight.h"
@@ -49,19 +47,23 @@ enum EscortSpells
     SPELL_THRALL_LAVA_BURST_CANYON  = 102475, // 54548 / 55779 filler (2s cast)
     SPELL_THRALL_HEALING_WAVE       = 103641,
     SPELL_THRALL_LAVA_BURST_ROAD    = 107980, // 54972 / 54634 filler
-    SPELL_THRALL_TOTEM_TRIGGER      = 103819, // force-casts 108374 Rising Fire Totem
+    SPELL_THRALL_TOTEM_TRIGGER      = 108374, // Rising Fire Totem
     SPELL_THRALL_ANCESTRAL_SPIRIT   = 103947, // revives the downed Life Warden
     SPELL_TOTEM_RISING_FIRE_SPAWN   = 103813,
-    SPELL_TOTEM_RISING_FIRE_PULSE   = 103817, // +5% damage/health to allies, stacks
     SPELL_CANYON_BOULDER_VOLLEY     = 105433, // 54555 telegraph -> native missile -> 102199
     SPELL_ELEMENTAL_IMPALE          = 104019,
     SPELL_ASSASSIN_STEALTH          = 102921,
     SPELL_ASSASSIN_GARROTE          = 102925,
-    SPELL_ASSASSIN_GARROTE_SILENCE  = 102926,
     SPELL_ASSASSIN_BACKSTAB         = 102924,
     SPELL_ASSASSIN_EVISCERATE       = 102967,
     SPELL_PERMANENT_FEIGN_DEATH     = 29266,
-    SPELL_TELEPORTER_TRIGGER        = 108925
+    SPELL_SQUEEZE_SHIELD             = 102860,
+    SPELL_SQUEEZE_LIFELESS           = 102861,
+    SPELL_CORRUPTED_BITE             = 102226,
+
+    SPELL_TELEPORT_ARCURION          = 108928,
+    SPELL_TELEPORT_ASIRA             = 108929,
+    SPELL_TELEPORT_BENEDICTUS        = 108930
 };
 
 enum EscortEvents
@@ -71,6 +73,7 @@ enum EscortEvents
     EVENT_CANYON_START_WALK,
     EVENT_CANYON_AMBUSH_SAY,
     EVENT_CANYON_RESUME_CHECK,
+    EVENT_CANYON_LAST_WAVE,
     EVENT_CANYON_HANDOFF,
     EVENT_ESCORT_SUPPORT_CAST,
 
@@ -142,6 +145,8 @@ enum EscortMisc
     POINT_WARDEN_SIDE       = 200,
     POINT_WARDEN_FLY_IN     = 201,
     POINT_WARDEN_FLY_OUT    = 202,
+    POINT_TAXI_ARRIVAL              = 211,
+    POINT_TAXI_BOARDING             = 212,
     POINT_TAXI_FLIGHT       = 203,
     POINT_GAUNTLET_SEGMENT  = 300,
     POINT_CHAMBER_WALK      = 400
@@ -161,49 +166,94 @@ Position const CanyonPath[] =
     { 4864.338f, 159.285f, 97.460f }  // handoff to Thrall 55779
 };
 
-// Activation helper: reveal and unleash pre-placed (hidden) ambushers near a point.
-void ActivateAmbushers(Creature* owner, uint32 entry, Position const& center, float radius)
+// A creature evading back to its camp is still a member of the current wave.
+// Keep the escort here until the players return and finish the pack.
+struct npc_hot_escort : public ScriptedAI
 {
-    std::list<Creature*> ambushers;
-    owner->GetCreatureListWithEntryInGrid(ambushers, entry, 150.0f);
-    for (Creature* ambusher : ambushers)
+    explicit npc_hot_escort(Creature* creature) : ScriptedAI(creature), _instance(creature->GetInstanceScript())
     {
-        if (!ambusher->IsAlive() || ambusher->GetExactDist2d(&center) > radius || ambusher->IsVisible())
-            continue;
-        ambusher->SetVisible(true);
-        ambusher->SetImmuneToPC(false);
-        ambusher->SetReactState(REACT_AGGRESSIVE);
-        if (ambusher->IsAIEnabled())
-            ambusher->AI()->DoZoneInCombat();
+        me->SetReactState(REACT_PASSIVE);
+        SetCombatMovement(false);
     }
-}
 
-bool HostilesAliveNear(Creature* who, float radius)
-{
-    std::list<Creature*> hostiles;
-    for (uint32 entry : { NPC_FROZEN_SERVITOR, NPC_CRYSTALLINE_ELEMENTAL, NPC_FROZEN_SHARD,
-                          NPC_TWILIGHT_ASSASSIN, NPC_TWILIGHT_RANGER, NPC_TWILIGHT_SHADOW_WALKER,
-                          NPC_TWILIGHT_THUG, NPC_TWILIGHT_BRUISER,
-                          NPC_FACELESS_BRUTE, NPC_FACELESS_SHADOW_WEAVER, NPC_SHADOW_BORER, NPC_CORRUPTED_SLIME })
+    void ActivatePack(Position const& center, float radius, std::initializer_list<uint32> entries)
     {
-        std::list<Creature*> found;
-        who->GetCreatureListWithEntryInGrid(found, entry, radius);
-        for (Creature* creature : found)
-            if (creature->IsAlive() && creature->IsInCombat())
-                return true;
-    }
-    return false;
-}
+        me->GetMap()->LoadGrid(center.GetPositionX(), center.GetPositionY());
+        for (uint32 entry : entries)
+        {
+            std::list<Creature*> members;
+            me->GetCreatureListWithEntryInGrid(members, entry, 150.0f);
+            for (Creature* member : members)
+            {
+                if (!member->IsAlive() || member->GetHomePosition().GetExactDist2d(&center) > radius)
+                    continue;
 
-struct npc_hot_thrall_entrance : public ScriptedAI
+                member->SetVisible(true);
+                member->SetImmuneToAll(false);
+                member->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                member->RemoveAurasDueToSpell(102231); // Aggro Periodic
+                member->SetReactState(REACT_AGGRESSIVE);
+                _wave.push_back(member->GetGUID());
+                DoZoneInCombat(member);
+            }
+        }
+    }
+
+    bool WaitingForParty()
+    {
+        if (!me->SelectNearestPlayer(75.0f))
+            return true;
+
+        bool waiting = false;
+        for (ObjectGuid guid : _wave)
+            if (Creature* member = me->GetMap()->GetCreature(guid))
+                if (member->IsAlive())
+                {
+                    if (!member->IsInCombat() && !member->IsInEvadeMode())
+                        DoZoneInCombat(member);
+                    waiting = true;
+                }
+
+        if (!waiting)
+            _wave.clear();
+        return waiting;
+    }
+
+    void Support(uint32 spellId)
+    {
+        if (me->HasUnitState(UNIT_STATE_CASTING) || !me->SelectNearestPlayer(75.0f))
+            return;
+        if (me->HealthBelowPct(50))
+        {
+            DoCastSelf(SPELL_THRALL_HEALING_WAVE);
+            return;
+        }
+
+        for (ObjectGuid guid : _wave)
+            if (Creature* member = me->GetMap()->GetCreature(guid))
+                if (member->IsAlive() && member->IsInCombat() && me->IsWithinDistInMap(member, 45.0f))
+                {
+                    DoCast(member, spellId);
+                    break;
+                }
+    }
+
+protected:
+    InstanceScript* _instance;
+    EventMap _events;
+    GuidVector _wave;
+    uint32 _pointIndex = 0;
+    bool _started = false;
+};
+
+struct npc_hot_thrall_entrance : public npc_hot_escort
 {
-    npc_hot_thrall_entrance(Creature* creature) : ScriptedAI(creature),
-        _instance(creature->GetInstanceScript()), _pointIndex(0), _started(false) { }
+    using npc_hot_escort::npc_hot_escort;
 
     bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 /*gossipListId*/) override
     {
         CloseGossipMenuFor(player);
-        if (_started)
+        if (_started || !me->IsVisible() || _instance->GetData(DATA_ESCORT_STAGE) != STAGE_NONE)
             return true;
         _started = true;
         me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
@@ -263,36 +313,47 @@ struct npc_hot_thrall_entrance : public ScriptedAI
                 case EVENT_CANYON_ARCURION_VOICE:
                     ArcurionVoice(SAY_ARCURION_VOICE_INTRO);
                     // First pair creeps in from behind the party at the entrance.
-                    ActivateAmbushers(me, NPC_FROZEN_SERVITOR, { 4929.0f, 267.9f, 97.5f }, 15.0f);
+                    ActivatePack({ 4929.0f, 267.9f, 97.5f }, 15.0f, { NPC_FROZEN_SERVITOR });
                     break;
                 case EVENT_CANYON_START_WALK:
+                    if (WaitingForParty())
+                    {
+                        _events.Repeat(1s);
+                        break;
+                    }
                     Talk(SAY_CANYON_FOUND_US);
                     MoveNext();
                     break;
                 case EVENT_CANYON_AMBUSH_SAY:
                     Talk(SAY_CANYON_LOOK_OUT);
                     ArcurionVoice(SAY_ARCURION_VOICE_AMBUSH);
-                    ActivateAmbushers(me, NPC_FROZEN_SERVITOR, { 4908.5f, 228.4f, 99.1f }, 15.0f);
-                    ActivateAmbushers(me, NPC_CRYSTALLINE_ELEMENTAL, { 4888.5f, 198.5f, 100.0f }, 15.0f);
+                    ActivatePack({ 4908.5f, 228.4f, 99.1f }, 15.0f, { NPC_FROZEN_SERVITOR });
+                    ActivatePack({ 4888.5f, 198.5f, 100.0f }, 15.0f, { NPC_CRYSTALLINE_ELEMENTAL });
                     _events.ScheduleEvent(EVENT_CANYON_RESUME_CHECK, 5s);
                     break;
                 case EVENT_CANYON_RESUME_CHECK:
-                    if (HostilesAliveNear(me, 60.0f))
+                    if (WaitingForParty())
                     {
                         _events.Repeat(2s);
                         break;
                     }
                     Talk(SAY_CANYON_KEEP_MOVING);
-                    _events.ScheduleEvent(EVENT_CANYON_AMBUSH_SAY + 100, 2400ms);
+                    _events.ScheduleEvent(EVENT_CANYON_LAST_WAVE, 2400ms);
                     break;
-                case EVENT_CANYON_AMBUSH_SAY + 100:
+                case EVENT_CANYON_LAST_WAVE:
                     // The shard cluster near the ice wall assembles.
                     Talk(SAY_CANYON_ANOTHER);
-                    ActivateAmbushers(me, NPC_CRYSTALLINE_ELEMENTAL, { 4881.5f, 143.4f, 103.0f }, 15.0f);
-                    ActivateAmbushers(me, NPC_FROZEN_SHARD, { 4881.5f, 143.4f, 103.0f }, 15.0f);
+                    ActivatePack({ 4881.5f, 143.4f, 103.0f }, 15.0f, { NPC_CRYSTALLINE_ELEMENTAL });
+                    ActivatePack({ 4881.5f, 143.4f, 103.0f }, 15.0f, { NPC_FROZEN_SHARD });
                     MoveNext();
                     break;
                 case EVENT_CANYON_HANDOFF:
+                    if (WaitingForParty())
+                    {
+                        _events.Repeat(1s);
+                        break;
+                    }
+                    _events.Reset();
                     ArcurionVoice(SAY_ARCURION_VOICE_ARRIVAL);
                     _instance->SetData(DATA_ESCORT_STAGE, STAGE_ARCURION_READY);
                     if (Creature* frozen = _instance->GetCreature(DATA_THRALL_FROZEN))
@@ -300,19 +361,7 @@ struct npc_hot_thrall_entrance : public ScriptedAI
                             frozen->AI()->DoAction(ACTION_START_ESCORT_INTRO);
                     break;
                 case EVENT_ESCORT_SUPPORT_CAST:
-                    if (!me->HasUnitState(UNIT_STATE_CASTING))
-                    {
-                        Unit* target = nullptr;
-                        for (uint32 entry : { NPC_FROZEN_SERVITOR, NPC_CRYSTALLINE_ELEMENTAL, NPC_FROZEN_SHARD })
-                            if (Creature* hostile = me->FindNearestCreature(entry, 60.0f, true))
-                                if (hostile->IsVisible() && !hostile->IsImmuneToPC())
-                                {
-                                    target = hostile;
-                                    break;
-                                }
-                        if (target)
-                            me->CastSpell(target, SPELL_THRALL_LAVA_BURST_CANYON, false);
-                    }
+                    Support(SPELL_THRALL_LAVA_BURST_CANYON);
                     _events.Repeat(2400ms);
                     break;
                 default:
@@ -320,12 +369,6 @@ struct npc_hot_thrall_entrance : public ScriptedAI
             }
         }
     }
-
-private:
-    InstanceScript* _instance;
-    EventMap _events;
-    uint32 _pointIndex;
-    bool _started;
 };
 
 // Canyon ambushers (54555 Frozen Servitor, 55559 Crystalline Elemental, 55563
@@ -340,6 +383,8 @@ struct npc_hot_canyon_ambusher : public ScriptedAI
             creature->SetReactState(REACT_PASSIVE);
         }
     }
+
+    void Reset() override { _events.Reset(); }
 
     void JustEngagedWith(Unit* /*who*/) override
     {
@@ -420,20 +465,20 @@ RoadNode const RoadPath[] =
 Position const WardenCrashSite  = { 4285.797f, 602.125f, -6.739f, 4.4f };
 Position const ThrallWardenSide = { 4285.980f, 595.128f, -6.729f };
 
-struct npc_hot_thrall_galakrond : public ScriptedAI
+struct npc_hot_thrall_galakrond : public npc_hot_escort
 {
-    npc_hot_thrall_galakrond(Creature* creature) : ScriptedAI(creature),
-        _instance(creature->GetInstanceScript()), _pointIndex(0), _started(false), _asiraFighting(false) { }
+    using npc_hot_escort::npc_hot_escort;
 
     bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 /*gossipListId*/) override
     {
         CloseGossipMenuFor(player);
-        if (_started)
+        if (_started || !me->IsVisible() || _instance->GetData(DATA_ESCORT_STAGE) != STAGE_ARCURION_DONE)
             return true;
         _started = true;
         me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
         _instance->SetData(DATA_ESCORT_STAGE, STAGE_GALAKROND_ESCORT);
         _events.ScheduleEvent(EVENT_ESCORT_SUPPORT_CAST, 5s);
+        _events.ScheduleEvent(EVENT_ROAD_TOTEM, 8s);
         MoveNext();
         return true;
     }
@@ -451,6 +496,28 @@ struct npc_hot_thrall_galakrond : public ScriptedAI
         if (type != POINT_MOTION_TYPE || id != POINT_ROAD_SEGMENT + _pointIndex)
             return;
 
+        // Successive camps flank the road. The last two approach from opposite ridges.
+        switch (_pointIndex)
+        {
+            case 0:
+                ActivatePack({ 4384.0f, 420.0f, 15.0f }, 12.0f, { NPC_TWILIGHT_ASSASSIN });
+                break;
+            case 6:
+                CallCamp({ 4292.0f, 394.0f, -8.0f });
+                break;
+            case 14:
+                CallCamp({ 4287.0f, 468.0f, -6.0f });
+                ActivatePack({ 4366.0f, 473.0f, -5.0f }, 6.0f, { NPC_TWILIGHT_ASSASSIN });
+                break;
+            case 20:
+                CallCamp({ 4350.0f, 599.0f, 18.0f });
+                break;
+            case 22:
+                CallCamp({ 4235.0f, 539.0f, 13.0f });
+                break;
+            default:
+                break;
+        }
         RoadNode const& node = RoadPath[_pointIndex];
         if (node.BarkGroup >= 0)
             Talk(uint8(node.BarkGroup));
@@ -458,11 +525,18 @@ struct npc_hot_thrall_galakrond : public ScriptedAI
         ++_pointIndex;
         if (_pointIndex >= std::size(RoadPath))
         {
+            _events.Reset();
             // Arrived at the clearing: the Life Warden crashes in with Asira.
             _instance->SetData(DATA_ESCORT_STAGE, STAGE_ASIRA_READY);
             return;
         }
         _events.ScheduleEvent(EVENT_ROAD_RESUME_CHECK, node.HoldMs ? Milliseconds(node.HoldMs) : 1ms);
+    }
+
+    void CallCamp(Position const& camp)
+    {
+        ActivatePack(camp, 17.0f, { NPC_TWILIGHT_ASSASSIN, NPC_TWILIGHT_RANGER, NPC_TWILIGHT_SHADOW_WALKER,
+                                      NPC_TWILIGHT_THUG, NPC_TWILIGHT_BRUISER });
     }
 
     void DoAction(int32 action) override
@@ -471,7 +545,13 @@ struct npc_hot_thrall_galakrond : public ScriptedAI
         {
             case ACTION_ASIRA_ENGAGED:
                 _asiraFighting = true;
-                _events.ScheduleEvent(EVENT_ROAD_TOTEM, 10s);
+                _events.RescheduleEvent(EVENT_ESCORT_SUPPORT_CAST, 2s);
+                _events.RescheduleEvent(EVENT_ROAD_TOTEM, 25s);
+                break;
+            case ACTION_RESET_SUPPORT:
+                _asiraFighting = false;
+                _events.Reset();
+                me->InterruptNonMeleeSpells(false);
                 break;
             case ACTION_ASIRA_DEAD:
                 _asiraFighting = false;
@@ -491,7 +571,7 @@ struct npc_hot_thrall_galakrond : public ScriptedAI
             switch (eventId)
             {
                 case EVENT_ROAD_RESUME_CHECK:
-                    if (HostilesAliveNear(me, 40.0f))
+                    if (WaitingForParty())
                     {
                         _events.Repeat(2s);
                         break;
@@ -499,32 +579,22 @@ struct npc_hot_thrall_galakrond : public ScriptedAI
                     MoveNext();
                     break;
                 case EVENT_ESCORT_SUPPORT_CAST:
-                {
-                    if (!me->HasUnitState(UNIT_STATE_CASTING))
-                    {
-                        Unit* target = nullptr;
-                        if (_asiraFighting)
-                            target = _instance->GetCreature(DATA_ASIRA_DAWNSLAYER);
-                        if (!target || !target->IsAlive() || !target->IsInCombat())
-                        {
-                            for (uint32 entry : { NPC_TWILIGHT_ASSASSIN, NPC_TWILIGHT_RANGER, NPC_TWILIGHT_SHADOW_WALKER, NPC_TWILIGHT_THUG, NPC_TWILIGHT_BRUISER })
-                                if (Creature* hostile = me->FindNearestCreature(entry, 40.0f, true))
-                                    if (hostile->IsInCombat())
-                                    {
-                                        target = hostile;
-                                        break;
-                                    }
-                        }
-                        if (target)
-                            me->CastSpell(target, SPELL_THRALL_LAVA_BURST_ROAD, false);
-                    }
-                    _events.Repeat(6s);
-                    break;
-                }
-                case EVENT_ROAD_TOTEM:
                     if (_asiraFighting)
                     {
-                        DoCastSelf(SPELL_THRALL_TOTEM_TRIGGER);
+                        if (Creature* asira = _instance->GetCreature(DATA_ASIRA_DAWNSLAYER))
+                            if (asira->IsInCombat())
+                                DoCast(asira, SPELL_THRALL_LAVA_BURST_ROAD);
+                    }
+                    else
+                        Support(SPELL_THRALL_LAVA_BURST_ROAD);
+                    _events.Repeat(6s);
+                    break;
+                case EVENT_ROAD_TOTEM:
+                    if (!_asiraFighting && _wave.empty())
+                        _events.Repeat(2s);
+                    else
+                    {
+                        DoCastSelf(SPELL_THRALL_TOTEM_TRIGGER, true);
                         _events.Repeat(23s);
                     }
                     break;
@@ -560,11 +630,7 @@ struct npc_hot_thrall_galakrond : public ScriptedAI
     }
 
 private:
-    InstanceScript* _instance;
-    EventMap _events;
-    uint32 _pointIndex;
-    bool _started;
-    bool _asiraFighting;
+    bool _asiraFighting = false;
 };
 
 // Twilight Assassin (55106) - stealthed at fixed ambush points; pounces when the
@@ -578,26 +644,25 @@ struct npc_hot_twilight_assassin : public ScriptedAI
 
     void Reset() override
     {
+        _events.Reset();
         DoCastSelf(SPELL_ASSASSIN_STEALTH, true);
     }
 
     void MoveInLineOfSight(Unit* who) override
     {
-        if (me->IsInCombat() || !who->IsAlive())
+        if (me->IsImmuneToPC() || me->IsInCombat() || !who->IsAlive())
             return;
         if (who->GetTypeId() != TYPEID_PLAYER && who->GetEntry() != NPC_THRALL_GALAKROND)
             return;
         if (me->GetExactDist2d(who) > 9.0f)
             return;
-        me->RemoveAurasDueToSpell(SPELL_ASSASSIN_STEALTH);
-        me->CastSpell(who, SPELL_ASSASSIN_GARROTE, true);
-        me->CastSpell(who, SPELL_ASSASSIN_GARROTE_SILENCE, true);
         AttackStart(who);
     }
 
-    void JustEngagedWith(Unit* /*who*/) override
+    void JustEngagedWith(Unit* who) override
     {
         me->RemoveAurasDueToSpell(SPELL_ASSASSIN_STEALTH);
+        DoCast(who, SPELL_ASSASSIN_GARROTE, true);
         _events.ScheduleEvent(EVENT_ASSASSIN_BACKSTAB, 6s);
         _events.ScheduleEvent(EVENT_ASSASSIN_EVISCERATE, 10s);
     }
@@ -667,7 +732,7 @@ struct npc_hot_life_warden_thrall : public VehicleAI
     void JustAppeared() override
     {
         uint32 stage = _instance->GetData(DATA_ESCORT_STAGE);
-        if (stage >= STAGE_ASIRA_READY && stage < STAGE_ASIRA_DONE && me->IsVisible())
+        if (!_arriving && stage >= STAGE_ASIRA_READY && stage < STAGE_ASIRA_DONE && me->IsVisible())
         {
             // Reload mid-encounter: lie wounded at the crash site.
             me->NearTeleportTo(WardenCrashSite);
@@ -680,14 +745,22 @@ struct npc_hot_life_warden_thrall : public VehicleAI
         switch (action)
         {
             case ACTION_ASIRA_ARRIVES:
+                _arriving = true;
+                me->setActive(true);
                 me->SetCanFly(true);
+                if (Creature* asira = _instance->GetCreature(DATA_ASIRA_DAWNSLAYER))
+                {
+                    asira->NearTeleportTo(me->GetPosition());
+                    asira->SetVisible(true);
+                    asira->EnterVehicle(me, 0);
+                }
                 me->SetDisableGravity(true);
-                me->GetMotionMaster()->MoveSmoothPath(POINT_WARDEN_FLY_IN, WardenFlyInPath1, std::size(WardenFlyInPath1), false, true);
+                me->GetMotionMaster()->MoveSmoothPath(POINT_WARDEN_FLY_IN, WardenFlyInPath1, std::size(WardenFlyInPath1), false, true, 28.0f);
                 break;
             case ACTION_ASIRA_DEAD: // Thrall aboard - fly out
                 me->SetCanFly(true);
                 me->SetDisableGravity(true);
-                me->GetMotionMaster()->MoveSmoothPath(POINT_WARDEN_FLY_OUT, WardenFlyOutPath, std::size(WardenFlyOutPath), false, true);
+                me->GetMotionMaster()->MoveSmoothPath(POINT_WARDEN_FLY_OUT, WardenFlyOutPath, std::size(WardenFlyOutPath), false, true, 28.0f);
                 break;
             default:
                 break;
@@ -704,13 +777,15 @@ struct npc_hot_life_warden_thrall : public VehicleAI
                 if (!_secondLeg)
                 {
                     _secondLeg = true;
-                    me->GetMotionMaster()->MoveSmoothPath(POINT_WARDEN_FLY_IN, WardenFlyInPath2, std::size(WardenFlyInPath2), false, true);
+                    me->GetMotionMaster()->MoveSmoothPath(POINT_WARDEN_FLY_IN, WardenFlyInPath2, std::size(WardenFlyInPath2), false, true, 28.0f);
                 }
                 else
                     me->GetMotionMaster()->MoveLand(POINT_WARDEN_LAND_ID, WardenCrashSite);
                 break;
             case POINT_WARDEN_LAND_ID:
             {
+                if (Vehicle* kit = me->GetVehicleKit())
+                    kit->RemoveAllPassengers();
                 me->SetCanFly(false);
                 me->SetDisableGravity(false);
                 DoCastSelf(SPELL_PERMANENT_FEIGN_DEATH, true);
@@ -738,11 +813,21 @@ struct npc_hot_life_warden_thrall : public VehicleAI
 private:
     static constexpr uint32 POINT_WARDEN_LAND_ID = 210;
     InstanceScript* _instance;
+    bool _arriving = false;
     bool _secondLeg = false;
 };
 
-// Taxi drakes (55549): lie wounded on the rim; spell-click (103989) mounts the
-// player and the drake carries them across the Dragon Wastes.
+// The five drakes spawn high over the wastes. Approach the clearing from
+// the west and fan out so each passenger can reach a different saddle.
+Position const BoardingPositions[] =
+{
+    { 4266.0f, 582.0f, -6.25f },
+    { 4266.0f, 592.0f, -5.86f },
+    { 4266.0f, 602.0f, -5.80f },
+    { 4266.0f, 612.0f, -6.31f },
+    { 4276.0f, 612.0f, -6.50f }
+};
+
 Position const TaxiFlightPath[] =
 {
     { 4246.517f, 555.960f, 29.400f },
@@ -760,22 +845,43 @@ Position const TaxiLandingPosition = { 3933.524f, 311.519f, 11.81f };
 
 struct npc_hot_life_warden_taxi : public VehicleAI
 {
-    npc_hot_life_warden_taxi(Creature* creature) : VehicleAI(creature) { }
-
-    void Reset() override
+    explicit npc_hot_life_warden_taxi(Creature* creature) : VehicleAI(creature)
     {
-        DoCastSelf(SPELL_PERMANENT_FEIGN_DEATH, true);
+        me->SetReactState(REACT_PASSIVE);
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+    }
+
+    void JustAppeared() override
+    {
+        if (me->GetInstanceScript()->GetBossState(DATA_ASIRA_DAWNSLAYER) == DONE)
+            DoAction(ACTION_PREPARE_TAXI);
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action != ACTION_PREPARE_TAXI || _boarding)
+            return;
+
+        // Match the south-to-north order of the five original spawns.
+        float y = me->GetHomePosition().GetPositionY();
+        _boarding = &BoardingPositions[y < 540.0f ? 0 : y < 560.0f ? 1 : y < 580.0f ? 2 : y < 584.0f ? 3 : 4];
+        me->setActive(true);
+        me->SetVisible(true);
+        me->SetCanFly(true);
+        me->SetDisableGravity(true);
+        me->GetMotionMaster()->MovePoint(POINT_TAXI_ARRIVAL, _boarding->GetPositionX(), _boarding->GetPositionY(), 15.0f, false, 26.0f);
     }
 
     void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
     {
-        if (!apply || who->GetTypeId() != TYPEID_PLAYER)
+        if (!apply || !who->IsPlayer())
             return;
-        me->RemoveAurasDueToSpell(SPELL_PERMANENT_FEIGN_DEATH);
-        me->SetStandState(UNIT_STAND_STATE_STAND);
+
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
         me->SetCanFly(true);
         me->SetDisableGravity(true);
-        me->GetMotionMaster()->MoveSmoothPath(POINT_TAXI_FLIGHT, TaxiFlightPath, std::size(TaxiFlightPath), false, true);
+        me->GetMotionMaster()->MoveSmoothPath(POINT_TAXI_FLIGHT, TaxiFlightPath, std::size(TaxiFlightPath), false, true, 32.0f);
         _events.ScheduleEvent(EVENT_TAXI_WHISPER, 15s);
     }
 
@@ -783,8 +889,18 @@ struct npc_hot_life_warden_taxi : public VehicleAI
     {
         if (type != POINT_MOTION_TYPE && type != EFFECT_MOTION_TYPE)
             return;
-        if (id == POINT_TAXI_FLIGHT)
-            me->GetMotionMaster()->MoveLand(POINT_TAXI_FLIGHT + 1, TaxiLandingPosition);
+        if (id == POINT_TAXI_ARRIVAL)
+            me->GetMotionMaster()->MoveLand(POINT_TAXI_BOARDING, *_boarding, 12.0f);
+        else if (id == POINT_TAXI_BOARDING)
+        {
+            me->SetDisableGravity(false);
+            me->SetCanFly(false);
+            me->SetFacingTo(0.0f);
+            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+            me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        }
+        else if (id == POINT_TAXI_FLIGHT)
+            me->GetMotionMaster()->MoveLand(POINT_TAXI_FLIGHT + 1, TaxiLandingPosition, 14.0f);
         else if (id == POINT_TAXI_FLIGHT + 1)
         {
             if (Vehicle* kit = me->GetVehicleKit())
@@ -808,6 +924,7 @@ struct npc_hot_life_warden_taxi : public VehicleAI
 
 private:
     EventMap _events;
+    Position const* _boarding = nullptr;
 };
 
 // ---------------------------------------------------------------------------
@@ -832,24 +949,28 @@ GauntletNode const GauntletPath[] =
 
 Position const ChamberWalkPath[] =
 {
+    { 3724.686f, 289.068f, -92.481f },
+    { 3701.120f, 286.700f, -105.070f },
+    { 3673.200f, 284.520f, -118.410f },
+    { 3654.420f, 283.120f, -120.170f },
     { 3628.100f, 281.830f, -120.140f },
     { 3594.270f, 277.800f, -120.160f },
     { 3571.000f, 275.300f, -118.000f },
     { 3563.037f, 274.587f, -115.975f }
 };
 
-struct npc_hot_thrall_titans : public ScriptedAI
+struct npc_hot_thrall_titans : public npc_hot_escort
 {
-    npc_hot_thrall_titans(Creature* creature) : ScriptedAI(creature),
-        _instance(creature->GetInstanceScript()), _pointIndex(0), _started(false) { }
+    using npc_hot_escort::npc_hot_escort;
 
     bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 /*gossipListId*/) override
     {
         CloseGossipMenuFor(player);
-        if (_started)
+        if (_started || !me->IsVisible() || _instance->GetData(DATA_ESCORT_STAGE) != STAGE_ASIRA_DONE)
             return true;
         _started = true;
         me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+        me->RemoveAurasDueToSpell(102232); // Aggro Thrall
         me->RemoveAurasDueToSpell(102550); // template-addon Root Thrall - anchored until the escort starts
         _instance->SetData(DATA_ESCORT_STAGE, STAGE_TITANS_ESCORT);
         _events.ScheduleEvent(EVENT_ESCORT_SUPPORT_CAST, 8s);
@@ -893,15 +1014,18 @@ struct npc_hot_thrall_titans : public ScriptedAI
         {
             // "Spawn of the Old Gods materialize nearby!"
             if (Creature* haze = me->FindNearestCreature(NPC_DARK_HAZE, 60.0f))
+            {
                 if (haze->IsAIEnabled())
                     haze->AI()->Talk(EMOTE_OLD_GODS);
+                ActivatePack(haze->GetPosition(), 14.0f, { NPC_FACELESS_BRUTE, NPC_FACELESS_SHADOW_WEAVER, NPC_SHADOW_BORER });
+                haze->DespawnOrUnsummon(2s);
+            }
+
             _events.ScheduleEvent(EVENT_GAUNTLET_RESUME_CHECK, 4s);
         }
         else if (_pointIndex < std::size(GauntletPath))
             MoveNext();
 
-        if (_pointIndex >= std::size(GauntletPath))
-            _events.ScheduleEvent(EVENT_GAUNTLET_RESUME_CHECK, 4s);
     }
 
     void DoAction(int32 action) override
@@ -921,7 +1045,7 @@ struct npc_hot_thrall_titans : public ScriptedAI
             switch (eventId)
             {
                 case EVENT_GAUNTLET_RESUME_CHECK:
-                    if (HostilesAliveNear(me, 45.0f))
+                    if (WaitingForParty())
                     {
                         _events.Repeat(2s);
                         break;
@@ -933,16 +1057,7 @@ struct npc_hot_thrall_titans : public ScriptedAI
                         _instance->SetData(DATA_ESCORT_STAGE, STAGE_BENEDICTUS_READY);
                     break;
                 case EVENT_ESCORT_SUPPORT_CAST:
-                    if (!me->HasUnitState(UNIT_STATE_CASTING))
-                    {
-                        for (uint32 entry : { NPC_FACELESS_BRUTE, NPC_FACELESS_SHADOW_WEAVER, NPC_SHADOW_BORER, NPC_CORRUPTED_SLIME })
-                            if (Creature* hostile = me->FindNearestCreature(entry, 45.0f, true))
-                                if (hostile->IsInCombat())
-                                {
-                                    me->CastSpell(hostile, SPELL_THRALL_LAVA_BURST_ROAD, false);
-                                    break;
-                                }
-                    }
+                    Support(SPELL_THRALL_LAVA_BURST_ROAD);
                     _events.Repeat(6s);
                     break;
                 case EVENT_GAUNTLET_SLIME_RAIN:
@@ -953,7 +1068,11 @@ struct npc_hot_thrall_titans : public ScriptedAI
                         pos.m_positionX += frand(-12.0f, 12.0f);
                         pos.m_positionY += frand(-12.0f, 12.0f);
                         pos.m_positionZ += 12.0f;
-                        me->SummonCreature(NPC_CORRUPTED_SLIME, pos, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 30s);
+                        if (Creature* slime = me->SummonCreature(NPC_CORRUPTED_SLIME, pos, TEMPSUMMON_TIMED_DESPAWN_OUT_OF_COMBAT, 30s))
+                        {
+                            slime->GetMotionMaster()->MoveFall();
+                            slime->SetReactState(REACT_PASSIVE);
+                        }
                         _events.Repeat(9s, 14s);
                     }
                     break;
@@ -962,12 +1081,6 @@ struct npc_hot_thrall_titans : public ScriptedAI
             }
         }
     }
-
-private:
-    InstanceScript* _instance;
-    EventMap _events;
-    uint32 _pointIndex;
-    bool _started;
 };
 
 // Rising Fire Totem (55474) - Thrall's snowball buff during the Asira fight.
@@ -978,30 +1091,121 @@ struct npc_hot_rising_fire_totem : public NullCreatureAI
     void IsSummonedBy(Unit* /*summoner*/) override
     {
         DoCastSelf(SPELL_TOTEM_RISING_FIRE_SPAWN, true);
-        _scheduler = 0;
+        // 103813 already triggers 103817 every five seconds.
     }
+};
+
+// The slimes drop onto the road and close on the escort. Corrupted Bite
+// consumes the slime and is scaled for Thrall's health pool.
+struct npc_hot_corrupted_slime : public NullCreatureAI
+{
+    explicit npc_hot_corrupted_slime(Creature* creature) : NullCreatureAI(creature) { }
 
     void UpdateAI(uint32 diff) override
     {
-        _scheduler += diff;
-        if (_scheduler >= 5000)
+        if (_check > diff)
         {
-            _scheduler = 0;
-            DoCastSelf(SPELL_TOTEM_RISING_FIRE_PULSE, true);
+            _check -= diff;
+            return;
         }
+
+        _check = 500;
+        InstanceScript* instance = me->GetInstanceScript();
+        Creature* thrall = instance->GetCreature(DATA_THRALL_TITANS);
+        if (!thrall || instance->GetData(DATA_ESCORT_STAGE) != STAGE_TITANS_ESCORT)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
+        if (me->IsWithinMeleeRange(thrall))
+        {
+            me->CastSpell(thrall, SPELL_CORRUPTED_BITE, true);
+            me->DespawnOrUnsummon(500ms);
+        }
+        else if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
+            me->GetMotionMaster()->MoveFollow(thrall, 0.0f, 0.0f);
     }
 
 private:
-    uint32 _scheduler = 0;
+    uint32 _check = 1800; // finish falling before following the escort
 };
 
-// 108925 Teleporter Trigger - the exit portal's goober spell.
+// Both Faceless selectors carry the actual spell ID in the dummy effect.
+class spell_hot_faceless_shadows : public SpellScript
+{
+    void SelectPlayer(std::list<WorldObject*>& targets)
+    {
+        targets.remove_if([](WorldObject* object) { return !object->IsPlayer(); });
+        if (targets.size() > 1)
+            Trinity::Containers::RandomResize(targets, 1);
+    }
+
+    void CastShadow(SpellEffIndex /*index*/)
+    {
+        GetCaster()->CastSpell(GetHitUnit(), uint32(GetEffectValue()), true);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_hot_faceless_shadows::SelectPlayer, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
+        OnEffectHitTarget.Register(&spell_hot_faceless_shadows::CastShadow, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
+// The passenger applies the vehicle control and 150k absorb to the Brute.
+// Breaking the absorb releases just that passenger. Removing the stun early
+// must also clear the seat and remaining absorb.
+class spell_hot_squeeze_lifeless : public AuraScript
+{
+    void Board(AuraEffect const* /*effect*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Unit* brute = GetCaster())
+            GetTarget()->CastSpell(brute, SPELL_SQUEEZE_SHIELD, true);
+    }
+
+    void Release(AuraEffect const* /*effect*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Unit* caster = GetCaster())
+            caster->RemoveAurasDueToSpell(GetId() == SPELL_SQUEEZE_SHIELD ? SPELL_SQUEEZE_LIFELESS : SPELL_SQUEEZE_SHIELD, GetTarget()->GetGUID());
+    }
+
+    void Register() override
+    {
+        if (m_scriptSpellId == SPELL_SQUEEZE_LIFELESS)
+        {
+            AfterEffectApply.Register(&spell_hot_squeeze_lifeless::Board, EFFECT_0, SPELL_AURA_MOD_STUN, AURA_EFFECT_HANDLE_REAL);
+            AfterEffectRemove.Register(&spell_hot_squeeze_lifeless::Release, EFFECT_0, SPELL_AURA_MOD_STUN, AURA_EFFECT_HANDLE_REAL);
+        }
+        else
+            AfterEffectRemove.Register(&spell_hot_squeeze_lifeless::Release, EFFECT_1, SPELL_AURA_SCHOOL_ABSORB, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// 108925 is shared by the entrance shortcut and the portal summoned at the temple.
 class spell_hot_teleporter_trigger : public SpellScript
 {
     void HandleScriptEffect(SpellEffIndex /*effIndex*/)
     {
         Player* player = GetHitPlayer();
-        if (!player)
+        if (!player || player->IsInCombat() || player->GetVehicle())
+            return;
+        InstanceScript* instance = player->GetInstanceScript();
+        if (!instance || player->GetMapId() != 940)
+            return;
+
+        if (player->GetPositionX() > 4800.0f)
+        {
+            if (instance->GetData(DATA_ESCORT_STAGE) >= STAGE_BENEDICTUS_READY)
+                player->CastSpell(player, SPELL_TELEPORT_BENEDICTUS, true);
+            else if (instance->GetBossState(DATA_ASIRA_DAWNSLAYER) == DONE)
+                player->CastSpell(player, SPELL_TELEPORT_ASIRA, true);
+            else if (instance->GetBossState(DATA_ARCURION) == DONE)
+                player->CastSpell(player, SPELL_TELEPORT_ARCURION, true);
+            return;
+        }
+
+        if (instance->GetBossState(DATA_ARCHBISHOP_BENEDICTUS) != DONE)
             return;
         if (player->GetTeam() == ALLIANCE)
             player->TeleportTo(0, -8833.38f, 628.62f, 94.0f, 1.06f);   // Stormwind
@@ -1027,5 +1231,8 @@ void AddSC_hour_of_twilight()
     RegisterHourOfTwilightCreatureAI(npc_hot_life_warden_taxi);
     RegisterHourOfTwilightCreatureAI(npc_hot_thrall_titans);
     RegisterHourOfTwilightCreatureAI(npc_hot_rising_fire_totem);
+    RegisterHourOfTwilightCreatureAI(npc_hot_corrupted_slime);
+    RegisterSpellScript(spell_hot_faceless_shadows);
+    RegisterSpellScript(spell_hot_squeeze_lifeless);
     RegisterSpellScript(spell_hot_teleporter_trigger);
 }

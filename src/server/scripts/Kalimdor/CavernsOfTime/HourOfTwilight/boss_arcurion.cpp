@@ -18,23 +18,9 @@
 /*
  * Arcurion (54590) - first boss of Hour of Twilight.
  *
- * Choreography from retail sniffs (all timings observed twice, ±0.3s):
- *  - Frozen-leg Thrall (55779) walks from the canyon ledge down to the bowl
- *    overlook; his ready-check gossip fires "Show yourself!" - Arcurion
- *    materializes ~3s later (emerge visual 104767 on stalker 57197) and engages
- *    on his own ~11s after that. The rear Icewall (210049) closes for the fight.
- *  - Hand of Frost is chain-cast (2s cast, ~2.4s cycle); Chains of Frost first
- *    at +12s then every ~16s.
- *  - A Frozen Servitor (54600) spawns on one of the twenty 54598 rim points
- *    every 4s from +10s on; each lobs Icy Boulders (102198 telegraph -> native
- *    missile -> 102199 impact) at random players.
- *  - First Icy Tomb on Thrall at +30s; re-applied 30s after each tomb break (DBM).
- *  - At 30% the tomb shatters for good; Thrall pops Bloodlust/Molten Fury and
- *    burns the boss while Arcurion channels Torrent of Frost (104050: native
- *    channel + arena-wide boulder rain) until he dies.
- *  - Both Icewalls open 10s after the kill (instance handles it); Thrall walks
- *    down, blasts the exit wall with Lava Barrage, then ghost-wolf-runs around
- *    the frozen lake to hand the escort to Thrall 54972.
+ * Thrall's ready check starts the 22.5 second countdown. The first tomb
+ * is due 30 seconds after the pull. Freeing Thrall restarts that timer
+ * until the boss reaches 30% and channels Torrent of Frost.
  */
 
 #include "ScriptMgr.h"
@@ -61,6 +47,7 @@ enum Spells
     SPELL_HAND_OF_FROST             = 102593, // chain-cast filler (2s cast)
     SPELL_CHAINS_OF_FROST           = 102582, // AoE damage + 10s root
     SPELL_ICY_TOMB                  = 103252, // freezes Thrall -> 103251 stun -> 103250 -> 103249 summons 54995
+    SPELL_ICY_TOMB_TRIGGER          = 103250,
     SPELL_ICY_TOMB_STATE            = 103251,
     SPELL_ICY_TOMB_REMOVED          = 102722, // cast by the tomb on destruction
     SPELL_ICY_BOULDER_TELEGRAPH     = 102198, // 3s cast -> native missile -> 102199 impact at dest
@@ -200,11 +187,12 @@ struct boss_arcurion : public BossAI
         if (action != ACTION_REVEAL_ARCURION || _revealed)
             return;
         _revealed = true;
+        me->setActive(true);
         me->SetVisible(true);
         if (Creature* stalker = me->FindNearestCreature(NPC_ARCURION_SPAWN_VISUAL, 20.0f))
             stalker->CastSpell(stalker, SPELL_ARCURION_EMERGE, true);
         events.ScheduleEvent(EVENT_INTRO_MATERIALIZE, 3s);
-        events.ScheduleEvent(EVENT_INTRO_ENGAGE, 14s);
+        events.ScheduleEvent(EVENT_INTRO_ENGAGE, 22500ms);
     }
 
     void Reset() override
@@ -220,6 +208,7 @@ struct boss_arcurion : public BossAI
     void OpenForPulls()
     {
         _revealed = true;
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
         me->SetImmuneToAll(false);
         me->SetReactState(REACT_AGGRESSIVE);
     }
@@ -258,17 +247,16 @@ struct boss_arcurion : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (_torrentTriggered || !me->HealthBelowPctDamaged(30, damage))
+        if (_torrentTriggered || damage >= me->GetHealth() || !me->HealthBelowPctDamaged(30, damage))
             return;
         _torrentTriggered = true;
         events.Reset();
         me->InterruptNonMeleeSpells(false);
 
         // The tomb shatters for good and Thrall joins the burn.
-        summons.DespawnEntry(NPC_ICY_TOMB);
+        ClearTomb();
         if (Creature* thrall = instance->GetCreature(DATA_THRALL_FROZEN))
         {
-            thrall->RemoveAurasDueToSpell(SPELL_ICY_TOMB_STATE);
             if (thrall->IsAIEnabled())
                 thrall->AI()->DoAction(ACTION_THRALL_FREED);
         }
@@ -285,14 +273,26 @@ struct boss_arcurion : public BossAI
             DoZoneInCombat(summon);
     }
 
+    void ClearTomb()
+    {
+        // Thrall is the summoner in the force-cast chain.
+        if (Creature* thrall = instance->GetCreature(DATA_THRALL_FROZEN))
+        {
+            thrall->RemoveAurasDueToSpell(SPELL_ICY_TOMB_STATE);
+            thrall->RemoveAurasDueToSpell(SPELL_ICY_TOMB_TRIGGER);
+            if (Creature* tomb = thrall->FindNearestCreature(NPC_ICY_TOMB, 15.0f))
+                tomb->DespawnOrUnsummon();
+        }
+    }
+
     void JustDied(Unit* /*killer*/) override
     {
+        ClearTomb();
         _JustDied();
         Talk(SAY_DEATH);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         if (Creature* thrall = instance->GetCreature(DATA_THRALL_FROZEN))
         {
-            thrall->RemoveAurasDueToSpell(SPELL_ICY_TOMB_STATE);
             if (thrall->IsAIEnabled())
                 thrall->AI()->DoAction(ACTION_ARCURION_DEAD);
         }
@@ -301,14 +301,19 @@ struct boss_arcurion : public BossAI
     void EnterEvadeMode(EvadeReason why) override
     {
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        ClearTomb();
         if (Creature* thrall = instance->GetCreature(DATA_THRALL_FROZEN))
-            thrall->RemoveAurasDueToSpell(SPELL_ICY_TOMB_STATE);
+            thrall->AI()->DoAction(ACTION_RESET_SUPPORT);
         BossAI::EnterEvadeMode(why);
     }
 
     void UpdateAI(uint32 diff) override
     {
         events.Update(diff);
+
+        // Do not consume an event while Hand of Frost is still casting.
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
 
         // The intro runs outside of combat.
         while (uint32 eventId = events.ExecuteEvent())
@@ -367,7 +372,7 @@ struct boss_arcurion : public BossAI
                 return;
         }
 
-        if (UpdateVictim() && !_torrentTriggered)
+        if (!_torrentTriggered && UpdateVictim())
             DoMeleeAttackIfReady();
     }
 
@@ -447,7 +452,10 @@ private:
 struct npc_hot_thrall_frozen : public ScriptedAI
 {
     npc_hot_thrall_frozen(Creature* creature) : ScriptedAI(creature),
-        _instance(creature->GetInstanceScript()), _atOverlook(false), _introPending(false) { }
+        _instance(creature->GetInstanceScript())
+    {
+        me->SetReactState(REACT_PASSIVE);
+    }
 
     void JustAppeared() override
     {
@@ -455,7 +463,6 @@ struct npc_hot_thrall_frozen : public ScriptedAI
         if (_instance->GetData(DATA_ESCORT_STAGE) >= STAGE_ARCURION_READY && me->IsVisible())
         {
             me->NearTeleportTo(ThrallOverlookPath[4]);
-            _atOverlook = true;
         }
     }
 
@@ -464,14 +471,19 @@ struct npc_hot_thrall_frozen : public ScriptedAI
         switch (action)
         {
             case ACTION_START_ESCORT_INTRO: // revealed at the ledge - walk down to the overlook
-                me->SetWalk(true);
-                me->GetMotionMaster()->MoveSmoothPath(POINT_OVERLOOK, ThrallOverlookPath, std::size(ThrallOverlookPath), true);
+                me->SetWalk(false);
+                me->GetMotionMaster()->MoveSmoothPath(POINT_OVERLOOK, ThrallOverlookPath, std::size(ThrallOverlookPath));
+                break;
+            case ACTION_RESET_SUPPORT:
+                _events.Reset();
+                me->InterruptNonMeleeSpells(false);
+                me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
                 break;
             case ACTION_RIM_FORCES:
                 _events.ScheduleEvent(EVENT_THRALL_SURROUNDED, 1s);
                 break;
             case ACTION_TOMB_DESTROYED: // players broke the tomb - resume support
-                _events.ScheduleEvent(EVENT_THRALL_SUPPORT_CAST, 2s);
+                _events.RescheduleEvent(EVENT_THRALL_SUPPORT_CAST, 2s);
                 break;
             case ACTION_THRALL_FREED: // boss at 30% - burn phase
                 _events.Reset();
@@ -503,6 +515,8 @@ struct npc_hot_thrall_frozen : public ScriptedAI
     bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 /*gossipListId*/) override
     {
         CloseGossipMenuFor(player);
+        if (!me->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP) || !me->IsVisible())
+            return true;
         me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
         if (_instance->GetBossState(DATA_ARCURION) == DONE)
         {
@@ -512,20 +526,10 @@ struct npc_hot_thrall_frozen : public ScriptedAI
         else
         {
             Talk(SAY_SHOW_YOURSELF);
-            if (_atOverlook)
-                RevealArcurion();
-            else
-                _introPending = true; // still walking - fire the reveal on arrival
+            if (Creature* arcurion = _instance->GetCreature(DATA_ARCURION))
+                arcurion->AI()->DoAction(ACTION_REVEAL_ARCURION);
         }
         return true;
-    }
-
-    void RevealArcurion()
-    {
-        _introPending = false;
-        if (Creature* arcurion = _instance->GetCreature(DATA_ARCURION))
-            if (arcurion->IsAIEnabled())
-                arcurion->AI()->DoAction(ACTION_REVEAL_ARCURION);
     }
 
     void MovementInform(uint32 type, uint32 id) override
@@ -535,10 +539,7 @@ struct npc_hot_thrall_frozen : public ScriptedAI
         switch (id)
         {
             case POINT_OVERLOOK:
-                _atOverlook = true;
-                me->SetFacingTo(2.8f); // face the party
-                if (_introPending)
-                    RevealArcurion();
+                me->SetFacingTo(2.8f);
                 break;
             case POINT_EXIT_WALL:
                 me->SetFacingTo(3.67f); // face the exit wall
@@ -563,7 +564,7 @@ struct npc_hot_thrall_frozen : public ScriptedAI
             {
                 case EVENT_THRALL_SURROUNDED:
                     Talk(SAY_SURROUNDED);
-                    _events.ScheduleEvent(EVENT_THRALL_SUPPORT_CAST, 2s);
+                    _events.RescheduleEvent(EVENT_THRALL_SUPPORT_CAST, 2s);
                     break;
                 case EVENT_THRALL_SUPPORT_CAST:
                     // Free-cast Lava Burst at live rim servitors while not tombed.
@@ -603,8 +604,6 @@ struct npc_hot_thrall_frozen : public ScriptedAI
 private:
     InstanceScript* _instance;
     EventMap _events;
-    bool _atOverlook;
-    bool _introPending;
 };
 
 // Caps the native Icy Tomb summon chain (103251 -> periodic 103250 -> 103249) to one tomb.
