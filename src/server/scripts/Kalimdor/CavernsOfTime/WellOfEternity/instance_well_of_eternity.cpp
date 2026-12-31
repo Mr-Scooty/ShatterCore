@@ -65,7 +65,7 @@ enum WOEInstanceEvents
     EVENT_MARCHING_DEMONS = 1,
     EVENT_LEGION_ARMY,
     EVENT_DRAKE_CHECK,
-    EVENT_PEROTHARN_INTRO_ON_LOAD
+    EVENT_NOZDORMU_INTRO
 };
 
 enum WOEInstanceMisc
@@ -100,10 +100,22 @@ Position const BronzeDrakePerchPositions[5] =
 Position const LegionArmySpawnPosition = { 3421.490f, -5474.340f, 17.083f, 0.0f };
 Position const NetherPortalSpawnPosition = { 3424.074f, -5459.351f, 19.229f, 6.2483f };
 
+Position const PalaceNozdormu = { 3490.4f, -5010.5f, 197.62f, 3.8f };
+Position const TerraceNozdormu = { 3467.5f, -5242.0f, 230.0f, 2.7f };
+Position const CacheAlurmi = { 3360.0f, -5746.0f, 15.24f, 2.8f };
+Position const CacheChromie = { 3355.97f, -5743.55f, 15.24f, 3.21f };
+
 class instance_well_of_eternity : public InstanceMapScript
 {
 public:
     instance_well_of_eternity() : InstanceMapScript(WOEScriptName, 939) { }
+
+    void OnPlayerLeave(InstanceMap* /*map*/, Player* player) override
+    {
+        for (uint32 spell : { SPELL_NIGHT_ELF_ILLUSION, SPELL_NIGHT_ELF_TRANSFORM, SPELL_NIGHT_ELF_TRANSFORM_FEMALE,
+            SPELL_SHADOW_WALK, SPELL_SHADOW_WALK_PULSE, SPELL_SHADOW_AMBUSHER_STEALTH, SPELL_SHADOW_AMBUSHER })
+            player->RemoveAurasDueToSpell(spell);
+    }
 
     struct instance_well_of_eternity_InstanceMapScript : public InstanceScript
     {
@@ -121,14 +133,51 @@ public:
             // Everyone inside the timeway is disguised as a night elf.
             if (!player->HasAura(SPELL_NIGHT_ELF_ILLUSION))
                 player->CastSpell(player, SPELL_NIGHT_ELF_ILLUSION, true);
-            if (!player->HasAura(SPELL_NIGHT_ELF_TRANSFORM))
-                player->CastSpell(player, SPELL_NIGHT_ELF_TRANSFORM, true);
+            uint32 disguise = player->getGender() == GENDER_FEMALE ? SPELL_NIGHT_ELF_TRANSFORM_FEMALE : SPELL_NIGHT_ELF_TRANSFORM;
+            if (!player->HasAura(disguise))
+                player->CastSpell(player, disguise, true);
+        }
+
+        void OnGameObjectCreate(GameObject* go) override
+        {
+            InstanceScript::OnGameObjectCreate(go);
+            if (go->GetEntry() == GO_WOE_COURTYARD_DOOR01 && _firstPullDone)
+                go->SetGoState(GO_STATE_ACTIVE);
+        }
+
+        void OnCreatureCreate(Creature* creature) override
+        {
+            InstanceScript::OnCreatureCreate(creature);
+            switch (creature->GetEntry())
+            {
+                case NPC_LEGION_DEMON_DOOR_GUARD:
+                    if (_firstPullDone && creature->GetPositionX() < 3300.0f)
+                        creature->SetVisible(false);
+                    break;
+                case NPC_DREADLORD_DEFENDER:
+                case NPC_CORRUPTED_ARCANIST:
+                    // The three sentries at the entrance leave with Peroth'arn.
+                    if (creature->GetPositionX() < 3230.0f && _firstPullDone)
+                        creature->SetVisible(false);
+                    break;
+                case NPC_GUARDIAN_DEMON:
+                    if (_portalsShutDown >= 3)
+                        creature->SetVisible(false);
+                    break;
+                case NPC_MANNOROTH:
+                case NPC_CAPTAIN_VAROTHEN:
+                    if (GetBossState(BOSS_MANNOROTH_AND_VAROTHEN) == DONE)
+                        creature->SetVisible(false);
+                    break;
+                default:
+                    break;
+            }
         }
 
         void Create() override
         {
             InstanceScript::Create();
-            SummonGauntletIllidanIfNeeded();
+            _events.ScheduleEvent(EVENT_NOZDORMU_INTRO, 1s);
         }
 
         void Load(char const* data) override
@@ -140,24 +189,35 @@ public:
             if (GetBossState(BOSS_PEROTHARN) != DONE)
             {
                 // Courtyard still contested: resume the demon reinforcements
-                // and, with all portals down, re-run the boss entrance.
+                // or load the ledge spawn so it can return to the arena.
                 if (_firstPullDone && _portalsShutDown < 3)
                     _events.ScheduleEvent(EVENT_MARCHING_DEMONS, 10s);
                 else if (_portalsShutDown >= 3)
-                    _events.ScheduleEvent(EVENT_PEROTHARN_INTRO_ON_LOAD, 5s);
+                    {
+                    instance->LoadGrid(3190.4f, -4922.2f);
+                    if (Creature* perotharn = GetCreature(BOSS_PEROTHARN))
+                        perotharn->setActive(true);
+                }
             }
             else
+            {
+                instance->SummonCreature(NPC_NOZDORMU_ENTRANCE, PalaceNozdormu);
                 StartWellSiege();
+            }
 
             if (GetBossState(BOSS_QUEEN_AZSHARA) == DONE)
             {
-                if (GetBossState(BOSS_MANNOROTH_AND_VAROTHEN) != DONE)
-                    instance->SpawnGroupSpawn(SPAWN_GROUP_ID_ROYAL_CACHE);
+                instance->SummonCreature(NPC_NOZDORMU_ENTRANCE, TerraceNozdormu);
+                instance->SpawnGroupSpawn(SPAWN_GROUP_ID_ROYAL_CACHE);
                 _events.ScheduleEvent(EVENT_DRAKE_CHECK, 10s);
             }
 
             if (GetBossState(BOSS_MANNOROTH_AND_VAROTHEN) == DONE)
+            {
                 instance->SpawnGroupSpawn(SPAWN_GROUP_ID_MINOR_CACHE);
+                instance->SummonCreature(NPC_ALURMI, CacheAlurmi);
+                instance->SummonCreature(NPC_CHROMIE, CacheChromie);
+            }
         }
 
         void WriteSaveDataMore(std::ostringstream& data) override
@@ -181,6 +241,11 @@ public:
                     if (_firstPullDone)
                         break;
                     _firstPullDone = 1;
+                    HandleGameObject(GetGuidData(DATA_WOE_COURTYARD_DOOR01), true);
+                    for (auto const& [spawnId, guard] : instance->GetCreatureBySpawnIdStore())
+                        if ((guard->GetEntry() == NPC_DREADLORD_DEFENDER || guard->GetEntry() == NPC_CORRUPTED_ARCANIST)
+                            && guard->GetHomePosition().GetPositionX() < 3230.0f)
+                            guard->DespawnOrUnsummon(1s);
                     SummonGauntletIllidanIfNeeded();
                     if (Creature* perotharn = GetCreature(BOSS_PEROTHARN))
                         if (perotharn->IsAIEnabled())
@@ -189,17 +254,25 @@ public:
                     SaveToDB();
                     break;
                 case DATA_PORTALS_SHUT_DOWN:
-                    if (_portalsShutDown >= 3)
+                    if (_portalsShutDown >= 3 || value != _portalsShutDown + 1 || _activeFocus != value)
                         break;
+                    _activeFocus = 0;
                     ++_portalsShutDown;
                     if (_portalsShutDown == 3)
                     {
                         _events.CancelEvent(EVENT_MARCHING_DEMONS);
+                        for (auto const& [spawnId, demon] : instance->GetCreatureBySpawnIdStore())
+                            if (demon->GetEntry() == NPC_GUARDIAN_DEMON)
+                                demon->DespawnOrUnsummon(1s);
+                        instance->LoadGrid(3190.4f, -4922.2f);
                         if (Creature* perotharn = GetCreature(BOSS_PEROTHARN))
                             if (perotharn->IsAIEnabled())
                                 perotharn->AI()->DoAction(ACTION_PEROTHARN_INTRO);
                     }
                     SaveToDB();
+                    break;
+                case DATA_ACTIVE_FOCUS:
+                    _activeFocus = value;
                     break;
                 case DATA_PLAYER_CAUGHT_BY_EYE:
                     _playerCaughtByEye = value != 0;
@@ -220,6 +293,8 @@ public:
                     return _firstPullDone;
                 case DATA_PORTALS_SHUT_DOWN:
                     return _portalsShutDown;
+                case DATA_ACTIVE_FOCUS:
+                    return _activeFocus;
                 case DATA_PLAYER_CAUGHT_BY_EYE:
                     return _playerCaughtByEye ? 1 : 0;
                 case DATA_FEL_DRAIN_TRIGGERED:
@@ -240,11 +315,15 @@ public:
                     if (state == NOT_STARTED)
                         _playerCaughtByEye = false;
                     else if (state == DONE)
+                    {
+                        instance->SummonCreature(NPC_NOZDORMU_ENTRANCE, PalaceNozdormu);
                         StartWellSiege();
+                    }
                     break;
                 case BOSS_QUEEN_AZSHARA:
                     if (state == DONE)
                     {
+                        instance->SummonCreature(NPC_NOZDORMU_ENTRANCE, TerraceNozdormu);
                         instance->SpawnGroupSpawn(SPAWN_GROUP_ID_ROYAL_CACHE);
                         _events.ScheduleEvent(EVENT_DRAKE_CHECK, 8s);
 
@@ -260,6 +339,7 @@ public:
                         _felDrainTriggered = false;
                     else if (state == DONE)
                     {
+                        instance->SummonCreature(NPC_ALURMI, CacheAlurmi);
                         instance->SpawnGroupSpawn(SPAWN_GROUP_ID_MINOR_CACHE);
                         _events.CancelEvent(EVENT_LEGION_ARMY);
                     }
@@ -292,6 +372,10 @@ public:
             {
                 switch (eventId)
                 {
+                    case EVENT_NOZDORMU_INTRO:
+                        if (Creature* nozdormu = GetCreature(DATA_NOZDORMU_ENTRANCE))
+                            nozdormu->AI()->SetData(0, 1);
+                        break;
                     case EVENT_MARCHING_DEMONS:
                         if (_portalsShutDown < 3 && GetBossState(BOSS_PEROTHARN) != DONE)
                         {
@@ -314,11 +398,6 @@ public:
                                     _drakeGuids[i] = drake->GetGUID();
                         }
                         _events.Repeat(30s);
-                        break;
-                    case EVENT_PEROTHARN_INTRO_ON_LOAD:
-                        if (Creature* perotharn = GetCreature(BOSS_PEROTHARN))
-                            if (perotharn->IsAIEnabled())
-                                perotharn->AI()->DoAction(ACTION_PEROTHARN_INTRO);
                         break;
                     default:
                         break;
@@ -348,6 +427,7 @@ public:
         }
 
         EventMap _events;
+        uint32 _activeFocus = 0;
         uint32 _firstPullDone;
         uint32 _portalsShutDown;
         bool _playerCaughtByEye;

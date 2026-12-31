@@ -59,8 +59,7 @@ enum Spells
 
 enum Events
 {
-    EVENT_CORRUPTING_TOUCH = 1,
-    EVENT_FEL_FLAMES,
+    EVENT_FEL_FLAMES = 1,
     EVENT_FEL_DECAY,
 
     // Eye of Peroth'arn
@@ -150,7 +149,7 @@ EyeSpawn const EyeSpawns[MAX_EYES] =
 };
 
 constexpr float EyeDetectionRange   = 5.0f;
-constexpr float EyeWanderRadius     = 12.0f;
+constexpr float EyeWanderRadius     = 32.0f;
 constexpr float EyeWanderSpeed      = 0.85f;
 constexpr float BossWanderRadius    = 25.0f;
 
@@ -186,12 +185,14 @@ struct boss_perotharn : public BossAI
     void JustEngagedWith(Unit* who) override
     {
         BossAI::JustEngagedWith(who);
+        StripPlayerAuras();
         Talk(SAY_AGGRO);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
         instance->SetData(DATA_PLAYER_CAUGHT_BY_EYE, 0);
 
         _phase = PHASE_COMBAT;
-        events.ScheduleEvent(EVENT_CORRUPTING_TOUCH, 2s);
+        if (!me->HasAura(SPELL_CORRUPTING_TOUCH_ENABLER))
+            DoCastSelf(SPELL_CORRUPTING_TOUCH_ENABLER, true);
         events.ScheduleEvent(EVENT_FEL_FLAMES, 5s);
         events.ScheduleEvent(EVENT_FEL_DECAY, 8s);
     }
@@ -201,6 +202,7 @@ struct boss_perotharn : public BossAI
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         instance->SetData(DATA_PLAYER_CAUGHT_BY_EYE, 0);
         scheduler.CancelAll();
+        NotifyGauntletIllidan(ACTION_ILLIDAN_HIDE_ENDED);
         summons.DespawnAll();
         me->RemoveAurasDueToSpell(SPELL_CAMOUFLAGE);
         me->RemoveAurasDueToSpell(SPELL_FEL_QUICKENING);
@@ -221,6 +223,14 @@ struct boss_perotharn : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
+        if (_phase == PHASE_HIDE)
+        {
+            damage = 0;
+            return;
+        }
+        if (damage >= me->GetHealth())
+            return;
+
         if (!_drainDone && _phase == PHASE_COMBAT && me->HealthBelowPctDamaged(60, damage))
         {
             _drainDone = true;
@@ -327,10 +337,6 @@ struct boss_perotharn : public BossAI
         {
             switch (eventId)
             {
-                case EVENT_CORRUPTING_TOUCH:
-                    DoCastVictim(SPELL_CORRUPTING_TOUCH, true);
-                    events.Repeat(2s);
-                    break;
                 case EVENT_FEL_FLAMES:
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.f, true))
                         DoCast(target, SPELL_FEL_FLAMES);
@@ -391,6 +397,7 @@ private:
 
     void MakeAttackable()
     {
+        me->RemoveAurasDueToSpell(SPELL_CAMOUFLAGE);
         me->SetImmuneToPC(false);
         me->SetImmuneToNPC(false);
         me->SetReactState(REACT_AGGRESSIVE);
@@ -407,6 +414,8 @@ private:
 
     void StartIntro()
     {
+        scheduler.CancelAll();
+        me->setActive(true);
         _introState = INTRO_WALK;
         me->NearTeleportTo(IntroSpawnPosition);
         me->SetVisible(true);
@@ -426,6 +435,16 @@ private:
         {
             if (_introState == INTRO_WALK)
                 DoCastSelf(SPELL_CAMOUFLAGE, true);
+        });
+
+        scheduler.Schedule(60s, [this](TaskContext)
+        {
+            if (_introState == INTRO_WALK)
+            {
+                me->GetMotionMaster()->Clear();
+                me->NearTeleportTo(ArenaCenterPosition);
+                FinishIntro();
+            }
         });
     }
 
@@ -473,6 +492,7 @@ private:
         Talk(SAY_SHADOWS);
         me->InterruptNonMeleeSpells(true);
         DoCastSelf(SPELL_CAMOUFLAGE, true);
+        me->SetImmuneToPC(true, true);
         ResetThreatList();
         me->GetMotionMaster()->MoveRandom(BossWanderRadius);
 
@@ -480,11 +500,7 @@ private:
         for (EyeSpawn const& eye : EyeSpawns)
             me->SummonCreature(eye.Entry, eye.Pos, TEMPSUMMON_MANUAL_DESPAWN);
 
-        // 60 s hide budget on every player
-        for (MapReference const& ref : me->GetMap()->GetPlayers())
-            if (Player* player = ref.GetSource())
-                if (player->IsAlive() && !player->IsGameMaster())
-                    me->CastSpell(player, SPELL_FEL_FIREBALL_AGGRO, true);
+        DoCastAOE(SPELL_FEL_FIREBALL_AGGRO, true);
 
         scheduler.Schedule(5s, TASK_GROUP_HIDE, [this](TaskContext context)
         {
@@ -492,7 +508,7 @@ private:
             context.Repeat(15s);
         });
 
-        scheduler.Schedule(60s, TASK_GROUP_HIDE, [this](TaskContext)
+        scheduler.Schedule(40s, TASK_GROUP_HIDE, [this](TaskContext)
         {
             EndHideExhausted();
         });
@@ -549,7 +565,9 @@ private:
         summons.DespawnEntry(NPC_EYE_OF_PEROTHARN_1);
         summons.DespawnEntry(NPC_EYE_OF_PEROTHARN_2);
         summons.DespawnEntry(NPC_HUNTING_SUMMON_STALKER);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_FEL_FIREBALL_AGGRO);
+        StripPlayerAuras();
+        me->SetImmuneToPC(false);
+        me->RemoveAurasDueToSpell(SPELL_CAMOUFLAGE);
         me->GetMotionMaster()->Clear();
         DoCastSelf(SPELL_CAMOUFLAGE_END, true);
         DoCastSelf(SPELL_CORRUPTING_TOUCH_ENABLER, true);
@@ -559,7 +577,6 @@ private:
     {
         _phase = PHASE_COMBAT;
         me->SetReactState(REACT_AGGRESSIVE);
-        events.ScheduleEvent(EVENT_CORRUPTING_TOUCH, 2s);
         events.ScheduleEvent(EVENT_FEL_FLAMES, felFlamesIn);
         events.ScheduleEvent(EVENT_FEL_DECAY, felDecayIn);
         DoZoneInCombat();
@@ -570,6 +587,7 @@ private:
     void StripPlayerAuras()
     {
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_FEL_FIREBALL_AGGRO);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_FEL_ADDLED);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SHADOW_WALK);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SHADOW_WALK_PULSE);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SHADOW_AMBUSHER);
@@ -650,6 +668,17 @@ struct npc_eye_of_perotharn : public ScriptedAI
 
     void UpdateAI(uint32 diff) override
     {
+        // Shadow Walk can hide players from the normal line-of-sight visitor.
+        if (!_spotted)
+            for (auto const& ref : me->GetMap()->GetPlayers())
+                if (Player* player = ref.GetSource())
+                    if (me->IsWithinDistInMap(player, EyeDetectionRange))
+                    {
+                        MoveInLineOfSight(player);
+                        if (_spotted)
+                            return;
+                    }
+
         _events.Update(diff);
 
         while (uint32 eventId = _events.ExecuteEvent())
