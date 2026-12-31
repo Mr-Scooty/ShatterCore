@@ -22637,9 +22637,11 @@ void Player::UpdateObjectVisibility(bool forced)
 
 void Player::UpdateVisibilityForPlayer()
 {
-    // updates visibility of all objects around point of view for current player
+    // Match the relocation scan. A shorter forced refresh (e.g. on death)
+    // would send an out-of-range update for distant objects like the Skywall
+    // floor even when their own visibility range still includes this player.
     Trinity::VisibleNotifier notifier(*this);
-    Cell::VisitAllObjects(m_seer, notifier, GetSightRange());
+    Cell::VisitAllObjects(m_seer, notifier, MAX_VISIBILITY_DISTANCE);
     notifier.SendToSelf();   // send gathered data
 }
 
