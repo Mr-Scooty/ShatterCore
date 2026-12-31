@@ -27,6 +27,7 @@
 #include "Containers.h"
 #include "DynamicObject.h"
 #include "InstanceScript.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -284,9 +285,8 @@ class spell_asira_mark_of_silence_AuraScript : public AuraScript
     }
 };
 
-// Throw Knife (103597) - the damage effect is a cone; retail resolves it against
-// the FIRST hittable player along the throw line (body-block), and silences the
-// struck target if it bears Mark of Silence.
+// Throw Knife (103597) has a one-degree cone facing Asira's current victim.
+// A proc can aim anywhere, so check players along the line to the marked caster.
 class spell_asira_throw_knife : public SpellScript
 {
     void SelectBlocker(std::list<WorldObject*>& targets)
@@ -312,9 +312,10 @@ class spell_asira_throw_knife : public SpellScript
 
         WorldObject* hit = intended;
         float best = intendedDist;
-        for (WorldObject* target : targets)
+        for (auto const& ref : caster->GetMap()->GetPlayers())
         {
-            if (target == intended || !target->IsPlayer() || !target->ToUnit()->IsAlive())
+            Player* target = ref.GetSource();
+            if (!target || target == intended || !caster->IsValidAttackTarget(target, GetSpellInfo()))
                 continue;
             float relX = target->GetPositionX() - caster->GetPositionX();
             float relY = target->GetPositionY() - caster->GetPositionY();
