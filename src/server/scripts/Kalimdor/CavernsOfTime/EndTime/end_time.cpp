@@ -82,6 +82,9 @@ struct npc_end_time_nozdormu : public NullCreatureAI
         if (!_instance)
             return true;
 
+        InitGossipMenuFor(player, GOSSIP_MENU_ID_NOZDORMU);
+        player->PrepareQuestMenu(me->GetGUID());
+
         if (_instance->GetBossState(DATA_MUROZOND) == DONE)
             AddGossipItemFor(player, GOSSIP_MENU_ID_NOZDORMU, GOSSIP_MENU_OPTION_ID_WELL_OF_ETERNITY, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF);
 
@@ -93,7 +96,7 @@ struct npc_end_time_nozdormu : public NullCreatureAI
     bool GossipSelect(Player* player, uint32 menuId, uint32 gossipListId) override
     {
         if (!_instance || menuId != GOSSIP_MENU_ID_NOZDORMU
-            || gossipListId != GOSSIP_MENU_OPTION_ID_WELL_OF_ETERNITY
+            || GetGossipActionFor(player, gossipListId) != GOSSIP_ACTION_INFO_DEF
             || _instance->GetBossState(DATA_MUROZOND) != DONE || player->IsInCombat())
             return true;
 
@@ -275,6 +278,7 @@ struct go_end_time_time_transit_device : public GameObjectAI
         if (!_instance)
             return false;
 
+        InitGossipMenuFor(player, GOSSIP_MENU_ID_SELECT_YOUR_DESTINATION);
         if (player->GetAreaId() != AREA_ID_ENTRYWAY_OF_TIME)
             AddGossipItemFor(player, GOSSIP_MENU_ID_SELECT_YOUR_DESTINATION, GOSSIP_INDEX_TELEPORT_TO_ENTRYWAY_OF_TIME, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + AsUnderlyingType(GOSSIP_INDEX_TELEPORT_TO_ENTRYWAY_OF_TIME));
 
@@ -317,7 +321,7 @@ struct go_end_time_time_transit_device : public GameObjectAI
             return true;
 
         uint32 gossipAction = player->PlayerTalkClass->GetGossipOptionAction(gossipListId);
-        ClearGossipMenuFor(player);
+        CloseGossipMenuFor(player);
 
         if (player->IsInCombat() || gossipAction < GOSSIP_ACTION_INFO_DEF)
             return true;
