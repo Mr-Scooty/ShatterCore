@@ -57,6 +57,7 @@ enum Events
     EVENT_ENERGIZE = 1,
     EVENT_ANNOUNCE_ALMOST_FULL_STRENGTH,
     EVENT_CONCLAVE_AT_FULL_STRENGTH,
+    EVENT_ENABLE_JET_STREAMS,
     EVENT_BERSERK_CONCLAVE
 };
 
@@ -93,7 +94,10 @@ class instance_throne_of_the_four_winds : public InstanceMapScript
                         break;
                     case NPC_WORLD_TRIGGER:
                         if (creature->GetExactDist2d(EnergizeWorldTriggerPos) < 0.1f)
-                            _engerizeWorldTriggerGUID = creature->GetGUID();
+                        {
+                            _energizeWorldTriggerGUID = creature->GetGUID();
+                            creature->setActive(true);
+                        }
                         break;
                     case NPC_HURRICANE:
                         _hurricaneGUIDs.push_back(creature->GetGUID());
@@ -117,6 +121,8 @@ class instance_throne_of_the_four_winds : public InstanceMapScript
                     case BOSS_ANSHAL:
                     case BOSS_NEZIR:
                     case BOSS_ROHASH:
+                        // Every member participates even when a platform is empty.
+                        creature->setActive(true);
                         break;
                     default:
                         break;
@@ -142,16 +148,46 @@ class instance_throne_of_the_four_winds : public InstanceMapScript
                 }
             }
 
-            void OnPlayerEnter(Player* player) override
+            void OnCreatureRemove(Creature* creature) override
             {
-                if (GetBossState(DATA_ALAKIR) == DONE)
-                    player->CastSpell(player, SPELL_SERENITY);
+                switch (creature->GetEntry())
+                {
+                    case NPC_HURRICANE:
+                        std::erase(_hurricaneGUIDs, creature->GetGUID());
+                        break;
+                    case NPC_RELENTLESS_STORM_INITIAL_VEHICLE:
+                        std::erase(_relentlessStormInitialVehicleGUIDs, creature->GetGUID());
+                        break;
+                    case NPC_RELENTLESS_STORM:
+                        std::erase(_relentlessStormVehicleGUIDs, creature->GetGUID());
+                        break;
+                    default:
+                        break;
+                }
+                InstanceScript::OnCreatureRemove(creature);
             }
 
-            void OnUnitDeath(Unit* unit) override
+            void OnPlayerEnter(Player* player) override
             {
-                if (unit->GetTypeId() == TYPEID_PLAYER)
-                    unit->SetFlag(PLAYER_FLAGS, PLAYER_FLAGS_IS_OUT_OF_BOUNDS);
+                // The entrance grid does not include Nezir. Load the three
+                // platforms before the first pull can start the shared timer.
+                if (GetBossState(DATA_CONCLAVE_OF_WIND) != DONE)
+                {
+                    instance->LoadGrid(-48.0f, 1053.4f);
+                    instance->LoadGrid(189.4f, 812.6f);
+                    instance->LoadGrid(-51.5f, 576.2f);
+                }
+
+                if (GetBossState(DATA_ALAKIR) == DONE)
+                    player->CastSpell(player, SPELL_SERENITY, true);
+            }
+
+            uint32 GetData(uint32 type) const override
+            {
+                if (type == DATA_JET_STREAMS_DISABLED)
+                    return _jetStreamsDisabled;
+
+                return 0;
             }
 
             bool SetBossState(uint32 type, EncounterState state) override
@@ -191,6 +227,14 @@ class instance_throne_of_the_four_winds : public InstanceMapScript
                             events.CancelEvent(EVENT_ANNOUNCE_ALMOST_FULL_STRENGTH);
                             events.CancelEvent(EVENT_CONCLAVE_AT_FULL_STRENGTH);
                             events.CancelEvent(EVENT_BERSERK_CONCLAVE);
+                            events.CancelEvent(EVENT_ENABLE_JET_STREAMS);
+                            _jetStreamsDisabled = false;
+
+                            if (state == FAIL)
+                                for (uint32 id : { DATA_ANSHAL, DATA_NEZIR, DATA_ROHASH })
+                                    if (Creature* member = GetCreature(id))
+                                        if (member->IsEngaged())
+                                            member->AI()->EnterEvadeMode(CreatureAI::EVADE_REASON_OTHER);
 
                             for (ObjectGuid guid : _hurricaneGUIDs)
                             {
@@ -240,13 +284,13 @@ class instance_throne_of_the_four_winds : public InstanceMapScript
                 return true;
             }
 
-            void SetData(uint32 data, uint32 /*value*/) override
+            void SetData(uint32 data, uint32 value) override
             {
                 switch (data)
                 {
                     case DATA_ACID_RAIN_WEATHER:
-                        instance->SetZoneWeather(ZONE_ID_THRONE_OF_THE_FOUR_WINDS, WEATHER_STATE_HEAVY_RAIN, 1.0f);
-                        instance->SetZoneOverrideLight(ZONE_ID_THRONE_OF_THE_FOUR_WINDS, LIGHT_OVERRIDE_ID_DEFAULT, LIGHT_OVERRIDE_ID_ACID_RAIN, 3000);
+                        instance->SetZoneWeather(ZONE_ID_THRONE_OF_THE_FOUR_WINDS, value == IN_PROGRESS ? WEATHER_STATE_HEAVY_RAIN : WEATHER_STATE_FOG, value == IN_PROGRESS ? 1.0f : 0.0f);
+                        instance->SetZoneOverrideLight(ZONE_ID_THRONE_OF_THE_FOUR_WINDS, LIGHT_OVERRIDE_ID_DEFAULT, value == IN_PROGRESS ? LIGHT_OVERRIDE_ID_ACID_RAIN : LIGHT_OVERRIDE_ID_DEFAULT, 3000);
                         break;
                     default:
                         break;
@@ -297,16 +341,21 @@ class instance_throne_of_the_four_winds : public InstanceMapScript
                     switch (eventId)
                     {
                         case EVENT_ENERGIZE:
-                            if (Creature* trigger = instance->GetCreature(_engerizeWorldTriggerGUID))
+                            if (Creature* trigger = instance->GetCreature(_energizeWorldTriggerGUID))
                                 trigger->CastSpell(trigger, SPELL_POWER_GAIN, true);
                             events.Repeat(1s);
                             break;
                         case EVENT_ANNOUNCE_ALMOST_FULL_STRENGTH:
-                            if (Creature* trigger = instance->GetCreature(_engerizeWorldTriggerGUID))
+                            if (Creature* trigger = instance->GetCreature(_energizeWorldTriggerGUID))
                                 if (trigger->IsAIEnabled())
                                     trigger->AI()->Talk(SAY_ANNOUNCE_ALMOST_FULL_STRENGTH);
                             break;
+                        case EVENT_ENABLE_JET_STREAMS:
+                            _jetStreamsDisabled = false;
+                            break;
                         case EVENT_CONCLAVE_AT_FULL_STRENGTH:
+                            _jetStreamsDisabled = true;
+                            events.ScheduleEvent(EVENT_ENABLE_JET_STREAMS, 17s + 500ms);
                             if (Creature* anshal = GetCreature(DATA_ANSHAL))
                                 anshal->AI()->DoAction(ACTION_CONCLAVE_AT_FULL_STRENGTH);
 
@@ -316,7 +365,7 @@ class instance_throne_of_the_four_winds : public InstanceMapScript
                             if (Creature* rohash = GetCreature(DATA_ROHASH))
                                 rohash->AI()->DoAction(ACTION_CONCLAVE_AT_FULL_STRENGTH);
 
-                            if (Creature* trigger = instance->GetCreature(_engerizeWorldTriggerGUID))
+                            if (Creature* trigger = instance->GetCreature(_energizeWorldTriggerGUID))
                                 trigger->CastSpell(trigger, SPELL_POWER_GAIN, true);
 
                             events.RescheduleEvent(EVENT_ENERGIZE, 23s + 500ms);
@@ -339,17 +388,20 @@ class instance_throne_of_the_four_winds : public InstanceMapScript
                 }
             }
 
-            void ReadSaveDataMore(std::istringstream& /*data*/) override
-            {
-            }
-
         protected:
             EventMap events;
-            ObjectGuid _engerizeWorldTriggerGUID;
+            bool _jetStreamsDisabled = false;
+            ObjectGuid _energizeWorldTriggerGUID;
             GuidVector _hurricaneGUIDs;
             GuidVector _relentlessStormInitialVehicleGUIDs;
             GuidVector _relentlessStormVehicleGUIDs;
         };
+
+        void OnPlayerLeave(InstanceMap* /*map*/, Player* player) override
+        {
+            player->RemoveAurasDueToSpell(SPELL_SERENITY);
+            player->RemoveAurasDueToSpell(SPELL_EYE_OF_THE_STORM);
+        }
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override
         {

@@ -29,6 +29,7 @@
 #include "InstanceScript.h"
 #include "ObjectAccessor.h"
 #include "MotionMaster.h"
+#include "Map.h"
 
 namespace ThroneOfTheFourWinds::ConclaveOfWind
 {
@@ -81,10 +82,7 @@ enum Spells
 
     // Ravenous Creeper Trigger
     SPELL_NURTURE_VISUAL                = 85428,
-    SPELL_NURTURE_SUMMON                = 85429,
-
-    // Ravenous Creeper
-    SPELL_AI_CLEAR_TARGET               = 89020
+    SPELL_NURTURE_SUMMON                = 85429
 };
 
 #define SPELL_DEAFENING_WINDS   RAID_MODE<uint32>(85573, 93190, 93191, 93192)
@@ -96,8 +94,7 @@ enum Spells
 enum Events
 {
     // Conclave of Wind
-    EVENT_PRE_WIND_EFFECT_WARNING = 1,
-    EVENT_TELEPORT_TO_CENTER,
+    EVENT_TELEPORT_TO_CENTER = 1,
     EVENT_REENGAGE_PLAYERS,
 
     // Anshal
@@ -163,84 +160,56 @@ enum Data
 
 #define MAX_HOME_POSITION_DISTANCE 65.0f
 
-// A collection of helpers that all creatures related to the encounter can access
 namespace ConclaveHandler
 {
-    bool IsTargetOnPlatform(Position const attackerPosition, Unit* target)
+    bool IsTargetOnPlatform(Position const& center, Unit const* target)
     {
-        // Do not attack our target when he is on the fall catcher vehicle
-        if (target->GetVehicle())
-            return false;
-
-        return target->GetExactDist2d(attackerPosition) < MAX_HOME_POSITION_DISTANCE;
+        return !target->GetVehicle() && !target->HasAura(SPELL_JET_STREAM_TRIGGERED) &&
+            target->GetExactDist2d(center) < MAX_HOME_POSITION_DISTANCE;
     }
 
-    bool KillConclaveIfAllowed(Unit* councillor)
+    // The first threat entry is often the player who pulled on another platform.
+    // Keep the raid in combat even when the local platform is empty.
+    void UpdatePlatformVictim(ScriptedAI& ai, Creature* creature, Position const& center)
     {
-        if (InstanceScript* instance = councillor->GetInstanceScript())
-        {
-            uint8 weakenedCouncillorCount = 0;
-            Creature* anshal = instance->GetCreature(DATA_ANSHAL);
-            Creature* nezir = instance->GetCreature(DATA_NEZIR);
-            Creature* rohash = instance->GetCreature(DATA_ROHASH);
-            if (!anshal || !nezir || !rohash)
-                return false;
-
-            if (councillor != anshal && anshal->AI()->GetData(DATA_IS_GATHERING_STRENGTH))
-                weakenedCouncillorCount++;
-
-            if (councillor != rohash && rohash->AI()->GetData(DATA_IS_GATHERING_STRENGTH))
-                weakenedCouncillorCount++;
-
-            if (councillor != nezir &&  nezir->AI()->GetData(DATA_IS_GATHERING_STRENGTH))
-                weakenedCouncillorCount++;
-
-            if (weakenedCouncillorCount == 2)
+        Unit* target = creature->GetThreatManager().GetCurrentVictim();
+        if (!target || !IsTargetOnPlatform(center, target))
+            target = ai.SelectTarget(SELECT_TARGET_MAXTHREAT, 0, [&center](Unit const* unit)
             {
-                anshal->KillSelf();
-                nezir->KillSelf();
-                rohash->KillSelf();
-                return true;
-            }
-        }
-        return false;
-    }
+                return IsTargetOnPlatform(center, unit);
+            });
 
-    void CheckVictimPlatformDistance(Creature* councillor)
-    {
-        if (Unit* victim = councillor->GetVictim())
-            if (!IsTargetOnPlatform(councillor->GetHomePosition(), victim))
-                councillor->AttackStop();
+        if (target && target != creature->GetVictim())
+            ai.AttackStart(target);
+        else if (!target && creature->GetVictim())
+        {
+            creature->AttackStop();
+            creature->StopMoving();
+        }
     }
 }
 
-Position const WesternPlatformCenterPosition    = { -48.081f,   1053.930f, 199.572f  };
-Position const WindBlastTriggerPosition         = { -111.3979f, 594.4973f, 206.2773f };
-
-struct boss_anshal : public BossAI
+struct ConclaveMemberAI : public BossAI
 {
-    boss_anshal(Creature* creature) : BossAI(creature, DATA_CONCLAVE_OF_WIND)
-    {
-        Initialize();
-    }
-
-    void Initialize()
-    {
-        _isGatheringStrength = false;
-    }
+    ConclaveMemberAI(Creature* creature) : BossAI(creature, DATA_CONCLAVE_OF_WIND) { }
 
     void JustAppeared() override
     {
         DoCastSelf(SPELL_POWER_DRAIN);
     }
 
+    void Reset() override
+    {
+        _Reset();
+        _isGatheringStrength = false;
+        _platformCheck = 1000;
+        me->SetReactState(REACT_PASSIVE);
+    }
+
     void AttackStart(Unit* who) override
     {
         if (ConclaveHandler::IsTargetOnPlatform(me->GetHomePosition(), who))
-        {
             BossAI::AttackStart(who);
-            events.CancelEvent(EVENT_PRE_WIND_EFFECT_WARNING);
-        }
     }
 
     void JustEngagedWith(Unit* who) override
@@ -248,65 +217,200 @@ struct boss_anshal : public BossAI
         BossAI::JustEngagedWith(who);
         me->SetReactState(REACT_AGGRESSIVE);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
-        me->RemoveAurasDueToSpell(SPELL_PRE_FIGHT_VISUAL_WEST);
-        events.ScheduleEvent(EVENT_SOOTHING_BREEZE, 15s + 500ms);
-        events.ScheduleEvent(EVENT_NURTURE, 27s);
-
         if (ConclaveHandler::IsTargetOnPlatform(me->GetHomePosition(), who))
             Talk(SAY_AGGRO);
-        else
-            events.ScheduleEvent(EVENT_PRE_WIND_EFFECT_WARNING, 1s);
-    }
-
-    void Reset() override
-    {
-        _Reset();
-        Initialize();
-        me->SetReactState(REACT_PASSIVE);
-        DoCastSelf(SPELL_PRE_FIGHT_VISUAL_WEST);
-        _ravenousCreeperGUIDs.clear();
     }
 
     void KilledUnit(Unit* killed) override
     {
-        if (killed->GetTypeId() == TYPEID_PLAYER)
+        if (killed->IsPlayer())
             Talk(SAY_SLAY);
     }
 
-    void EnterEvadeMode(EvadeReason /*why*/) override
+    void EnterEvadeMode(EvadeReason why) override
     {
-        _EnterEvadeMode();
+        if (!IsEngaged() || !_EnterEvadeMode(why))
+            return;
+
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         summons.DespawnAll();
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WIND_CHILL);
         _DespawnAtEvade();
     }
 
     void JustDied(Unit* /*killer*/) override
     {
-        _JustDied();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        for (uint32 id : { DATA_ANSHAL, DATA_NEZIR, DATA_ROHASH })
+            if (Creature* member = instance->GetCreature(id))
+                if (member != me && member->IsAlive())
+                {
+                    events.Reset();
+                    summons.DespawnAll();
+                    return;
+                }
+
+        // Check every raider before removing Wind Chill, including players on
+        // another platform outside the normal group reward distance.
+        bool stayChill = true;
+        for (MapReference const& ref : me->GetMap()->GetPlayers())
+            if (Player* player = ref.GetSource())
+                if (!player->IsGameMaster() && player->GetAuraCount(SPELL_WIND_CHILL) < 7)
+                {
+                    stayChill = false;
+                    break;
+                }
+
+        if (stayChill)
+            DoCastAOE(SPELL_STAY_CHILL_ACHIEVEMENT_CREDIT, true);
+
+        DoCastAOE(SPELL_WIND_BOSSES_ALL_DEAD, true);
+        instance->UpdateEncounterStateForSpellCast(SPELL_WIND_BOSSES_ALL_DEAD, me);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WIND_CHILL);
+        _JustDied();
     }
 
-    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
+    void DamageTaken(Unit* attacker, uint32& damage) override
     {
-        if (me->HealthBelowPctDamaged(1, damage) && !_isGatheringStrength)
+        if (_isGatheringStrength)
         {
-            if (ConclaveHandler::KillConclaveIfAllowed(me))
-                return;
-
-            Talk(SAY_GATHER_STRENGTH);
-            Talk(SAY_ANNOUNCE_GATHER_STRENGTH);
-            me->InterruptNonMeleeSpells(true);
-            me->AttackStop();
-            me->SetReactState(REACT_PASSIVE);
-            DoCastSelf(SPELL_GATHER_STRENGTH);
-            events.Reset();
-            _isGatheringStrength = true;
+            damage = 0;
+            return;
         }
 
-        if (damage >= me->GetHealth())
-            damage = me->GetHealth() - 1;
+        if (!damage || !me->HealthBelowPctDamaged(1, damage))
+            return;
+
+        damage = me->GetHealth() - 1;
+        _isGatheringStrength = true;
+        Creature* members[] = { instance->GetCreature(DATA_ANSHAL), instance->GetCreature(DATA_NEZIR), instance->GetCreature(DATA_ROHASH) };
+        if (std::all_of(std::begin(members), std::end(members), [](Creature* member)
+            {
+                return member && member->AI()->GetData(DATA_IS_GATHERING_STRENGTH);
+            }))
+        {
+            // All three templates deliberately stop at one health. Finish on
+            // the next update so DealDamage records the last hit and looter
+            // before Unit::Kill runs, even if Nezir was brought down last.
+            me->m_Events.AddEventAtOffset([last = me, killer = attacker ? attacker->GetGUID() : ObjectGuid::Empty]()
+            {
+                InstanceScript* raid = last->GetInstanceScript();
+                if (!raid || raid->GetBossState(DATA_CONCLAVE_OF_WIND) != IN_PROGRESS)
+                    return;
+
+                Unit* source = ObjectAccessor::GetUnit(*last, killer);
+                for (uint32 id : { DATA_ANSHAL, DATA_NEZIR, DATA_ROHASH })
+                    if (Creature* member = raid->GetCreature(id))
+                        if (member != last)
+                            Unit::Kill(source, member);
+
+                Unit::Kill(source, last);
+            }, 1ms);
+            return;
+        }
+
+        events.Reset();
+        Talk(SAY_GATHER_STRENGTH);
+        Talk(SAY_ANNOUNCE_GATHER_STRENGTH);
+        me->InterruptNonMeleeSpells(true);
+        me->AttackStop();
+        me->StopMoving();
+        me->SetReactState(REACT_PASSIVE);
+        me->RemoveAurasDueToSpell(SPELL_WINDS_PRE_EFFECT_WARNING);
+        me->RemoveAurasDueToSpell(WindsSpell());
+        DoCastSelf(SPELL_GATHER_STRENGTH);
+    }
+
+    uint32 GetData(uint32 type) const override
+    {
+        return type == DATA_IS_GATHERING_STRENGTH && _isGatheringStrength;
+    }
+
+    void SpellHit(WorldObject* /*caster*/, SpellInfo const* spell) override
+    {
+        if (spell->Id == SPELL_GATHER_STRENGTH)
+        {
+            _isGatheringStrength = false;
+            events.ScheduleEvent(EVENT_REENGAGE_PLAYERS, 1ms);
+        }
+    }
+
+    void SpellHitTarget(WorldObject* target, SpellInfo const* spell) override
+    {
+        if (spell->Id == SPELL_WIND_DISTANCE_CHECKER && target->IsPlayer() &&
+            ConclaveHandler::IsTargetOnPlatform(me->GetHomePosition(), target->ToPlayer()))
+        {
+            me->RemoveAurasDueToSpell(SPELL_WINDS_PRE_EFFECT_WARNING);
+            me->RemoveAurasDueToSpell(WindsSpell());
+        }
+    }
+
+    void UpdatePlatform(uint32 diff)
+    {
+        if (!me->IsInCombat() || me->HasReactState(REACT_PASSIVE))
+        {
+            UpdateVictim();
+            return;
+        }
+
+        ConclaveHandler::UpdatePlatformVictim(*this, me, me->GetHomePosition());
+
+        // Deaths, knockbacks and disconnects do not trigger the jet stream.
+        if (_platformCheck > diff)
+        {
+            _platformCheck -= diff;
+            return;
+        }
+
+        _platformCheck = 1000;
+        for (MapReference const& ref : me->GetMap()->GetPlayers())
+            if (Player* player = ref.GetSource())
+                if (player->IsAlive() && !player->IsGameMaster() && ConclaveHandler::IsTargetOnPlatform(me->GetHomePosition(), player))
+                {
+                    me->RemoveAurasDueToSpell(SPELL_WINDS_PRE_EFFECT_WARNING);
+                    me->RemoveAurasDueToSpell(WindsSpell());
+                    events.CancelEvent(EVENT_TELEPORT_TO_CENTER);
+                    return;
+                }
+
+        if (!me->HasAura(SPELL_WINDS_PRE_EFFECT_WARNING) && !me->HasAura(WindsSpell()))
+            DoCastSelf(SPELL_WINDS_PRE_EFFECT_WARNING, true);
+    }
+
+    uint32 WindsSpell() const
+    {
+        switch (me->GetEntry())
+        {
+            case BOSS_ANSHAL: return SPELL_WITHERING_WINDS;
+            case BOSS_NEZIR:  return SPELL_CHILLING_WINDS;
+            default:          return SPELL_DEAFENING_WINDS;
+        }
+    }
+
+    bool _isGatheringStrength = false;
+    uint32 _platformCheck = 1000;
+};
+
+Position const WesternPlatformCenterPosition    = { -48.081f,   1053.930f, 199.572f  };
+Position const WindBlastTriggerPosition         = { -111.3979f, 594.4973f, 206.2773f };
+
+struct boss_anshal : public ConclaveMemberAI
+{
+    using ConclaveMemberAI::ConclaveMemberAI;
+
+    void JustEngagedWith(Unit* who) override
+    {
+        ConclaveMemberAI::JustEngagedWith(who);
+        me->RemoveAurasDueToSpell(SPELL_PRE_FIGHT_VISUAL_WEST);
+        events.ScheduleEvent(EVENT_SOOTHING_BREEZE, 15s + 500ms);
+        events.ScheduleEvent(EVENT_NURTURE, 27s);
+    }
+
+    void Reset() override
+    {
+        ConclaveMemberAI::Reset();
+        DoCastSelf(SPELL_PRE_FIGHT_VISUAL_WEST);
+        _ravenousCreeperGUIDs.clear();
     }
 
     void DoAction(int32 action) override
@@ -330,11 +434,6 @@ struct boss_anshal : public BossAI
                     events.ScheduleEvent(EVENT_TELEPORT_TO_CENTER, 1s);
                 }
                 break;
-            case ACTION_PLAYER_LEFT_PLATFORM:
-                if (!me->IsInCombat() || me->HasAura(SPELL_ZEPHYR))
-                    break;
-                events.ScheduleEvent(EVENT_PRE_WIND_EFFECT_WARNING, 2s);
-                break;
             case ACTION_CONCLAVE_AT_FULL_STRENGTH:
                 me->InterruptNonMeleeSpells(true);
                 me->AttackStop();
@@ -351,25 +450,6 @@ struct boss_anshal : public BossAI
         }
     }
 
-    void SpellHitTarget(WorldObject* /*target*/, SpellInfo const* spell) override
-    {
-        if (spell->Id == SPELL_WIND_DISTANCE_CHECKER)
-        {
-            events.CancelEvent(EVENT_PRE_WIND_EFFECT_WARNING);
-            me->RemoveAurasDueToSpell(SPELL_WINDS_PRE_EFFECT_WARNING);
-            me->RemoveAurasDueToSpell(SPELL_WITHERING_WINDS);
-        }
-    }
-
-    void SpellHit(WorldObject* /*caster*/, SpellInfo const* spell) override
-    {
-        if (spell->Id == SPELL_GATHER_STRENGTH)
-        {
-            _isGatheringStrength = false;
-            events.ScheduleEvent(EVENT_REENGAGE_PLAYERS, 1ms);
-        }
-    }
-
     void JustSummoned(Creature* summon) override
     {
         summons.Summon(summon);
@@ -378,21 +458,13 @@ struct boss_anshal : public BossAI
             _ravenousCreeperGUIDs.insert(summon->GetGUID());
     }
 
-    uint32 GetData(uint32 type) const override
-    {
-        if (type == DATA_IS_GATHERING_STRENGTH)
-            return uint8(_isGatheringStrength);
-
-        return 0;
-    }
-
     void UpdateAI(uint32 diff) override
     {
-        UpdateVictim();
+        UpdatePlatform(diff);
+        if (!IsEngaged())
+            return;
 
         events.Update(diff);
-
-        ConclaveHandler::CheckVictimPlatformDistance(me);
 
         if (me->HasUnitState(UNIT_STATE_CASTING))
             return;
@@ -401,22 +473,17 @@ struct boss_anshal : public BossAI
         {
             switch (eventId)
             {
-                case EVENT_PRE_WIND_EFFECT_WARNING:
-                    DoCastSelf(SPELL_WINDS_PRE_EFFECT_WARNING, true);
-                    events.Repeat(2s + 500ms);
-                    break;
                 case EVENT_TELEPORT_TO_CENTER:
                     DoCastSelf(SPELL_TELEPORT_TO_CENTER_WEST);
                     break;
                 case EVENT_SOOTHING_BREEZE:
                 {
                     Unit* target = me;
-                    // Clean expired guids from memory
-                    for (ObjectGuid guid : _ravenousCreeperGUIDs)
+                    std::erase_if(_ravenousCreeperGUIDs, [this](ObjectGuid guid)
                     {
-                        if (!ObjectAccessor::GetCreature(*me, guid))
-                            _ravenousCreeperGUIDs.erase(guid);
-                    }
+                        Creature* creeper = ObjectAccessor::GetCreature(*me, guid);
+                        return !creeper || !creeper->IsAlive();
+                    });
 
                     if (!_ravenousCreeperGUIDs.empty())
                     {
@@ -451,7 +518,6 @@ struct boss_anshal : public BossAI
                     me->SetReactState(REACT_AGGRESSIVE);
                     events.ScheduleEvent(EVENT_SOOTHING_BREEZE, 16s);
                     events.ScheduleEvent(EVENT_NURTURE, 35s);
-                    events.ScheduleEvent(EVENT_PRE_WIND_EFFECT_WARNING, 1ms);
                     break;
                 default:
                     break;
@@ -462,99 +528,25 @@ struct boss_anshal : public BossAI
 
 private:
     GuidSet _ravenousCreeperGUIDs;
-    bool _isGatheringStrength;
 };
 
-struct boss_nezir : public BossAI
+struct boss_nezir : public ConclaveMemberAI
 {
-    boss_nezir(Creature* creature) : BossAI(creature, DATA_CONCLAVE_OF_WIND)
-    {
-        Initialize();
-    }
-
-    void Initialize()
-    {
-        _isGatheringStrength = false;
-    }
-
-    void JustAppeared() override
-    {
-        DoCastSelf(SPELL_POWER_DRAIN);
-    }
-
-    void AttackStart(Unit* who) override
-    {
-        if (ConclaveHandler::IsTargetOnPlatform(me->GetHomePosition(), who))
-        {
-            BossAI::AttackStart(who);
-            events.CancelEvent(EVENT_PRE_WIND_EFFECT_WARNING);
-        }
-    }
+    using ConclaveMemberAI::ConclaveMemberAI;
 
     void JustEngagedWith(Unit* who) override
     {
-        BossAI::JustEngagedWith(who);
-        me->SetReactState(REACT_AGGRESSIVE);
-        instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
+        ConclaveMemberAI::JustEngagedWith(who);
         me->RemoveAurasDueToSpell(SPELL_PRE_FIGHT_VISUAL_NORTH);
         events.ScheduleEvent(EVENT_WIND_CHILL, 11s);
         events.ScheduleEvent(EVENT_PERMAFROST, 12s);
         events.ScheduleEvent(EVENT_ICE_PATCH, 14s);
-
-        if (ConclaveHandler::IsTargetOnPlatform(me->GetHomePosition(), who))
-            Talk(SAY_AGGRO);
-        else
-            events.ScheduleEvent(EVENT_PRE_WIND_EFFECT_WARNING, 1s);
     }
 
     void Reset() override
     {
-        _Reset();
-        Initialize();
-        me->SetReactState(REACT_PASSIVE);
+        ConclaveMemberAI::Reset();
         DoCastSelf(SPELL_PRE_FIGHT_VISUAL_NORTH);
-    }
-
-    void KilledUnit(Unit* killed) override
-    {
-        if (killed->GetTypeId() == TYPEID_PLAYER)
-            Talk(SAY_SLAY);
-    }
-
-    void EnterEvadeMode(EvadeReason /*why*/) override
-    {
-        _EnterEvadeMode();
-        instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-        summons.DespawnAll();
-        _DespawnAtEvade();
-    }
-
-    void JustDied(Unit* /*killer*/) override
-    {
-        _JustDied();
-        DoCastAOE(SPELL_WIND_BOSSES_ALL_DEAD, true);
-        instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-    }
-
-    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
-    {
-        if (me->HealthBelowPctDamaged(1, damage) && !_isGatheringStrength)
-        {
-            if (ConclaveHandler::KillConclaveIfAllowed(me))
-                return;
-
-            Talk(SAY_GATHER_STRENGTH);
-            Talk(SAY_ANNOUNCE_GATHER_STRENGTH);
-            me->InterruptNonMeleeSpells(true);
-            me->AttackStop();
-            me->SetReactState(REACT_PASSIVE);
-            DoCastSelf(SPELL_GATHER_STRENGTH);
-            events.Reset();
-            _isGatheringStrength = true;
-        }
-
-        if (damage >= me->GetHealth())
-            damage = me->GetHealth() - 1;
     }
 
     void DoAction(int32 action) override
@@ -578,11 +570,6 @@ struct boss_nezir : public BossAI
                     events.ScheduleEvent(EVENT_TELEPORT_TO_CENTER, 1s);
                 }
                 break;
-            case ACTION_PLAYER_LEFT_PLATFORM:
-                if (!me->IsInCombat() || me->HasAura(SPELL_SLEET_STORM))
-                    break;
-                events.ScheduleEvent(EVENT_PRE_WIND_EFFECT_WARNING, 2s);
-                break;
             case ACTION_CONCLAVE_AT_FULL_STRENGTH:
                 me->InterruptNonMeleeSpells(true);
                 me->AttackStop();
@@ -599,45 +586,13 @@ struct boss_nezir : public BossAI
         }
     }
 
-    void SpellHitTarget(WorldObject* /*target*/, SpellInfo const* spell) override
-    {
-        if (spell->Id == SPELL_WIND_DISTANCE_CHECKER)
-        {
-            events.CancelEvent(EVENT_PRE_WIND_EFFECT_WARNING);
-            me->RemoveAurasDueToSpell(SPELL_WINDS_PRE_EFFECT_WARNING);
-            me->RemoveAurasDueToSpell(SPELL_CHILLING_WINDS);
-        }
-    }
-
-    void SpellHit(WorldObject* /*caster*/, SpellInfo const* spell) override
-    {
-        if (spell->Id == SPELL_GATHER_STRENGTH)
-        {
-            _isGatheringStrength = false;
-            events.ScheduleEvent(EVENT_REENGAGE_PLAYERS, 1ms);
-        }
-    }
-
-    void JustSummoned(Creature* summon) override
-    {
-        summons.Summon(summon);
-    }
-
-    uint32 GetData(uint32 type) const override
-    {
-        if (type == DATA_IS_GATHERING_STRENGTH)
-            return uint8(_isGatheringStrength);
-
-        return 0;
-    }
-
     void UpdateAI(uint32 diff) override
     {
-        UpdateVictim();
+        UpdatePlatform(diff);
+        if (!IsEngaged())
+            return;
 
         events.Update(diff);
-
-        ConclaveHandler::CheckVictimPlatformDistance(me);
 
         if (me->HasUnitState(UNIT_STATE_CASTING))
             return;
@@ -646,10 +601,6 @@ struct boss_nezir : public BossAI
         {
             switch (eventId)
             {
-                case EVENT_PRE_WIND_EFFECT_WARNING:
-                    DoCastSelf(SPELL_WINDS_PRE_EFFECT_WARNING, true);
-                    events.Repeat(2s + 500ms);
-                    break;
                 case EVENT_TELEPORT_TO_CENTER:
                     DoCastSelf(SPELL_TELEPORT_TO_CENTER_NORTH);
                     break;
@@ -687,7 +638,6 @@ struct boss_nezir : public BossAI
                     events.ScheduleEvent(EVENT_WIND_CHILL, 11s);
                     events.ScheduleEvent(EVENT_PERMAFROST, 12s);
                     events.ScheduleEvent(EVENT_ICE_PATCH, 14s);
-                    events.ScheduleEvent(EVENT_PRE_WIND_EFFECT_WARNING, 1ms);
                     break;
                 default:
                     break;
@@ -695,41 +645,15 @@ struct boss_nezir : public BossAI
         }
         DoMeleeAttackIfReady();
     }
-private:
-    bool _isGatheringStrength;
 };
 
-struct boss_rohash : public BossAI
+struct boss_rohash : public ConclaveMemberAI
 {
-    boss_rohash(Creature* creature) : BossAI(creature, DATA_CONCLAVE_OF_WIND)
-    {
-        Initialize();
-    }
-
-    void Initialize()
-    {
-        _isGatheringStrength = false;
-    }
-
-    void JustAppeared() override
-    {
-        DoCastSelf(SPELL_POWER_DRAIN);
-    }
-
-    void AttackStart(Unit* who) override
-    {
-        if (ConclaveHandler::IsTargetOnPlatform(me->GetHomePosition(), who))
-        {
-            BossAI::AttackStart(who);
-            events.CancelEvent(EVENT_PRE_WIND_EFFECT_WARNING);
-        }
-    }
+    using ConclaveMemberAI::ConclaveMemberAI;
 
     void JustEngagedWith(Unit* who) override
     {
-        BossAI::JustEngagedWith(who);
-        me->SetReactState(REACT_AGGRESSIVE);
-        instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
+        ConclaveMemberAI::JustEngagedWith(who);
         me->RemoveAurasDueToSpell(SPELL_PRE_FIGHT_VISUAL_EAST);
         events.ScheduleEvent(EVENT_SLICING_GALE, 1s);
         events.ScheduleEvent(EVENT_SUMMON_TORNADOS, 8s);
@@ -737,18 +661,11 @@ struct boss_rohash : public BossAI
 
         if (IsHeroic())
             events.ScheduleEvent(EVENT_STORM_SHIELD, 30s + 100ms);
-
-        if (ConclaveHandler::IsTargetOnPlatform(me->GetHomePosition(), who))
-            Talk(SAY_AGGRO);
-        else
-            events.ScheduleEvent(EVENT_PRE_WIND_EFFECT_WARNING, 1s);
     }
 
     void Reset() override
     {
-        _Reset();
-        Initialize();
-        me->SetReactState(REACT_PASSIVE);
+        ConclaveMemberAI::Reset();
         DoCastSelf(SPELL_PRE_FIGHT_VISUAL_EAST);
         if (Creature* dummy = DoSummon(NPC_WORLD_TRIGGER_IMMUNE_TO_PC, WindBlastTriggerPosition, 0, TEMPSUMMON_MANUAL_DESPAWN))
         {
@@ -756,47 +673,6 @@ struct boss_rohash : public BossAI
             dummy->CastSpell(dummy, SPELL_WIND_BLAST_SPEED_BUFF, true);
             dummy->GetMotionMaster()->MoveCirclePath(me->GetPositionX(), me->GetPositionY(), dummy->GetPositionZ(), dummy->GetExactDist2d(me), true, 19);
         }
-    }
-
-    void KilledUnit(Unit* killed) override
-    {
-        if (killed->GetTypeId() == TYPEID_PLAYER)
-            Talk(SAY_SLAY);
-    }
-
-    void EnterEvadeMode(EvadeReason /*why*/) override
-    {
-        _EnterEvadeMode();
-        instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-        summons.DespawnAll();
-        _DespawnAtEvade();
-    }
-
-    void JustDied(Unit* /*killer*/) override
-    {
-        _JustDied();
-        instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-    }
-
-    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
-    {
-        if (me->HealthBelowPctDamaged(1, damage) && !_isGatheringStrength)
-        {
-            if (ConclaveHandler::KillConclaveIfAllowed(me))
-                return;
-
-            Talk(SAY_GATHER_STRENGTH);
-            Talk(SAY_ANNOUNCE_GATHER_STRENGTH);
-            me->InterruptNonMeleeSpells(true);
-            me->AttackStop();
-            me->SetReactState(REACT_PASSIVE);
-            DoCastSelf(SPELL_GATHER_STRENGTH);
-            events.Reset();
-            _isGatheringStrength = true;
-        }
-
-        if (damage >= me->GetHealth())
-            damage = me->GetHealth() - 1;
     }
 
     void DoAction(int32 action) override
@@ -818,11 +694,6 @@ struct boss_rohash : public BossAI
                     me->AttackStop();
                 }
                 break;
-            case ACTION_PLAYER_LEFT_PLATFORM:
-                if (!me->IsInCombat() || me->HasAura(SPELL_HURRICANE))
-                    break;
-                events.ScheduleEvent(EVENT_PRE_WIND_EFFECT_WARNING, 2s);
-                break;
             case ACTION_CONCLAVE_AT_FULL_STRENGTH:
                 me->InterruptNonMeleeSpells(true);
                 me->AttackStop();
@@ -835,29 +706,6 @@ struct boss_rohash : public BossAI
                 break;
             default:
                 break;
-        }
-    }
-
-    void SpellHitTarget(WorldObject* /*target*/, SpellInfo const* spell) override
-    {
-        switch (spell->Id)
-        {
-            case SPELL_WIND_DISTANCE_CHECKER:
-                events.CancelEvent(EVENT_PRE_WIND_EFFECT_WARNING);
-                me->RemoveAurasDueToSpell(SPELL_WINDS_PRE_EFFECT_WARNING);
-                me->RemoveAurasDueToSpell(SPELL_DEAFENING_WINDS);
-                break;
-            default:
-                break;
-        }
-    }
-
-    void SpellHit(WorldObject* /*caster*/, SpellInfo const* spell) override
-    {
-        if (spell->Id == SPELL_GATHER_STRENGTH)
-        {
-            _isGatheringStrength = false;
-            events.ScheduleEvent(EVENT_REENGAGE_PLAYERS, 1ms);
         }
     }
 
@@ -876,14 +724,6 @@ struct boss_rohash : public BossAI
         }
     }
 
-    uint32 GetData(uint32 type) const override
-    {
-        if (type == DATA_IS_GATHERING_STRENGTH)
-            return uint8(_isGatheringStrength);
-
-        return 0;
-    }
-
     ObjectGuid GetGUID(int32 type) const override
     {
         if (type == DATA_WIND_BLAST_TRIGGER)
@@ -894,11 +734,11 @@ struct boss_rohash : public BossAI
 
     void UpdateAI(uint32 diff) override
     {
-        UpdateVictim();
+        UpdatePlatform(diff);
+        if (!IsEngaged())
+            return;
 
         events.Update(diff);
-
-        ConclaveHandler::CheckVictimPlatformDistance(me);
 
         if (me->HasUnitState(UNIT_STATE_CASTING))
             return;
@@ -907,10 +747,6 @@ struct boss_rohash : public BossAI
         {
             switch (eventId)
             {
-                case EVENT_PRE_WIND_EFFECT_WARNING:
-                    DoCastSelf(SPELL_WINDS_PRE_EFFECT_WARNING, true);
-                    events.Repeat(2s + 500ms);
-                    break;
                 case EVENT_SLICING_GALE:
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, MAX_HOME_POSITION_DISTANCE, true))
                         DoCast(target, SPELL_SLICING_GALE);
@@ -960,7 +796,6 @@ struct boss_rohash : public BossAI
 
                     if (IsHeroic())
                         events.ScheduleEvent(EVENT_STORM_SHIELD, 37s + 500ms);
-                    events.ScheduleEvent(EVENT_PRE_WIND_EFFECT_WARNING, 1ms);
                     break;
                 default:
                     break;
@@ -969,7 +804,6 @@ struct boss_rohash : public BossAI
     }
 private:
     ObjectGuid _windBlastTriggerGUID;
-    bool _isGatheringStrength;
 };
 
 struct npc_conclave_of_wind_ravenous_creeper_trigger : public ScriptedAI
@@ -1028,16 +862,6 @@ struct npc_conclave_of_wind_ravenous_creeper : public ScriptedAI
     {
         if (ConclaveHandler::IsTargetOnPlatform(WesternPlatformCenterPosition, who))
             ScriptedAI::AttackStart(who);
-        /*
-        else
-            DoCast(who, SPELL_AI_CLEAR_TARGET); //our threat system works different.Need to merge the threat system rewrite first.
-        */
-    }
-
-    void SpellHitTarget(WorldObject* target, SpellInfo const* spell) override
-    {
-        if (target->IsUnit() && spell->Id == SPELL_AI_CLEAR_TARGET)
-            ModifyThreatByPercent(target->ToUnit(), -100);
     }
 
     void EnterEvadeMode(EvadeReason /*why*/) override
@@ -1065,9 +889,10 @@ struct npc_conclave_of_wind_ravenous_creeper : public ScriptedAI
             }
         }
 
-        if (!UpdateVictim())
+        if (!me->IsInCombat() || me->HasReactState(REACT_PASSIVE))
             return;
 
+        ConclaveHandler::UpdatePlatformVictim(*this, me, WesternPlatformCenterPosition);
         DoMeleeAttackIfReady();
     }
 private:

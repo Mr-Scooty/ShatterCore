@@ -46,7 +46,8 @@ enum TFWDataTypes
     DATA_ACID_RAIN_WEATHER                      = 11,
     DATA_FREE_RELENTLESS_STORM_INITIAL_VEHICLE  = 12,
     DATA_WORLD_TRIGGER_INFINITE_AOI             = 13,
-    DATA_FREE_RELENTLESS_STORM_VEHICLE          = 14
+    DATA_FREE_RELENTLESS_STORM_VEHICLE          = 14,
+    DATA_JET_STREAMS_DISABLED                    = 15
 };
 
 enum TFWCreatureIds
@@ -71,6 +72,7 @@ enum TFWCreatureIds
     NPC_SLIPSTREAM                                      = 47066,
     NPC_LIGHTNING_STRIKE_TRIGGER_HEROIC_CHAIN_CASTER    = 50254,
     NPC_ICE_STORM                                       = 46973,
+    NPC_ICE_STORM_MOVER                                 = 46734,
     NPC_SQUALL_LINE_VEHICLE_SW                          = 47034,
     NPC_SQUALL_LINE_VEHICLE_SE                          = 48852,
     NPC_SQUALL_LINE_SW                                  = 48854,
@@ -94,6 +96,8 @@ enum TFWSpells
 
     // Players
     SPELL_SERENITY              = 89750,
+    SPELL_JET_STREAM_TRIGGERED  = 84610,
+    SPELL_EYE_OF_THE_STORM      = 82724,
 
     // Bosses
     SPELL_BERSERK               = 26662
