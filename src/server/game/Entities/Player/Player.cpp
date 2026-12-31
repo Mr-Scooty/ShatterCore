@@ -13881,6 +13881,8 @@ void Player::SendPreparedQuest(ObjectGuid guid)
 
                 if (quest->IsTurnIn() && quest->IsRepeatable() && !quest->IsDailyOrWeekly())
                     PlayerTalkClass->SendQuestGiverRequestItems(quest, guid, CanCompleteRepeatableQuest(quest), true);
+                else if (quest->IsTurnIn() && object->hasInvolvedQuest(questId))
+                    PlayerTalkClass->SendQuestGiverRequestItems(quest, guid, CanRewardQuest(quest, false), true);
                 else
                 {
                     SetPopupQuestId(0);
@@ -14657,7 +14659,12 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
                 if (nextQuest->IsAutoAccept() && CanAddQuest(nextQuest, true))
                     AddQuestAndCheckCompletion(nextQuest, questGiver);
 
-                PlayerTalkClass->SendQuestGiverQuestDetails(nextQuest, questGiver->GetGUID(), true, false);
+                // A direct turn-in at the same giver uses the completion text
+                // and can be rewarded without first entering the quest log.
+                if (nextQuest->IsTurnIn() && questGiver->hasInvolvedQuest(nextQuest->GetQuestId()))
+                    PlayerTalkClass->SendQuestGiverRequestItems(nextQuest, questGiver->GetGUID(), CanRewardQuest(nextQuest, false), true);
+                else
+                    PlayerTalkClass->SendQuestGiverQuestDetails(nextQuest, questGiver->GetGUID(), true, false);
             }
         }
 
