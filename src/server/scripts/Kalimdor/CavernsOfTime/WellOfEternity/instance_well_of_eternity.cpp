@@ -77,7 +77,9 @@ enum WOEWorldStates
 enum WOEInstanceMisc
 {
     SPAWN_GROUP_ID_ROYAL_CACHE      = 470,
-    SPAWN_GROUP_ID_MINOR_CACHE      = 471
+    SPAWN_GROUP_ID_MINOR_CACHE      = 471,
+    SPAWN_GROUP_ID_COUNCIL          = 476,
+    SPAWN_GROUP_ID_CAPTAIN          = 477
 };
 
 Position const IllidanGauntletPositions[4] =
@@ -190,6 +192,13 @@ public:
         {
             InstanceScript::Load(data);
 
+            // A shutdown during combat can leave the captain or a magus
+            // with a two-hour respawn timer even after its corpse is gone.
+            if (GetBossState(BOSS_QUEEN_AZSHARA) != DONE)
+                instance->SpawnGroupSpawn(SPAWN_GROUP_ID_COUNCIL, true);
+            if (GetBossState(BOSS_MANNOROTH_AND_VAROTHEN) != DONE)
+                instance->SpawnGroupSpawn(SPAWN_GROUP_ID_CAPTAIN, true);
+
             SummonGauntletIllidanIfNeeded();
 
             if (GetBossState(BOSS_PEROTHARN) != DONE)
@@ -223,6 +232,11 @@ public:
                 instance->SpawnGroupSpawn(SPAWN_GROUP_ID_MINOR_CACHE);
                 instance->SummonCreature(NPC_ALURMI, CacheAlurmi);
                 instance->SummonCreature(NPC_CHROMIE, CacheChromie);
+                // Update the distant landing site once so Illidan's AI can
+                // move the quest turn-in to the cache on a saved run.
+                instance->LoadGrid(3125.57f, -5551.72f);
+                if (Creature* illidan = GetCreature(DATA_ILLIDAN_FINALE))
+                    illidan->setActive(true);
             }
         }
 
@@ -329,7 +343,9 @@ public:
                     }
                     break;
                 case BOSS_QUEEN_AZSHARA:
-                    if (state == DONE)
+                    if (state == NOT_STARTED)
+                        instance->SpawnGroupSpawn(SPAWN_GROUP_ID_COUNCIL, true);
+                    else if (state == DONE)
                     {
                         instance->SummonCreature(NPC_NOZDORMU_ENTRANCE, TerraceNozdormu);
                         instance->SpawnGroupSpawn(SPAWN_GROUP_ID_ROYAL_CACHE);
@@ -338,7 +354,10 @@ public:
                     break;
                 case BOSS_MANNOROTH_AND_VAROTHEN:
                     if (state == NOT_STARTED)
+                    {
                         SetData(DATA_FEL_DRAIN_TRIGGERED, 0);
+                        instance->SpawnGroupSpawn(SPAWN_GROUP_ID_CAPTAIN, true);
+                    }
                     else if (state == DONE)
                     {
                         instance->SummonCreature(NPC_ALURMI, CacheAlurmi);

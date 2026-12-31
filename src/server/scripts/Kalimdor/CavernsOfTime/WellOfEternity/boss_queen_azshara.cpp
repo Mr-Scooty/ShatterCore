@@ -170,14 +170,8 @@ struct boss_queen_azshara : public BossAI
 
     void JustAppeared() override
     {
-        // She departed for good when the council fell - the Royal Cache & friendly RP are the instance script's job
         if (instance->GetBossState(BOSS_QUEEN_AZSHARA) == DONE)
-        {
             me->DespawnOrUnsummon();
-            return;
-        }
-
-        CollectCouncil();
     }
 
     void Reset() override
@@ -204,6 +198,12 @@ struct boss_queen_azshara : public BossAI
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
 
         CollectCouncil();
+        if (_magusGuids.size() != MAX_COUNCIL_MAGI)
+        {
+            EnterEvadeMode(EVADE_REASON_OTHER);
+            return;
+        }
+
         _firstSchool = urand(0, 2);
         ActivatePair();
 
@@ -381,16 +381,14 @@ private:
 
     void CollectCouncil()
     {
-        if (_magusGuids.size() == MAX_COUNCIL_MAGI)
-            return;
-
         _magusGuids.clear();
         for (uint32 entry : MagusEntries)
         {
             std::list<Creature*> magi;
             me->GetCreatureListWithEntryInGrid(magi, entry, 200.f);
             for (Creature* magus : magi)
-                _magusGuids.push_back(magus->GetGUID());
+                if (magus->IsAlive())
+                    _magusGuids.push_back(magus->GetGUID());
         }
     }
 
@@ -437,11 +435,10 @@ private:
             if (!magus)
                 continue;
 
-            if (!magus->IsAlive())
-                magus->Respawn(true);
-            else if (magus->IsAIEnabled() && !magus->AI()->GetData(DATA_MAGUS_IS_IDLE))
+            if (magus->IsAlive() && magus->IsAIEnabled() && !magus->AI()->GetData(DATA_MAGUS_IS_IDLE))
                 magus->AI()->DoAction(ACTION_MAGUS_RESET);
         }
+        _magusGuids.clear();
     }
 
     void CleanupPuppets()
