@@ -150,6 +150,10 @@ bool Condition::Meets(ConditionSourceInfo& sourceInfo) const
     ASSERT(ConditionTarget < MAX_CONDITION_TARGETS);
 
     Map const* map = sourceInfo.mConditionMap;
+    // Missing context cannot satisfy a map requirement, even when negated.
+    if (!map && (ConditionType == CONDITION_INSTANCE_INFO || ConditionType == CONDITION_MAPID))
+        return false;
+
     bool condMeets = false;
     bool needsObject = false;
     switch (ConditionType)
@@ -1059,6 +1063,11 @@ bool ConditionMgr::IsObjectMeetingSmartEventConditions(int32 entryOrGuid, uint32
         {
             TC_LOG_DEBUG("condition", "GetConditionsForSmartEvent: found conditions for Smart Event entry or guid %d eventId %u", entryOrGuid, eventId);
             ConditionSourceInfo sourceInfo(unit, baseObject);
+            // A gameobject can change loot state without a player (for example, on reset).
+            // Keep the invoker target empty but evaluate instance conditions on the object's map.
+            if (!unit && baseObject)
+                sourceInfo.mConditionMap = baseObject->FindMap();
+
             return IsObjectMeetToConditions(sourceInfo, i->second);
         }
     }
