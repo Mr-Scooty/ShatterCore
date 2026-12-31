@@ -726,7 +726,12 @@ struct npc_echo_of_tyrande_gauntlet_add : public ScriptedAI
         me->SetImmuneToPC(false);
         me->SetReactState(REACT_AGGRESSIVE);
         DoCastSelf(SPELL_IN_SHADOW, true);
-        DoZoneInCombat();
+        // Players still at another shrine need to be able to use their transit
+        // device. Pull only the group members who have reached this gauntlet.
+        for (MapReference const& ref : me->GetMap()->GetPlayers())
+            if (Player* player = ref.GetSource())
+                if (player->IsAlive() && !player->IsGameMaster() && me->IsWithinDist(player, 300.f))
+                    me->EngageWithTarget(player);
 
         // Retail waves initially make a beeline for the healer. One point of opening
         // threat selects that target while still allowing the tank to pick the add up.
