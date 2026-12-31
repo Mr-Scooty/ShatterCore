@@ -683,6 +683,8 @@ struct npc_woe_bronze_drake : public ScriptedAI
     void JustAppeared() override
     {
         me->SetDisableGravity(true);
+        // This spell-mounted seat has no ordinary enter/exit controls.
+        me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
     }
 
     void PassengerBoarded(Unit* passenger, int8 /*seatId*/, bool apply) override
@@ -692,11 +694,12 @@ struct npc_woe_bronze_drake : public ScriptedAI
             return;
 
         _flying = true;
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
         Talk(SAY_HEROES);
         _scheduler.Schedule(2s, [this](TaskContext)
         {
             using namespace BronzeDrake;
-            me->GetMotionMaster()->MoveSmoothPath(POINT_LANDING, FlightPath, std::extent<decltype(FlightPath)>::value, false, true);
+            me->GetMotionMaster()->MoveSmoothPath(POINT_LANDING, FlightPath, std::extent<decltype(FlightPath)>::value, false, true, 32.0f);
         });
     }
 
