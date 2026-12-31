@@ -352,7 +352,7 @@ struct go_end_time_fragment_of_jainas_staff : public GameObjectAI
         if (!_instance)
             return false;
 
-        _instance->SetData(DATA_COLLECTED_FRAGMENT_OF_JAINAS_STAFF, 0);
+        _instance->SetData(DATA_COLLECTED_FRAGMENT_OF_JAINAS_STAFF, me->GetSpawnId());
         me->DespawnOrUnsummon();
 
         return true;

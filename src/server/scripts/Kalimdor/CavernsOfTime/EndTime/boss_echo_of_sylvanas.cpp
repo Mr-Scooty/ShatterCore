@@ -39,6 +39,7 @@ enum Spells
     // Echo of Sylvanas
     SPELL_CALLING_OF_THE_HIGHBORNE_AMBIENT  = 102603, // pre-combat arrow show, summons Brittle Ghouls
     SPELL_CALLING_OF_THE_HIGHBORNE_VISUAL   = 102581, // pre-combat visual (creature_template_addon)
+    SPELL_BLACK_ARROW                       = 101404,
     SPELL_UNHOLY_SHOT                       = 101411,
     SPELL_SHRIEK_OF_THE_HIGHBORNE           = 101412,
     SPELL_JUMP_TO_CENTER                    = 101398, // teleport to the arena center (spell_target_position)
@@ -47,7 +48,7 @@ enum Spells
     SPELL_DEATH_GRIP                        = 101397,
     SPELL_DEATH_GRIP_JUMP                   = 101987,
     SPELL_SACRIFICE                         = 101348,
-    SPELL_BLIGHTED_ARROWS_SUMMON            = 101567,
+    SPELL_BLIGHTED_ARROWS_IMPACT            = 100763,
     SPELL_BLIGHTED_ARROWS                   = 101401,
 
     // Ghoul (ring anchor)
@@ -74,6 +75,7 @@ enum Events
 {
     // Echo of Sylvanas
     EVENT_UNHOLY_SHOT = 1,
+    EVENT_BLACK_ARROW,
     EVENT_SHRIEK_OF_THE_HIGHBORNE,
     EVENT_BLIGHTED_ARROWS,
     EVENT_CALLING_OF_THE_HIGHBORNE,
@@ -111,7 +113,8 @@ enum MovePoints
 {
     POINT_AMBIENT_HOVER = 1,
     POINT_CALLING_HOVER = 2,
-    POINT_SYLVANAS      = 3
+    POINT_SYLVANAS      = 3,
+    POINT_BLIGHTED      = 4
 };
 
 enum Misc
@@ -154,6 +157,7 @@ struct boss_echo_of_sylvanas : public BossAI
         me->SetDisableGravity(false);
         me->GetMotionMaster()->MoveFall();
 
+        events.ScheduleEvent(EVENT_BLACK_ARROW, 4s);
         events.ScheduleEvent(EVENT_UNHOLY_SHOT, 7s);
         events.ScheduleEvent(EVENT_SHRIEK_OF_THE_HIGHBORNE, 13s);
         events.ScheduleEvent(EVENT_BLIGHTED_ARROWS, 15s + 500ms);
@@ -164,6 +168,7 @@ struct boss_echo_of_sylvanas : public BossAI
     {
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WRACKING_PAIN);
+        _ringActive = false;
         scheduler.CancelAll();
         summons.DespawnAll();
         me->RemoveAurasDueToSpell(SPELL_CALLING_OF_THE_HIGHBORNE);
@@ -205,7 +210,7 @@ struct boss_echo_of_sylvanas : public BossAI
         switch (action)
         {
             case ACTION_GHOUL_DIED:
-                if (!_ringActive)
+                if (!_ringActive || !_aliveRingGhouls)
                     break;
 
                 --_aliveRingGhouls;
@@ -250,6 +255,11 @@ struct boss_echo_of_sylvanas : public BossAI
         {
             switch (eventId)
             {
+                case EVENT_BLACK_ARROW:
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.f, true))
+                        DoCast(target, SPELL_BLACK_ARROW);
+                    events.Repeat(10s, 12s);
+                    break;
                 case EVENT_UNHOLY_SHOT:
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.f, true))
                         DoCast(target, SPELL_UNHOLY_SHOT);
@@ -261,14 +271,8 @@ struct boss_echo_of_sylvanas : public BossAI
                     events.Repeat(11s);
                     break;
                 case EVENT_BLIGHTED_ARROWS:
-                    SummonBlightedArrowsLine();
-                    // Mirror the post-Calling salvos: the AoE flips the stalkers
-                    // into the falling-arrow visual.
-                    scheduler.Schedule(1s + 200ms, [this](TaskContext)
-                    {
-                        DoCastAOE(SPELL_BLIGHTED_ARROWS);
-                    });
-                    break;
+                    BlightedArrows();
+                    return;
                 case EVENT_CALLING_OF_THE_HIGHBORNE:
                     StartCallingPhase();
                     events.Repeat(65s + 500ms);
@@ -299,12 +303,14 @@ private:
 
     void StartCallingPhase()
     {
+        _ringActive = true;
         _phaseGhoulKills = 0;
         _aliveRingGhouls = 0;
         _sacrificed = false;
         _ringGhouls.fill(ObjectGuid::Empty);
 
         Talk(SAY_CALLING);
+        events.CancelEvent(EVENT_BLACK_ARROW);
         events.CancelEvent(EVENT_UNHOLY_SHOT);
         events.CancelEvent(EVENT_SHRIEK_OF_THE_HIGHBORNE);
         me->InterruptNonMeleeSpells(true);
@@ -329,7 +335,6 @@ private:
             })
             .Schedule(12s, TASK_GROUP_CALLING_PHASE, [this](TaskContext task)
             {
-                _ringActive = true;
                 UpdateWrackingField();
                 task.Repeat(500ms);
             })
@@ -361,15 +366,12 @@ private:
         scheduler
             .Schedule(1s + 200ms, [this](TaskContext)
             {
-                SummonBlightedArrowsLine();
-            })
-            .Schedule(2s + 400ms, [this](TaskContext)
-            {
-                DoCastAOE(SPELL_BLIGHTED_ARROWS);
+                BlightedArrows();
             })
             .Schedule(5s, [this](TaskContext)
             {
                 me->SetReactState(REACT_AGGRESSIVE);
+                events.ScheduleEvent(EVENT_BLACK_ARROW, 3s);
                 events.ScheduleEvent(EVENT_UNHOLY_SHOT, 5s);
                 events.ScheduleEvent(EVENT_SHRIEK_OF_THE_HIGHBORNE, 8s);
             });
@@ -383,22 +385,33 @@ private:
             anchor->DespawnOrUnsummon(1s);
     }
 
-    void SummonBlightedArrowsLine()
+    void BlightedArrows()
     {
         Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.f, true);
         if (!target)
             return;
 
-        DoCastAOE(SPELL_BLIGHTED_ARROWS_SUMMON, true);
+        // The stalker owns both the periodic slow and the final knockback.
+        // Keep it at the player's original position while Sylvanas is airborne.
+        if (!me->SummonCreature(NPC_BLIGHTED_ARROWS, target->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 4s))
+            return;
 
-        // Five stalkers form a 16 yard line between Sylvanas and the targeted player
-        float angle = me->GetAngle(target);
-        for (uint8 i = 0; i < 5; ++i)
+        me->AttackStop();
+        me->SetReactState(REACT_PASSIVE);
+        me->SetDisableGravity(true);
+        Position hover = me->GetPosition();
+        hover.m_positionZ += AmbientHoverHeight;
+        me->GetMotionMaster()->MoveTakeoff(POINT_BLIGHTED, hover);
+        scheduler.Schedule(1500ms, [this](TaskContext)
         {
-            float dist = 10.f + 4.f * i;
-            Position pos = { me->GetPositionX() + std::cos(angle) * dist, me->GetPositionY() + std::sin(angle) * dist, me->GetPositionZ() };
-            me->SummonCreature(NPC_BLIGHTED_ARROWS, pos, TEMPSUMMON_TIMED_DESPAWN, 36s);
-        }
+            DoCastAOE(SPELL_BLIGHTED_ARROWS, true);
+        });
+        scheduler.Schedule(3s, [this](TaskContext)
+        {
+            me->SetDisableGravity(false);
+            me->GetMotionMaster()->MoveFall();
+            me->SetReactState(REACT_AGGRESSIVE);
+        });
     }
 
     void UpdateWrackingField()
@@ -429,6 +442,12 @@ private:
             Player* player = ref.GetSource();
             if (!player || !player->IsAlive() || player->IsGameMaster())
                 continue;
+
+            if (!me->IsWithinDist(player, 100.f))
+            {
+                player->RemoveAurasDueToSpell(SPELL_WRACKING_PAIN);
+                continue;
+            }
 
             bool contact = false;
 
@@ -636,6 +655,26 @@ struct npc_echo_of_sylvanas_blighted_arrows : public NullCreatureAI
     {
         DoCastSelf(SPELL_BLIGHTED_ARROWS_PERIODIC, true);
     }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!_impactTimer)
+            return;
+
+        if (_impactTimer > diff)
+        {
+            _impactTimer -= diff;
+            return;
+        }
+
+        _impactTimer = 0;
+        me->RemoveAurasDueToSpell(SPELL_BLIGHTED_ARROWS_PERIODIC);
+        DoCastAOE(SPELL_BLIGHTED_ARROWS_IMPACT, true);
+        me->DespawnOrUnsummon(500ms);
+    }
+
+private:
+    uint32 _impactTimer = 3000;
 };
 
 struct npc_echo_of_sylvanas_brittle_ghoul : public NullCreatureAI
