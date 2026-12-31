@@ -68,6 +68,12 @@ enum WOEInstanceEvents
     EVENT_NOZDORMU_INTRO
 };
 
+enum WOEWorldStates
+{
+    WORLD_STATE_FEL_DRAIN = 6112,
+    WORLD_STATE_EYE_DETECTED = 6241
+};
+
 enum WOEInstanceMisc
 {
     SPAWN_GROUP_ID_ROYAL_CACHE      = 470,
@@ -193,7 +199,7 @@ public:
                 if (_firstPullDone && _portalsShutDown < 3)
                     _events.ScheduleEvent(EVENT_MARCHING_DEMONS, 10s);
                 else if (_portalsShutDown >= 3)
-                    {
+                {
                     instance->LoadGrid(3190.4f, -4922.2f);
                     if (Creature* perotharn = GetCreature(BOSS_PEROTHARN))
                         perotharn->setActive(true);
@@ -276,9 +282,11 @@ public:
                     break;
                 case DATA_PLAYER_CAUGHT_BY_EYE:
                     _playerCaughtByEye = value != 0;
+                    DoUpdateWorldState(WORLD_STATE_EYE_DETECTED, _playerCaughtByEye);
                     break;
                 case DATA_FEL_DRAIN_TRIGGERED:
                     _felDrainTriggered = value != 0;
+                    DoUpdateWorldState(WORLD_STATE_FEL_DRAIN, _felDrainTriggered);
                     break;
                 default:
                     break;
@@ -313,7 +321,7 @@ public:
             {
                 case BOSS_PEROTHARN:
                     if (state == NOT_STARTED)
-                        _playerCaughtByEye = false;
+                        SetData(DATA_PLAYER_CAUGHT_BY_EYE, 0);
                     else if (state == DONE)
                     {
                         instance->SummonCreature(NPC_NOZDORMU_ENTRANCE, PalaceNozdormu);
@@ -326,17 +334,11 @@ public:
                         instance->SummonCreature(NPC_NOZDORMU_ENTRANCE, TerraceNozdormu);
                         instance->SpawnGroupSpawn(SPAWN_GROUP_ID_ROYAL_CACHE);
                         _events.ScheduleEvent(EVENT_DRAKE_CHECK, 8s);
-
-                        // The Vainglorious: she survives, so the quest kill credit
-                        // (RequiredNpcOrGo 54853) cannot come from a corpse.
-                        for (auto const& ref : instance->GetPlayers())
-                            if (Player* player = ref.GetSource())
-                                player->KilledMonsterCredit(NPC_QUEEN_AZSHARA);
                     }
                     break;
                 case BOSS_MANNOROTH_AND_VAROTHEN:
                     if (state == NOT_STARTED)
-                        _felDrainTriggered = false;
+                        SetData(DATA_FEL_DRAIN_TRIGGERED, 0);
                     else if (state == DONE)
                     {
                         instance->SummonCreature(NPC_ALURMI, CacheAlurmi);

@@ -18,6 +18,7 @@
 #include "well_of_eternity.h"
 #include "Containers.h"
 #include "InstanceScript.h"
+#include "LFGMgr.h"
 #include "Map.h"
 #include "MapRefManager.h"
 #include "ObjectAccessor.h"
@@ -134,8 +135,7 @@ enum Data
 
 enum Misc
 {
-    MAX_COUNCIL_MAGI    = 6,
-    MAX_ACTIVE_MAGI     = 2
+    MAX_COUNCIL_MAGI    = 6
 };
 
 Position const VarothenBatCameoPos = { 3397.819f, -5225.655f, 251.321f, 5.7334f }; // 57117 bat-riding Varo'then vehicle
@@ -185,10 +185,17 @@ struct boss_queen_azshara : public BossAI
         _Reset();
         _finished = false;
         _activationCount = 0;
+        if (_introStage == 1)
+            _introStage = 0;
         me->SetReactState(REACT_PASSIVE);
         me->MakeInterruptable(false);
         if (!me->HasAura(SPELL_SHROUD_OF_LUMINOSITY))
             DoCastSelf(SPELL_SHROUD_OF_LUMINOSITY, true);
+    }
+
+    void DamageTaken(Unit*, uint32& damage) override
+    {
+        damage = 0;
     }
 
     void JustEngagedWith(Unit* who) override
@@ -197,10 +204,10 @@ struct boss_queen_azshara : public BossAI
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
 
         CollectCouncil();
-        ActivateNextMagus();
+        _firstSchool = urand(0, 2);
+        ActivatePair();
 
         events.ScheduleEvent(EVENT_DUMMY_NUKE, 1s + 200ms);
-        events.ScheduleEvent(EVENT_ACTIVATE_MAGUS, 17s);            // DBM: first extra magus at 17 s, waves every 36 s
         events.ScheduleEvent(EVENT_SERVANT_OF_THE_QUEEN, 24s);      // DBM: first at 24 s
         events.ScheduleEvent(EVENT_TOTAL_OBEDIENCE, 36s);           // DBM: first at 36 s
     }
@@ -232,8 +239,7 @@ struct boss_queen_azshara : public BossAI
         }
 
         Talk(SAY_MAGUS_DEATH);
-        ActivateNextMagus();
-        events.RescheduleEvent(EVENT_ACTIVATE_MAGUS, 36s);
+        ActivatePair();
     }
 
     void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason reason) override
@@ -253,20 +259,14 @@ struct boss_queen_azshara : public BossAI
         if (reason != SPELL_FINISHED_SUCCESSFUL_CAST)
             return;
 
-        // Interrupt failed: everybody becomes a puppet. 103241 lands its own charm aura on the group;
-        // couple each player to a Hand of the Queen through Servant of the Queen and finish off
-        // everyone who is still enslaved a few seconds later (retail 'interrupt or die').
+        // Obedience already applies vehicle 1745. Recasting Servant on the
+        // same targets would try to create a second kit on every player.
         DoCastAOE(SPELL_TOTAL_OBEDIENCE_AOE, true);
-        for (MapReference const& ref : me->GetMap()->GetPlayers())
-            if (Player* player = ref.GetSource())
-                if (player->IsAlive() && !player->IsGameMaster())
-                    me->CastSpell(player, SPELL_SERVANT_OF_THE_QUEEN, true);
-
         scheduler.Schedule(6s, [this](TaskContext)
         {
             for (MapReference const& ref : me->GetMap()->GetPlayers())
                 if (Player* player = ref.GetSource())
-                    if (player->IsAlive() && (player->HasAura(SPELL_SERVANT_OF_THE_QUEEN) || player->HasAura(SPELL_TOTAL_OBEDIENCE)))
+                    if (player->IsAlive() && player->HasAura(SPELL_TOTAL_OBEDIENCE, me->GetGUID()))
                         Unit::Kill(me, player, false);
         });
     }
@@ -299,8 +299,7 @@ struct boss_queen_azshara : public BossAI
                     events.Repeat(1s + 200ms);
                     break;
                 case EVENT_ACTIVATE_MAGUS:
-                    ActivateNextMagus();
-                    events.Repeat(36s);
+                    ActivatePair();
                     break;
                 case EVENT_SERVANT_OF_THE_QUEEN:
                     // 4.3.4 mechanic (not in the modern sniff): only ever one Hand at a time
@@ -309,12 +308,9 @@ struct boss_queen_azshara : public BossAI
                         events.Repeat(10s);
                         break;
                     }
-                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, NonTankTargetSelector(me)))
-                    {
-                        Talk(SAY_PUPPETS);
-                        DoCast(target, SPELL_SERVANT_OF_THE_QUEEN); // the 102334 aura script summons + couples the Hand
-                    }
-                    events.Repeat(30s);
+                    Talk(SAY_PUPPETS);
+                    DoCastAOE(SPELL_SERVANT_OF_THE_QUEEN);
+                    events.Repeat(26s);
                     break;
                 case EVENT_TOTAL_OBEDIENCE:
                     // Stagger against Servant of the Queen so the casts do not overlap
@@ -322,6 +318,7 @@ struct boss_queen_azshara : public BossAI
                         events.RescheduleEvent(EVENT_SERVANT_OF_THE_QUEEN, 15s);
                     Talk(SAY_PUPPETS);
                     Talk(EMOTE_TOTAL_OBEDIENCE);
+                    instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SERVANT_OF_THE_QUEEN);
                     me->MakeInterruptable(true); // she casts while damage-immune; school lockouts must still land
                     DoCastAOE(SPELL_TOTAL_OBEDIENCE);
                     // next cast is scheduled from OnSpellCastFinished (interrupt or completion)
@@ -377,7 +374,8 @@ private:
                 _introStage = 2;
             });
         }
-        else if (_introStage == 2 && nearestDist <= 40.f && me->IsWithinLOSInMap(nearest))
+        else if (_introStage == 2 && nearestDist <= 40.f && me->GetDistanceZ(nearest) < 8.f
+            && instance->GetBossState(BOSS_PEROTHARN) == DONE)
             DoZoneInCombat(); // nothing on the terrace is attackable pre-pull - proximity is the trigger
     }
 
@@ -406,37 +404,29 @@ private:
         return count;
     }
 
-    void ActivateNextMagus()
+    void ActivatePair()
     {
-        std::vector<Creature*> idle;
-        std::vector<uint32> activeEntries;
-        for (ObjectGuid guid : _magusGuids)
-        {
-            Creature* magus = ObjectAccessor::GetCreature(*me, guid);
-            if (!magus || !magus->IsAlive() || !magus->IsAIEnabled())
-                continue;
+        if (_activationCount >= 3)
+            return;
 
-            if (magus->AI()->GetData(DATA_MAGUS_IS_IDLE))
-                idle.push_back(magus);
-            else
-                activeEntries.push_back(magus->GetEntry());
+        // Rotate the omitted school. Each pair is different and every school
+        // is represented twice, including when successive waves overlap.
+        for (uint8 i = 0; i < 2; ++i)
+        {
+            uint32 entry = MagusEntries[(_firstSchool + _activationCount + i) % 3];
+            for (ObjectGuid guid : _magusGuids)
+                if (Creature* magus = ObjectAccessor::GetCreature(*me, guid))
+                    if (magus->GetEntry() == entry && magus->IsAlive() && magus->IsAIEnabled()
+                        && magus->AI()->GetData(DATA_MAGUS_IS_IDLE))
+                    {
+                        magus->AI()->SetData(DATA_MAGUS_ACTIVATE, _activationCount);
+                        break;
+                    }
         }
 
-        if (activeEntries.size() >= MAX_ACTIVE_MAGI)
-            return;
-
-        // The active pair is never of the same school
-        idle.erase(std::remove_if(idle.begin(), idle.end(), [&activeEntries](Creature const* magus)
-        {
-            return std::find(activeEntries.begin(), activeEntries.end(), magus->GetEntry()) != activeEntries.end();
-        }), idle.end());
-
-        if (idle.empty())
-            return;
-
-        Creature* magus = Trinity::Containers::SelectRandomContainerElement(idle);
-        magus->AI()->SetData(DATA_MAGUS_ACTIVATE, std::min<uint32>(_activationCount, 2));
-        ++_activationCount;
+        events.CancelEvent(EVENT_ACTIVATE_MAGUS);
+        if (++_activationCount < 3)
+            events.ScheduleEvent(EVENT_ACTIVATE_MAGUS, _activationCount == 1 ? 17s : 36s);
     }
 
     void ResetCouncil()
@@ -476,14 +466,18 @@ private:
     {
         _finished = true;
         events.Reset();
+        scheduler.CancelAll();
+        me->InterruptNonMeleeSpells(true);
         me->MakeInterruptable(false);
 
         CleanupPuppets();
         Talk(SAY_DEFEAT); // DBM detects the kill on this yell
         DoCastAOE(SPELL_CLEAR_ALL_STATUS_AILMENTS, true);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-        DoCastAOE(SPELL_AZSHARA_EVENT_CREDIT, true); // drives instance_encounters creditType 1 + quest credit
-        instance->SetBossState(BOSS_QUEEN_AZSHARA, DONE); // no-death completion - set state directly
+        instance->UpdateEncounterStateForSpellCast(SPELL_AZSHARA_EVENT_CREDIT, me);
+        instance->SetBossState(BOSS_QUEEN_AZSHARA, DONE);
+        if (Player* player = me->SelectNearestPlayer(100.0f))
+            player->RewardPlayerAndGroupAtKill(me, false);
         me->CombatStop(true);
 
         // Departure RP - the Royal Cache, friendly handmaidens and bronze drakes are the instance script's job
@@ -523,6 +517,7 @@ private:
 
     uint8 _introStage;
     uint8 _activationCount;
+    uint8 _firstSchool = 0;
     bool _finished;
     uint32 _outOfCombatTimer;
     std::vector<ObjectGuid> _magusGuids;
@@ -837,8 +832,62 @@ private:
     EventMap _events;
 };
 
+// 103241 - Total Obedience
+// Changing the entire party to the queen's faction would immediately evade
+// the council and cancel the wipe. Hold the victims for the aura's lifetime.
+class spell_azshara_total_obedience : public AuraScript
+{
+    void Apply(AuraEffect const*, AuraEffectHandleModes)
+    {
+        PreventDefaultAction();
+        GetTarget()->SetControlled(true, UNIT_STATE_STUNNED);
+    }
+
+    void Remove(AuraEffect const*, AuraEffectHandleModes)
+    {
+        PreventDefaultAction();
+        GetTarget()->SetControlled(false, UNIT_STATE_STUNNED);
+    }
+
+    void Register() override
+    {
+        OnEffectApply.Register(&spell_azshara_total_obedience::Apply, EFFECT_0, SPELL_AURA_MOD_FACTION, AURA_EFFECT_HANDLE_REAL);
+        OnEffectRemove.Register(&spell_azshara_total_obedience::Remove, EFFECT_0, SPELL_AURA_MOD_FACTION, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
 // 102334 - Servant of the Queen
-class spell_azshara_servant_of_the_queen : public AuraScript
+class spell_azshara_servant_of_the_queen : public SpellScript
+{
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        // All three effects use area targeting. Pick the same player for the
+        // vehicle, charm and immunity even when the effects are split.
+        if (!_target)
+        {
+            targets.remove_if([](WorldObject* obj)
+            {
+                Player* player = obj->ToPlayer();
+                return !player || !player->IsAlive() || player->GetVehicleKit() || player->GetVehicle()
+                    || (sLFGMgr->GetRoles(player->GetGUID()) & lfg::PLAYER_ROLE_TANK);
+            });
+
+            if (!targets.empty())
+                _target = Trinity::Containers::SelectRandomContainerElement(targets)->GetGUID();
+        }
+
+        targets.remove_if([this](WorldObject const* obj) { return obj->GetGUID() != _target; });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_azshara_servant_of_the_queen::FilterTargets, EFFECT_ALL, TARGET_UNIT_SRC_AREA_ENEMY);
+    }
+
+    ObjectGuid _target;
+};
+
+class spell_azshara_servant_of_the_queen_aura : public AuraScript
 {
     void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
@@ -868,8 +917,8 @@ class spell_azshara_servant_of_the_queen : public AuraScript
 
     void Register() override
     {
-        AfterEffectApply.Register(&spell_azshara_servant_of_the_queen::AfterApply, EFFECT_0, SPELL_AURA_SET_VEHICLE_ID, AURA_EFFECT_HANDLE_REAL);
-        AfterEffectRemove.Register(&spell_azshara_servant_of_the_queen::AfterRemove, EFFECT_0, SPELL_AURA_SET_VEHICLE_ID, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectApply.Register(&spell_azshara_servant_of_the_queen_aura::AfterApply, EFFECT_0, SPELL_AURA_SET_VEHICLE_ID, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove.Register(&spell_azshara_servant_of_the_queen_aura::AfterRemove, EFFECT_0, SPELL_AURA_SET_VEHICLE_ID, AURA_EFFECT_HANDLE_REAL);
     }
 };
 }
@@ -882,5 +931,6 @@ void AddSC_boss_queen_azshara()
     RegisterWellOfEternityCreatureAI(npc_enchanted_magus);
     RegisterWellOfEternityCreatureAI(npc_hand_of_the_queen);
     RegisterWellOfEternityCreatureAI(npc_azshara_arcane_bomb);
-    RegisterSpellScript(spell_azshara_servant_of_the_queen);
+    RegisterSpellScript(spell_azshara_total_obedience);
+    RegisterSpellAndAuraScriptPair(spell_azshara_servant_of_the_queen, spell_azshara_servant_of_the_queen_aura);
 }
