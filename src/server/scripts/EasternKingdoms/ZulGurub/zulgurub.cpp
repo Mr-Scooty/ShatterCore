@@ -19,6 +19,10 @@
 #include "ScriptedCreature.h"
 #include "zulgurub.h"
 #include "GridNotifiers.h"
+#include "InstanceScript.h"
+#include "PassiveAI.h"
+#include "Player.h"
+#include "ScriptedGossip.h"
 #include "MotionMaster.h"
 #include "MoveSplineInit.h"
 #include "Spell.h"
@@ -29,6 +33,75 @@
 
 namespace ZulGurub
 {
+struct npc_zulgurub_ancient_artifact : public PassiveAI
+{
+    npc_zulgurub_ancient_artifact(Creature* creature) : PassiveAI(creature)
+    {
+        switch (me->GetEntry())
+        {
+            case NPC_ANCIENT_DWARVEN_ARTIFACT: _index = 0; break;
+            case NPC_ANCIENT_ELVEN_ARTIFACT:   _index = 1; break;
+            case NPC_ANCIENT_TROLL_ARTIFACT:   _index = 2; break;
+            case NPC_ANCIENT_FOSSIL:           _index = 3; break;
+            default: break;
+        }
+    }
+
+    bool Activated() const
+    {
+        return _index < 4 && (me->GetInstanceScript()->GetData(DATA_CACHE_ARTIFACTS) & (1u << _index));
+    }
+
+    void JustAppeared() override
+    {
+        if (Activated())
+            me->SetVisible(false);
+    }
+
+    bool GossipHello(Player* player) override
+    {
+        if (Activated())
+            return true;
+
+        if (_index < 4 && player->GetSkillValue(SKILL_ARCHAEOLOGY) >= 225)
+        {
+            AddGossipItemFor(player, 12766, 0, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF);
+            SendGossipMenuFor(player, 17953, me->GetGUID());
+        }
+        else
+            SendGossipMenuFor(player, 17952, me->GetGUID());
+
+        return true;
+    }
+
+    bool GossipSelect(Player* player, uint32, uint32 gossipListId) override
+    {
+        if (gossipListId != 0 || _index >= 4 || Activated() || player->GetSkillValue(SKILL_ARCHAEOLOGY) < 225)
+            return false;
+
+        SendGossipMenuFor(player, 17954, me->GetGUID());
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+        me->GetInstanceScript()->SetData(DATA_CACHE_ARTIFACTS, _index);
+        DoCastSelf(97040, true); // Cursed Artifact
+        me->SetDisableGravity(true);
+        me->SetSpeed(MOVE_RUN, 14.0f);
+        me->GetMotionMaster()->MovePoint(1, CacheCenter.GetPositionX(), CacheCenter.GetPositionY(), CacheCenter.GetPositionZ() + 3.0f, false);
+        return true;
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == POINT_MOTION_TYPE && id == 1)
+        {
+            DoCastSelf(97065, true); // Shatter Artifact
+            me->DespawnOrUnsummon(500ms);
+        }
+    }
+
+private:
+    uint8 _index = 4;
+};
+
 enum RollingBoulders
 {
     SPELL_ROLLING_BOULDERS_PERIODIC_AURA    = 96837,
@@ -669,6 +742,7 @@ class spell_zulgurub_toad_explode : public SpellScript
 void AddSC_zulgurub()
 {
     using namespace ZulGurub;
+    RegisterZulGurubCreatureAI(npc_zulgurub_ancient_artifact);
     RegisterZulGurubCreatureAI(npc_zulgurub_berserking_boulder_roller);
     RegisterZulGurubCreatureAI(npc_zulgurub_venomguard_destroyer);
     RegisterZulGurubCreatureAI(npc_zulgurub_tiki_lord_mu_loa);
