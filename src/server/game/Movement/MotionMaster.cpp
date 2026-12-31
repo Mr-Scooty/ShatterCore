@@ -44,6 +44,7 @@
 #include "WaypointDefines.h"
 #include "WaypointMovementGenerator.h"
 #include "WaypointManager.h"
+#include <cmath>
 
 inline MovementGenerator* GetIdleMovementGenerator()
 {
@@ -588,7 +589,9 @@ void MotionMaster::MoveSmoothPath(uint32 pointId, Position const* pathPoints, si
             for (size_t i = 1; i < path.size() - 1; ++i)
             {
                 G3D::Vector3 delta = middle - path[i];
-                if (delta.x > 400 || delta.y > 400 || delta.z > 400)
+                // MonsterMove packs midpoint offsets in signed quarter yards
+                // (11 bits for X/Y, 10 for Z). Out-of-range values wrap.
+                if (std::abs(delta.x) >= 256.0f || std::abs(delta.y) >= 256.0f || std::abs(delta.z) >= 128.0f)
                 {
                     init.SetUncompressed();
                     break;
