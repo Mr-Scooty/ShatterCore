@@ -35,6 +35,7 @@ ObjectData const creatureData[] =
     { BOSS_HALAZZI,                     DATA_HALAZZI                    },
     { BOSS_HEXLORD_MALACRASS,           DATA_HEXLORD_MALACRASS          },
     { BOSS_DAAKARA,                     DATA_DAAKARA                    },
+    { NPC_AMANISHI_LOOKOUT,             DATA_EAGLE_GAUNTLET              },
     { NPC_AMANISHI_TEMPEST,             DATA_GAUNTLET_TEMPEST            },
     { NPC_HEXLORD_MALACRASS_TRIGGER,    DATA_HEXLORD_MALACRASS_TRIGGER  },
     { 0,                                0                               } // END

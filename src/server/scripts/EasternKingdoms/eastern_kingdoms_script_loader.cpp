@@ -218,6 +218,7 @@ void AddSC_boss_nalorakk();
 void AddSC_boss_daakara();
 void AddSC_instance_zulaman();
 void AddSC_zulaman();
+void AddSC_zulaman_trash();
 void AddSC_boss_grilek();                   // Zul'Gurub
 void AddSC_boss_hazzarah();
 void AddSC_boss_jindo_the_godbreaker();
@@ -459,6 +460,7 @@ void AddEasternKingdomsScripts()
     AddSC_boss_daakara();
     AddSC_instance_zulaman();
     AddSC_zulaman();
+    AddSC_zulaman_trash();
     AddSC_boss_grilek();                    // Zul'Gurub
     AddSC_boss_hazzarah();
     AddSC_boss_jindo_the_godbreaker();
