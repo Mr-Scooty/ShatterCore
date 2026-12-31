@@ -25,6 +25,7 @@ catch_discover_tests(tests-common)
 if(TARGET game)
   add_executable(tests-game
     common/test-main.cpp
+    game/test-Condition.cpp
     game/test-LFGGroupData.cpp)
   target_link_libraries(tests-game PRIVATE game Catch2::Catch2)
   catch_discover_tests(tests-game)
