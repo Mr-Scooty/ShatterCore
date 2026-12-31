@@ -18,6 +18,7 @@
 #include "ScriptMgr.h"
 #include "Containers.h"
 #include "CreatureAI.h"
+#include "DBCStores.h"
 #include "EventMap.h"
 #include "GameObject.h"
 #include "InstanceScript.h"
@@ -58,10 +59,17 @@ enum Events
     EVENT_ANNOUNCE_ALMOST_FULL_STRENGTH,
     EVENT_CONCLAVE_AT_FULL_STRENGTH,
     EVENT_ENABLE_JET_STREAMS,
-    EVENT_BERSERK_CONCLAVE
+    EVENT_BERSERK_CONCLAVE,
+    EVENT_RECOVER_FALLEN_BODIES
 };
 
 Position const EnergizeWorldTriggerPos = { -287.795f, 816.681f, 199.5723f };
+Position const ConclavePlatforms[] =
+{
+    { -48.0f, 1053.4f, 199.57f },
+    { 189.4f,  812.6f, 199.57f },
+    { -51.5f,  576.2f, 199.57f }
+};
 
 class instance_throne_of_the_four_winds : public InstanceMapScript
 {
@@ -75,6 +83,7 @@ class instance_throne_of_the_four_winds : public InstanceMapScript
                 SetHeaders(DataHeader);
                 SetBossNumber(EncounterCount);
                 LoadObjectData(creatureData, gameObjectData);
+                events.ScheduleEvent(EVENT_RECOVER_FALLEN_BODIES, 500ms);
             }
 
             void OnCreatureCreate(Creature* creature) override
@@ -172,11 +181,8 @@ class instance_throne_of_the_four_winds : public InstanceMapScript
                 // The entrance grid does not include Nezir. Load the three
                 // platforms before the first pull can start the shared timer.
                 if (GetBossState(DATA_CONCLAVE_OF_WIND) != DONE)
-                {
-                    instance->LoadGrid(-48.0f, 1053.4f);
-                    instance->LoadGrid(189.4f, 812.6f);
-                    instance->LoadGrid(-51.5f, 576.2f);
-                }
+                    for (Position const& platform : ConclavePlatforms)
+                        instance->LoadGrid(platform.GetPositionX(), platform.GetPositionY());
 
                 if (GetBossState(DATA_ALAKIR) == DONE)
                     player->CastSpell(player, SPELL_SERENITY, true);
@@ -332,6 +338,39 @@ class instance_throne_of_the_four_winds : public InstanceMapScript
                 return ObjectGuid::Empty;
             }
 
+            void RecoverFallenBodies()
+            {
+                // Catch Fall only carries living passengers. A body can also
+                // enter below the trigger on login, without a new client event.
+                AreaTriggerEntry const* catcher = sAreaTriggerStore.LookupEntry(6281);
+                if (!catcher)
+                    return;
+
+                float const catchHeight = catcher->Pos.Z + catcher->Box_height * 0.5f;
+                for (MapReference const& ref : instance->GetPlayers())
+                {
+                    Player* player = ref.GetSource();
+                    if (!player || !player->IsInWorld() || player->getDeathState() != CORPSE ||
+                        player->IsBeingTeleported() || player->GetPositionZ() >= catchHeight)
+                        continue;
+
+                    // Keep the body where it fell for battle resurrection. Over
+                    // a gap, use the closest outer platform instead.
+                    Position dest = player->GetPosition();
+                    dest.m_positionZ = instance->GetHeight(player->GetPhaseShift(), dest.GetPositionX(), dest.GetPositionY(), 200.0f, true, 15.0f);
+                    if (dest.GetPositionZ() < catchHeight)
+                    {
+                        dest = EnergizeWorldTriggerPos;
+                        for (Position const& platform : ConclavePlatforms)
+                            if (player->GetExactDist2dSq(platform) < player->GetExactDist2dSq(dest))
+                                dest = platform;
+                        dest.SetOrientation(player->GetOrientation());
+                    }
+
+                    player->NearTeleportTo(dest);
+                }
+            }
+
             void Update(uint32 diff) override
             {
                 events.Update(diff);
@@ -340,6 +379,10 @@ class instance_throne_of_the_four_winds : public InstanceMapScript
                 {
                     switch (eventId)
                     {
+                        case EVENT_RECOVER_FALLEN_BODIES:
+                            RecoverFallenBodies();
+                            events.Repeat(500ms);
+                            break;
                         case EVENT_ENERGIZE:
                             if (Creature* trigger = instance->GetCreature(_energizeWorldTriggerGUID))
                                 trigger->CastSpell(trigger, SPELL_POWER_GAIN, true);
