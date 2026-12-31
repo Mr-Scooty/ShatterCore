@@ -4908,10 +4908,10 @@ void SpellMgr::LoadSpellInfoCorrections()
         spellInfo->RangeEntry = sSpellRangeStore.LookupEntry(135); // 100yd
     });
 
-    // Nurture
+    // The triggered Nurture summons must not replace Anshal's five-second channel.
     ApplySpellFix({ 85425 }, [](SpellInfo* spellInfo)
     {
-        spellInfo->AttributesEx &= ~SPELL_ATTR1_IS_CHANNELLED;
+        spellInfo->AttributesEx &= ~SPELL_ATTR1_IS_SELF_CHANNELLED;
     });
 
     // Soothing Breeze
@@ -4937,6 +4937,24 @@ void SpellMgr::LoadSpellInfoCorrections()
     });
 
     // Al'Akir
+
+    // Normal Acid Rain gained a 20 second interval in 4.2. Keep the
+    // damage aura alive across refreshes so it continues to stack.
+    ApplySpellFix({ 88290, 101451 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->Effects[EFFECT_0].AuraPeriod = 20000;
+    });
+
+    ApplySpellFix({ 88301, 93279 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->DurationEntry = sSpellDurationStore.LookupEntry(467); // 22 seconds
+    });
+
+    // Lightning Rod in the Eye of the Storm
+    ApplySpellFix({ 89690, 101468 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->Effects[EFFECT_0].AuraPeriod = 15000;
+    });
 
     // Wind Burst
     ApplySpellFix({

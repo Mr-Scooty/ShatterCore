@@ -21,7 +21,8 @@
 #include "SpellScript.h"
 #include "SpellAuraEffects.h"
 #include "GameObject.h"
-#include "GameObjectAI.h"
+#include "DBCStores.h"
+#include "Map.h"
 #include "Player.h"
 #include "Vehicle.h"
 #include "InstanceScript.h"
@@ -34,8 +35,8 @@ namespace ThroneOfTheFourWinds
 enum ToTFWSpells
 {
     SPELL_JET_STREAM                = 84576,
-    SPELL_JET_STREAM_TRIGGERED      = 84610,
     SPELL_CATCH_FALL                = 85268,
+    SPELL_CATCH_FALL_SUMMON         = 85269,
 
     SPELL_EJECT_ALL_PASSENGERS      = 68576,
     SPELL_CATCH_FALL_REMOVAL        = 85274,
@@ -49,36 +50,19 @@ enum ToTFWEvents
     EVENT_THROW_PASSENGER           = 2
 };
 
-enum ToTFWActions
-{
-    // action id 1 is used by boss_conclave_of_wind
-    ACTION_PLAYER_LEFT_PLATFORM = 2,
-};
-
-enum ToTFWVehicleSeats
-{
-    SEAT_0 = 0
-};
-
 class at_totfw_jet_stream : public AreaTriggerScript
 {
     public:
         at_totfw_jet_stream() : AreaTriggerScript("at_totfw_jet_stream") { }
 
-        bool OnTrigger(Player* player, AreaTriggerEntry const* /*areaTrigger*/)
+        bool OnTrigger(Player* player, AreaTriggerEntry const* /*areaTrigger*/) override
         {
-            if (!player->HasAura(SPELL_JET_STREAM_TRIGGERED) && !player->GetVehicle())
-            {
+            InstanceScript* instance = player->GetInstanceScript();
+            if (instance && !instance->GetData(DATA_JET_STREAMS_DISABLED) && player->IsAlive() &&
+                !player->HasAura(SPELL_JET_STREAM_TRIGGERED) && !player->GetVehicle())
                 if (Creature* trigger = player->FindNearestCreature(NPC_WORLD_TRIGGER, 500.0f, true))
                     trigger->CastSpell(player, SPELL_JET_STREAM, true);
 
-                if (Creature* anshal = player->FindNearestCreature(BOSS_ANSHAL, 90.0f, true))
-                    anshal->AI()->DoAction(ACTION_PLAYER_LEFT_PLATFORM);
-                else if (Creature* nezir = player->FindNearestCreature(BOSS_NEZIR, 90.0f, true))
-                    nezir->AI()->DoAction(ACTION_PLAYER_LEFT_PLATFORM);
-                else if (Creature* rohash = player->FindNearestCreature(BOSS_ROHASH, 90.0f, true))
-                    rohash->AI()->DoAction(ACTION_PLAYER_LEFT_PLATFORM);
-            }
             return true;
         }
 };
@@ -88,30 +72,39 @@ class at_totfw_catch_fall : public AreaTriggerScript
     public:
         at_totfw_catch_fall() : AreaTriggerScript("at_totfw_catch_fall") { }
 
-        bool OnTrigger(Player* player, AreaTriggerEntry const* /*areaTrigger*/)
+        bool OnTrigger(Player* player, AreaTriggerEntry const* /*areaTrigger*/) override
         {
             InstanceScript* instance = player->GetInstanceScript();
             if (!instance)
                 return true;
 
-            if (Creature* anshal = instance->GetCreature(DATA_ANSHAL))
-                anshal->AI()->DoAction(ACTION_PLAYER_LEFT_PLATFORM);
-            else if (Creature* nezir = instance->GetCreature(DATA_NEZIR))
-                nezir->AI()->DoAction(ACTION_PLAYER_LEFT_PLATFORM);
-            else if (Creature* rohash = instance->GetCreature(DATA_ROHASH))
-                rohash->AI()->DoAction(ACTION_PLAYER_LEFT_PLATFORM);
+            if (!player->IsAlive() || player->GetVehicle() || player->HasAura(SPELL_EYE_OF_THE_STORM) || player->HasAura(SPELL_SERENITY))
+                return true;
 
-            if (!instance->IsEncounterInProgress())
+            if (!player->GetMap()->IsHeroic() || !instance->IsEncounterInProgress())
             {
                 if (Creature* trigger = player->FindNearestCreature(NPC_WORLD_TRIGGER, 500.0f, true))
                     trigger->CastSpell(player, SPELL_CATCH_FALL, true);
             }
             else
+            {
+                player->SetFlag(PLAYER_FLAGS, PLAYER_FLAGS_IS_OUT_OF_BOUNDS);
                 player->KillSelf();
+            }
 
             return true;
         }
 };
+
+// Aim for the outer half of the central platform. A single server spline
+// avoids issuing a jump while the client still owes a teleport acknowledgement.
+static void JumpToCentralPlatform(Unit* passenger, Creature* alakir)
+{
+    float angle = alakir->GetAngle(passenger);
+    float x = alakir->GetPositionX() + std::cos(angle) * 50.0f;
+    float y = alakir->GetPositionY() + std::sin(angle) * 50.0f;
+    passenger->GetMotionMaster()->MoveJump(x, y, alakir->GetHomePosition().GetPositionZ(), 0.0f, 40.0f, 50.0f);
+}
 
 class npc_totfw_fall_catcher : public CreatureScript
 {
@@ -154,7 +147,20 @@ class npc_totfw_fall_catcher : public CreatureScript
                             break;
                         case EVENT_THROW_PASSENGER:
                             if (Unit* target = ObjectAccessor::GetUnit(*me, _guid))
-                                DoCast(target, SPELL_CATCH_FALL_REMOVAL);
+                            {
+                                // The original return spell only knows the four
+                                // outer wind markers. Keep Al'Akir's raid inside.
+                                InstanceScript* instance = me->GetInstanceScript();
+                                if (instance && instance->GetBossState(DATA_ALAKIR) == IN_PROGRESS)
+                                {
+                                    target->RemoveAurasDueToSpell(SPELL_CATCH_FALL_SUMMON);
+                                    if (Creature* alakir = instance->GetCreature(DATA_ALAKIR))
+                                        if (target->IsAlive() && !target->HasAura(SPELL_EYE_OF_THE_STORM))
+                                            JumpToCentralPlatform(target, alakir);
+                                }
+                                else
+                                    DoCast(target, SPELL_CATCH_FALL_REMOVAL);
+                            }
                             break;
                         default:
                             break;
@@ -197,6 +203,45 @@ class spell_totfw_jet_stream : public SpellScriptLoader
         }
 };
 
+// 84610 normally knocks away from the nearest wind marker. At the
+// edge of a launch pad that can miss the next platform entirely, and
+// socketless players have no client to integrate the knockback.
+class spell_totfw_jet_stream_jump : public SpellScript
+{
+    void HandleJump(SpellEffIndex effIndex)
+    {
+        Player* player = GetHitPlayer();
+        if (!player || player->GetMapId() != 754 || player->GetMap()->IsHeroic())
+            return;
+
+        // Each adjacent pair is a two-way connection in AreaTrigger.dbc.
+        static constexpr uint32 Pads[] = { 6274, 6275, 6276, 6277, 6278, 6279, 6280, 6290 };
+        for (size_t i = 0; i < std::size(Pads); ++i)
+        {
+            AreaTriggerEntry const* from = sAreaTriggerStore.LookupEntry(Pads[i]);
+            if (!from || player->GetExactDist2d(from->Pos.X, from->Pos.Y) > 30.0f)
+                continue;
+
+            AreaTriggerEntry const* to = sAreaTriggerStore.LookupEntry(Pads[i ^ 1]);
+            if (!to)
+                return;
+
+            PreventHitDefaultEffect(effIndex);
+            // Continue past the receiving pad so the landing cannot retrigger it.
+            float angle = std::atan2(to->Pos.Y - from->Pos.Y, to->Pos.X - from->Pos.X);
+            float x = to->Pos.X + 22.0f * std::cos(angle);
+            float y = to->Pos.Y + 22.0f * std::sin(angle);
+            player->GetMotionMaster()->MoveJump(x, y, 199.57f, angle, 50.0f, 41.0f);
+            return;
+        }
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget.Register(&spell_totfw_jet_stream_jump::HandleJump, EFFECT_0, SPELL_EFFECT_KNOCK_BACK_DEST);
+    }
+};
+
 class spell_totfw_catch_fall_summon : public SpellScriptLoader
 {
     public:
@@ -206,12 +251,8 @@ class spell_totfw_catch_fall_summon : public SpellScriptLoader
         {
             void SetDestPosition(SpellEffIndex /*effIndex*/)
             {
-                float x = GetExplTargetDest()->GetPositionX();
-                float y = GetExplTargetDest()->GetPositionY();
-                float z = GetExplTargetDest()->GetPositionZ() + 30.0f;
-
-                const_cast<WorldLocation*>(GetExplTargetDest())->Relocate(x, y, z);
-                GetHitDest()->Relocate(x, y, z);
+                if (WorldLocation* dest = GetHitDest())
+                    dest->m_positionZ += 30.0f;
             }
 
             void Register()
@@ -226,39 +267,6 @@ class spell_totfw_catch_fall_summon : public SpellScriptLoader
         }
 };
 
-class PassengerThrowEvent : public BasicEvent
-{
-    public:
-        PassengerThrowEvent(Unit* owner, ObjectGuid guid) :  _owner(owner), _guid(guid) { }
-
-        bool Execute(uint64 /*time*/, uint32 /*diff*/) override
-        {
-            if (Unit* target = ObjectAccessor::GetUnit(*_owner, _guid))
-            {
-                target->NearTeleportTo(_owner->GetPositionX(), _owner->GetPositionY(), _owner->GetPositionZ() + 130.0f, _owner->GetOrientation());
-                Position offset = Position(0.0f, 0.0f, 130.0f, 0.0f);
-                target->RelocateOffset(offset);
-
-
-                if (InstanceScript* instance = _owner->GetInstanceScript())
-                {
-                    if (Creature* alakir = instance->GetCreature(DATA_ALAKIR))
-                    {
-                        float angle = alakir->GetAngle(target);
-                        float x = alakir->GetPositionX() + cos(angle) * (alakir->GetCombatReach() + 10.0f);
-                        float y = alakir->GetPositionY() + sin(angle) * (alakir->GetCombatReach() + 10.0f);
-                        float z = alakir->GetPositionZ();
-                        target->GetMotionMaster()->MoveJump(x, y, z, 0.0f, 40.0f, 50.0f);
-                    }
-                }
-            }
-            return true;
-        }
-    private:
-        Unit* _owner;
-        ObjectGuid _guid;
-};
-
 struct npc_totfw_slipstream : public ScriptedAI
 {
     npc_totfw_slipstream(Creature* creature) : ScriptedAI(creature) { }
@@ -270,10 +278,22 @@ struct npc_totfw_slipstream : public ScriptedAI
 
         passenger->SetDisableGravity(apply, true);
 
-        if (!apply)
-            me->m_Events.AddEventAtOffset(new PassengerThrowEvent(me, passenger->GetGUID()), 100ms);
-        else
-            DoCast(passenger, SPELL_SLIPSTREAM_SAFE_FALL);
+        if (apply)
+        {
+            DoCast(passenger, SPELL_SLIPSTREAM_SAFE_FALL, true);
+            return;
+        }
+
+        passenger->m_Events.AddEventAtOffset([passenger, source = me->GetGUID()]
+        {
+            if (!passenger->IsInWorld() || !passenger->IsAlive() || passenger->GetVehicle() ||
+                !passenger->HasAura(SPELL_SLIPSTREAM_SAFE_FALL) || !ObjectAccessor::GetCreature(*passenger, source))
+                return;
+
+            if (InstanceScript* instance = passenger->GetInstanceScript())
+                if (Creature* alakir = instance->GetCreature(DATA_ALAKIR))
+                    JumpToCentralPlatform(passenger, alakir);
+        }, 100ms);
     }
 };
 }
@@ -285,6 +305,7 @@ void AddSC_throne_of_the_four_winds()
     new at_totfw_catch_fall();
     new npc_totfw_fall_catcher();
     new spell_totfw_jet_stream();
+    RegisterSpellScript(spell_totfw_jet_stream_jump);
     new spell_totfw_catch_fall_summon();
     RegisterThroneOfTheFourWindsCreatureAI(npc_totfw_slipstream);
 }

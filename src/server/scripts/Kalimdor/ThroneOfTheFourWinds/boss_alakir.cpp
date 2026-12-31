@@ -29,6 +29,7 @@
 #include "ObjectAccessor.h"
 #include "TemporarySummon.h"
 #include "Map.h"
+#include "Player.h"
 
 namespace ThroneOfTheFourWinds::Alakir
 {
@@ -51,6 +52,8 @@ enum Spells
     SPELL_SUMMON_LIGHTNING_CLOUDS_PERIODIC                  = 89639,
     SPELL_SUMMON_LIGHTNING_CLOUDS_SUMMON                    = 89565,
     SPELL_LIGHTNING_ROD_PERIODIC                            = 89690,
+    SPELL_LIGHTNING_ROD                                     = 89668,
+    SPELL_LIGHTNING_ROD_DAMAGE                              = 89666,
     SPELL_STATIC_SHOCK                                      = 87873,
     SPELL_LIGHTNING                                         = 89644,
     SPELL_SUMMON_CHEST                                      = 95386,
@@ -97,8 +100,6 @@ enum Spells
     SPELL_LIGHTNING_CLOUDS_PERIODIC_DAMAGE_AURA             = 89587,
 
     // Player
-    SPELL_EYE_OF_THE_STORM                                  = 82724,
-    SPELL_RELENTLESS_STORM_INITIAL_VEHICLE_RIDE_TELEPORT    = 89661,
     SPELL_PET_FLIGHT                                        = 90786,
     SPELL_RELENTLESS_STORM_RIDE                             = 89104
 };
@@ -182,24 +183,6 @@ class SquallLineImmunityRemovalEvent : public BasicEvent
 };
 
 Position const RelentlessStormTeleportReferencePos = { -126.0f, 838.0f, 316.0f };
-
-class RelentlessStormTeleportEvent : public BasicEvent
-{
-    public:
-        RelentlessStormTeleportEvent(Unit* owner) : _owner(owner) { }
-
-        bool Execute(uint64 /*time*/, uint32 /*diff*/) override
-        {
-            float x = RelentlessStormTeleportReferencePos.GetPositionX() + frand(-15.0f, 15.0f);
-            float y = RelentlessStormTeleportReferencePos.GetPositionY() + frand(-15.0f, 15.0f);
-            float z = RelentlessStormTeleportReferencePos.GetPositionZ() + frand(-15.0f, 15.0f);
-
-            _owner->CastSpell({ x, y, z }, SPELL_RELENTLESS_STORM_INITIAL_VEHICLE_RIDE_TELEPORT, true);
-            return true;
-        }
-    private:
-        Unit* _owner;
-};
 
 Position const SquallLineDistanceReferencePos       = { -13.16094f, 780.8931f, 191.1842f };
 Position const LightningCloudBottomPos              = { -49.84375f, 815.3073f, 166.7302f };
@@ -330,7 +313,8 @@ struct boss_alakir : public BossAI
     void Reset() override
     {
         _Reset();
-        if (instance->GetBossState(DATA_CONCLAVE_OF_WIND) == DONE)
+        _useLeftSquallLineSpell = true;
+        if (instance->GetBossState(DATA_CONCLAVE_OF_WIND) == DONE && instance->GetBossState(DATA_ALAKIR) != DONE)
             me->SummonCreatureGroup(SUMMON_GROUP_SLIPSTREAM);
     }
 
@@ -340,11 +324,21 @@ struct boss_alakir : public BossAI
             Talk(SAY_SLAY);
     }
 
+    void ClearPlayerEffects()
+    {
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_ACID_RAIN_DAMAGE);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_RELENTLESS_STORM_INITIAL_VEHICLE_RIDE);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_RELENTLESS_STORM_RIDE);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_EYE_OF_THE_STORM);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_LIGHTNING_ROD);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_LIGHTNING_ROD_DAMAGE);
+    }
+
     void EnterEvadeMode(EvadeReason /*why*/) override
     {
         _EnterEvadeMode();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_ACID_RAIN_DAMAGE);
+        ClearPlayerEffects();
         summons.DespawnAll();
 
         if (GameObject* platform = instance->GetGameObject(DATA_SKYWALL_RAID_CENTER_PLATFORM))
@@ -364,7 +358,7 @@ struct boss_alakir : public BossAI
         _JustDied();
         Talk(SAY_DEATH);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_ACID_RAIN_DAMAGE);
+        ClearPlayerEffects();
         instance->DoCastSpellOnPlayers(SPELL_SERENITY);
         DoCastSelf(SPELL_SUMMON_CHEST, true);
         me->GetMotionMaster()->MoveFall();
@@ -390,13 +384,15 @@ struct boss_alakir : public BossAI
     {
         if (me->HealthBelowPctDamaged(80, damage) && events.IsInPhase(PHASE_ONE))
         {
+            me->InterruptNonMeleeSpells(true);
             DoCastSelf(SPELL_ACID_RAIN, true);
             instance->SetData(DATA_ACID_RAIN_WEATHER, IN_PROGRESS);
             Talk(SAY_PHASE_TWO);
             events.SetPhase(PHASE_TWO);
             events.ScheduleEvent(EVENT_SUMMON_STORMLING, 10s, 11s, 0, PHASE_TWO);
         }
-        else if (me->HealthBelowPctDamaged(25, damage) && events.IsInPhase(PHASE_TWO))
+
+        if (me->HealthBelowPctDamaged(25, damage) && events.IsInPhase(PHASE_TWO))
         {
             Talk(SAY_PHASE_THREE);
             me->SetCanFly(true);
@@ -408,19 +404,23 @@ struct boss_alakir : public BossAI
             me->RemoveAurasDueToSpell(SPELL_TOO_CLOSE_KNOCKBACK);
             instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_ACID_RAIN_DAMAGE);
             instance->SetData(DATA_ACID_RAIN_WEATHER, NOT_STARTED);
-            DoCastAOE(SPELL_RELENTLESS_STORM_INITIAL_VEHICLE_RIDE_TRIGGER);
-            DoCastAOE(SPELL_RELENTLESS_STORM_CHANNEL);
             summons.DespawnEntry(NPC_SQUALL_LINE_SE);
             summons.DespawnEntry(NPC_SQUALL_LINE_SW);
             summons.DespawnEntry(NPC_SQUALL_LINE_VEHICLE_SE);
             summons.DespawnEntry(NPC_SQUALL_LINE_VEHICLE_SW);
             summons.DespawnEntry(NPC_LIGHTNING_STRIKE_TRIGGER_HEROIC_CHAIN_CASTER);
+            summons.DespawnEntry(NPC_ICE_STORM);
+            summons.DespawnEntry(NPC_ICE_STORM_MOVER);
+            summons.DespawnEntry(NPC_STORMLING_PRE_EFFECT);
+            summons.DespawnEntry(NPC_STORMLING);
+            DoCastAOE(SPELL_RELENTLESS_STORM_INITIAL_VEHICLE_RIDE_TRIGGER, true);
+            DoCastAOE(SPELL_RELENTLESS_STORM_CHANNEL, true);
             events.CancelEvent(EVENT_SQUALL_LINE);
             events.SetPhase(PHASE_THREE);
-            events.ScheduleEvent(EVENT_WIND_BURST_PERIODIC, 6s, 0, PHASE_THREE);
-            events.ScheduleEvent(EVENT_LIGHTNING_ROD_PERIODIC, 6s, 0, PHASE_THREE);
+            events.ScheduleEvent(EVENT_WIND_BURST_PERIODIC, 5s, 0, PHASE_THREE);
+            events.ScheduleEvent(EVENT_LIGHTNING_ROD_PERIODIC, 5s, 0, PHASE_THREE);
             events.ScheduleEvent(EVENT_EYE_OF_THE_STORM, 7s, 0, PHASE_THREE);
-            events.ScheduleEvent(EVENT_LIGHTNING_CLOUDS_PERIODIC, 26s, 0, PHASE_THREE);
+            events.ScheduleEvent(EVENT_LIGHTNING_CLOUDS_PERIODIC, 15s + 500ms, 0, PHASE_THREE);
 
             if (IsHeroic())
                 events.ScheduleEvent(EVENT_LIGHTNING_PERIODIC, 6s, 0, PHASE_THREE);
@@ -560,7 +560,7 @@ struct boss_alakir : public BossAI
                 case EVENT_ICE_STORM:
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 70.0f, true))
                         DoCast(target, SPELL_ICE_STORM);
-                    events.Repeat(16s);
+                    events.Repeat(25s);
                     break;
                 case EVENT_SQUALL_LINE:
                     if (events.IsInPhase(PHASE_ONE))
@@ -568,7 +568,7 @@ struct boss_alakir : public BossAI
 
                     DoCastSelf(_useLeftSquallLineSpell ? SPELL_SQUALL_LINE_BACK_LEFT : SPELL_SQUALL_LINE_BACK_RIGHT);
                     _useLeftSquallLineSpell = !_useLeftSquallLineSpell;
-                    events.Repeat(31s);
+                    events.Repeat(events.IsInPhase(PHASE_ONE) ? 31s : 20s);
                     break;
                 case EVENT_SUMMON_STORMLING:
                     Talk(SAY_SUMMON_STORMLING);
@@ -577,7 +577,24 @@ struct boss_alakir : public BossAI
                     events.Repeat(20s);
                     break;
                 case EVENT_EYE_OF_THE_STORM:
-                    instance->DoCastSpellOnPlayers(SPELL_EYE_OF_THE_STORM);
+                    // An unqualified spell destination can drop combat during
+                    // teleport and reset the entire encounter. Keep the move on
+                    // this map, after the vehicles release their passengers.
+                    for (MapReference const& ref : me->GetMap()->GetPlayers())
+                    {
+                        Player* player = ref.GetSource();
+                        if (!player || !player->IsAlive() || player->IsGameMaster() || !player->IsInCombatWith(me))
+                            continue;
+
+                        player->RemoveAurasDueToSpell(SPELL_RELENTLESS_STORM_INITIAL_VEHICLE_RIDE);
+                        player->CastSpell(player, SPELL_EYE_OF_THE_STORM, true);
+                        Position dest = RelentlessStormTeleportReferencePos;
+                        dest.m_positionX += frand(-15.0f, 15.0f);
+                        dest.m_positionY += frand(-15.0f, 15.0f);
+                        dest.m_positionZ += frand(-15.0f, 15.0f);
+                        dest.SetOrientation(dest.GetAngle(me));
+                        player->NearTeleportTo(dest);
+                    }
                     break;
                 case EVENT_WIND_BURST_PERIODIC:
                     DoCastSelf(SPELL_WIND_BURST_PERIODIC);
@@ -602,6 +619,9 @@ struct boss_alakir : public BossAI
                     break;
             }
         }
+        if (events.IsInPhase(PHASE_THREE) || !me->GetVictim())
+            return;
+
         if (me->IsWithinMeleeRange(me->GetVictim()))
             DoMeleeAttackIfReady();
         else
@@ -943,7 +963,6 @@ class spell_alakir_relentless_storm_initial_vehicle_ride_trigger : public SpellS
     {
         Unit* target = GetHitUnit();
         target->CastSpell(target, SPELL_RELENTLESS_STORM_INITIAL_VEHICLE_RIDE, true);
-        target->m_Events.AddEventAtOffset(new RelentlessStormTeleportEvent(target), 7s);
     }
 
     void Register() override
@@ -1125,7 +1144,9 @@ class RelentlessStormTargetSelector
 
         bool operator()(WorldObject* object)
         {
-            return (object->GetExactDist2d(_caster) < 110.0f);
+            Player* player = object->ToPlayer();
+            return !player || !player->IsAlive() || !player->HasAura(SPELL_EYE_OF_THE_STORM) || player->GetVehicle() ||
+                player->GetExactDist2d(_caster) < 110.0f;
         }
     private:
         Unit* _caster;
