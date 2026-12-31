@@ -18,6 +18,7 @@
 #include "gilneas.h"
 #include "ScriptMgr.h"
 #include "CombatAI.h"
+#include "ConditionMgr.h"
 #include "MotionMaster.h"
 #include "MoveSplineInit.h"
 #include "ObjectAccessor.h"
@@ -714,28 +715,62 @@ enum GrandmasCat
     SAY_GRANDMA_KITTY       = 0,
 
     EVENT_LUCIUS_ATTACK     = 1,
-    EVENT_GRANDMA_INTERVENE = 2
+    EVENT_GRANDMA_ARRIVE,
+    EVENT_GRANDMA_INTERVENE
 };
 
 Position const LuciusSpawn = { -2111.53f, 2329.95f, 7.39035f, 0.220381f };
+Position const GrandmaArrival = { -2098.37f, 2352.07f, 7.16064f, 4.92618f };
 
 struct npc_gilneas_chance : public PassiveAI
 {
     npc_gilneas_chance(Creature* creature) : PassiveAI(creature) { }
 
+    bool IsAvailableFor(ObjectGuid player) const
+    {
+        return !_activePlayers.contains(player);
+    }
+
     void SpellHit(WorldObject* caster, SpellInfo const* spell) override
     {
         Player* player = caster->ToPlayer();
-        if (spell->Id != SPELL_INTERACT_CHANCE || !player || player->GetQuestStatus(QUEST_GRANDMAS_CAT) != QUEST_STATUS_INCOMPLETE)
+        if (spell->Id != SPELL_INTERACT_CHANCE || !player || player->GetQuestStatus(QUEST_GRANDMAS_CAT) != QUEST_STATUS_INCOMPLETE ||
+            !IsAvailableFor(player->GetGUID()))
             return;
 
-        std::list<Creature*> enemies;
-        me->GetCreatureListWithEntryInGrid(enemies, NPC_LUCIUS_THE_CRUEL, 80.0f);
-        for (Creature* enemy : enemies)
-            if (enemy->GetPrivateObjectOwner() == player->GetGUID())
-                return;
+        // Keep the pickup unavailable through the loot window. The quest item
+        // comes from Lucius, and other players can still start their own fight.
+        if (me->SummonCreature(NPC_LUCIUS_THE_CRUEL, LuciusSpawn, TEMPSUMMON_TIMED_DESPAWN_OUT_OF_COMBAT, 60s, 0, player->GetGUID()))
+        {
+            _activePlayers.insert(player->GetGUID());
+            me->ForceValuesUpdateAtIndex(UNIT_NPC_FLAGS);
+        }
+    }
 
-        player->SummonCreature(NPC_LUCIUS_THE_CRUEL, LuciusSpawn, TEMPSUMMON_TIMED_DESPAWN_OUT_OF_COMBAT, 60s, 0, player->GetGUID());
+    void SummonedCreatureDespawn(Creature* summon) override
+    {
+        if (summon->GetEntry() == NPC_LUCIUS_THE_CRUEL && _activePlayers.erase(summon->GetPrivateObjectOwner()))
+            me->ForceValuesUpdateAtIndex(UNIT_NPC_FLAGS);
+    }
+
+private:
+    GuidSet _activePlayers;
+};
+
+class condition_gilneas_chance : public ConditionScript
+{
+public:
+    condition_gilneas_chance() : ConditionScript("condition_gilneas_chance") { }
+
+    bool OnConditionCheck(Condition const* /*condition*/, ConditionSourceInfo& sourceInfo) override
+    {
+        WorldObject* clicker = sourceInfo.mConditionTargets[0];
+        WorldObject* target = sourceInfo.mConditionTargets[1];
+        if (clicker && target && target->IsCreature())
+            if (auto* chance = CAST_AI(npc_gilneas_chance, target->ToCreature()->AI()))
+                return chance->IsAvailableFor(clicker->GetGUID());
+
+        return false;
     }
 };
 
@@ -743,48 +778,65 @@ struct npc_gilneas_lucius_the_cruel : public ScriptedAI
 {
     npc_gilneas_lucius_the_cruel(Creature* creature) : ScriptedAI(creature) { }
 
-    void IsSummonedBy(Unit* summoner) override
+    void IsSummonedBy(Unit* /*summoner*/) override
     {
         me->SetReactState(REACT_PASSIVE);
-        _playerGUID = summoner->GetGUID();
-        Talk(SAY_LUCIUS_BAIT, summoner);
+        Talk(SAY_LUCIUS_BAIT, ObjectAccessor::GetPlayer(*me, me->GetPrivateObjectOwner()));
         _events.ScheduleEvent(EVENT_LUCIUS_ATTACK, 3s);
+        _events.ScheduleEvent(EVENT_GRANDMA_ARRIVE, 5s);
         _events.ScheduleEvent(EVENT_GRANDMA_INTERVENE, 7s);
+    }
+
+    void EnterEvadeMode(EvadeReason /*why*/) override
+    {
+        if (Creature* grandma = ObjectAccessor::GetCreature(*me, _grandmaGUID))
+            grandma->DespawnOrUnsummon();
+
+        me->DespawnOrUnsummon();
     }
 
     void UpdateAI(uint32 diff) override
     {
+        Player* player = ObjectAccessor::GetPlayer(*me, me->GetPrivateObjectOwner());
+        if (!player || !player->IsAlive() || !me->IsWithinDistInMap(player, 65.0f) ||
+            player->GetQuestStatus(QUEST_GRANDMAS_CAT) != QUEST_STATUS_INCOMPLETE)
+        {
+            EnterEvadeMode(EVADE_REASON_OTHER);
+            return;
+        }
+
         _events.Update(diff);
         while (uint32 eventId = _events.ExecuteEvent())
         {
-            Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
-            if (!player || !player->IsAlive() || !me->IsWithinDistInMap(player, 65.0f) ||
-                player->GetQuestStatus(QUEST_GRANDMAS_CAT) != QUEST_STATUS_INCOMPLETE)
-            {
-                me->DespawnOrUnsummon();
-                return;
-            }
-
             switch (eventId)
             {
                 case EVENT_LUCIUS_ATTACK:
+                    // Preserve the rescuing player's loot even if Grandma lands every hit.
+                    me->SetLootRecipient(player);
                     me->SetImmuneToPC(false);
                     me->SetReactState(REACT_DEFENSIVE);
                     AttackStart(player);
                     break;
-                case EVENT_GRANDMA_INTERVENE:
-                    // Leave the questgiver in place for other players.
-                    if (Creature* grandma = me->FindNearestCreature(NPC_GRANDMA_WAHL, 60.0f))
+                case EVENT_GRANDMA_ARRIVE:
+                    // Leave the public questgiver at Wahl Cottage.
+                    if (Creature* grandma = player->SummonCreature(NPC_GRANDMA_WAHL, GrandmaArrival, TEMPSUMMON_TIMED_DESPAWN_OUT_OF_COMBAT, 8s, 0, player->GetGUID()))
                     {
+                        _grandmaGUID = grandma->GetGUID();
+                        grandma->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER);
+                        grandma->SetReactState(REACT_PASSIVE);
+                        grandma->SetFacingToObject(me);
                         grandma->AI()->Talk(SAY_GRANDMA_KITTY, player);
-                        if (Creature* worgen = player->SummonCreature(NPC_GRANDMA_WORGEN, *grandma, TEMPSUMMON_TIMED_DESPAWN_OUT_OF_COMBAT, 8s, 0, _playerGUID))
+                    }
+                    break;
+                case EVENT_GRANDMA_INTERVENE:
+                    if (Creature* grandma = ObjectAccessor::GetCreature(*me, _grandmaGUID))
+                        if (grandma->UpdateEntry(NPC_GRANDMA_WORGEN))
                         {
-                            worgen->SetReactState(REACT_DEFENSIVE);
-                            worgen->AI()->AttackStart(me);
-                            // Grandma can deal most of the damage after the player tags Lucius.
+                            grandma->SetFullHealth();
+                            grandma->SetReactState(REACT_DEFENSIVE);
+                            grandma->AI()->AttackStart(me);
                             me->LowerPlayerDamageReq(me->GetMaxHealth());
                         }
-                    }
                     break;
                 default:
                     break;
@@ -796,7 +848,7 @@ struct npc_gilneas_lucius_the_cruel : public ScriptedAI
     }
 
 private:
-    ObjectGuid _playerGUID;
+    ObjectGuid _grandmaGUID;
     EventMap _events;
 };
 
@@ -964,6 +1016,7 @@ void AddSC_gilneas_chapter_2()
     RegisterSpellScript(spell_gilneas_drowning_vehicle_exit_dummy);
     new at_gasping_for_breath();
     RegisterCreatureAI(npc_gilneas_chance);
+    new condition_gilneas_chance();
     RegisterCreatureAI(npc_gilneas_lucius_the_cruel);
     RegisterCreatureAI(npc_mountain_horse);
     RegisterSpellScript(spell_round_up_horse);
