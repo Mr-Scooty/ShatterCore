@@ -19,6 +19,7 @@
 #include "CreatureTextMgr.h"
 #include "ScriptedEscortAI.h"
 #include "GameObject.h"
+#include "GameObjectAI.h"
 #include "InstanceScript.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
@@ -65,8 +66,7 @@ enum VoljinEvents
     EVENT_RESET_NPC_FLAGS,
     EVENT_TALK_TO_AMANI,
     EVENT_OPEN_MASSIVE_GATE,
-    EVENT_TALK_WARN_PLAYERS,
-    EVENT_START_SPEED_RUN
+    EVENT_TALK_WARN_PLAYERS
 };
 
 enum VoljinWaypointData
@@ -98,7 +98,7 @@ struct npc_zulaman_voljin : public ScriptedAI
 
     void JustAppeared() override
     {
-        if (_instance->GetData(DATA_ZULAMAN_SPEEDRUN_STATE) != NOT_STARTED)
+        if (me->GetPositionY() < 1500.0f || _instance->GetData(DATA_ZULAMAN_SPEEDRUN_STATE) != NOT_STARTED)
             me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
     }
 
@@ -110,7 +110,7 @@ struct npc_zulaman_voljin : public ScriptedAI
         if (me->IsQuestGiver())
             player->PrepareQuestMenu(me->GetGUID());
 
-        if (_instance->GetData(DATA_ZULAMAN_SPEEDRUN_STATE) == NOT_STARTED && !_started)
+        if (me->GetPositionY() > 1500.0f && _instance->GetData(DATA_ZULAMAN_SPEEDRUN_STATE) == NOT_STARTED && !_started)
             AddGossipItemFor(player, GOSSIP_MENU_ID_ZANDALARI_MUST_BE_STOPPED, GOSSIP_MENU_OPTION_OPEN_GATES, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 0);
 
         SendGossipMenuFor(player, GOSSIP_NPC_TEXT_ZANDALARI_MUST_BE_STOPPED, me->GetGUID());
@@ -119,7 +119,7 @@ struct npc_zulaman_voljin : public ScriptedAI
 
     bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 /*gossipListId*/) override
     {
-        if (_started)
+        if (_started || me->GetPositionY() < 1500.0f || _instance->GetData(DATA_ZULAMAN_SPEEDRUN_STATE) != NOT_STARTED)
             return true;
 
         _playerGUID = player->GetGUID();
@@ -149,7 +149,7 @@ struct npc_zulaman_voljin : public ScriptedAI
         switch (action)
         {
             case ACTION_OPEN_MASSIVE_GATES:
-                if (!_actionTriggered)
+                if (_started && !_actionTriggered)
                 {
                     _events.CancelEvent(EVENT_FAIL_GONG_EVENT);
                     _instance->SetData(DATA_TRIGGER_AMANISHI_GUARDIANS, IN_PROGRESS);
@@ -244,7 +244,7 @@ struct npc_zulaman_voljin : public ScriptedAI
                     break;
                 case EVENT_FACE_HOME:
                     me->SetFacingTo(4.782202f);
-                    if (!_actionTriggered)
+                    if (_started && !_actionTriggered)
                     {
                         _started = false;
                         _restarted = true;
@@ -265,14 +265,11 @@ struct npc_zulaman_voljin : public ScriptedAI
                 case EVENT_OPEN_MASSIVE_GATE:
                     if (GameObject* gate = _instance->GetGameObject(DATA_MASSIVE_GATE))
                         gate->SetGoState(GO_STATE_ACTIVE);
+                    _instance->SetData(DATA_ZULAMAN_SPEEDRUN_STATE, IN_PROGRESS);
                     break;
                 case EVENT_TALK_WARN_PLAYERS:
                     Talk(SAY_INTRO_4);
                     _events.ScheduleEvent(EVENT_MOVE_HOME, 4s + 500ms);
-                    _events.ScheduleEvent(EVENT_START_SPEED_RUN, 12s);
-                    break;
-                case EVENT_START_SPEED_RUN:
-                    _instance->SetData(DATA_ZULAMAN_SPEEDRUN_STATE, IN_PROGRESS);
                     break;
                 default:
                     break;
@@ -458,11 +455,97 @@ private:
     bool _enraged;
     bool _firstGuardian;
 };
+
+struct npc_zulaman_captive_scout : public ScriptedAI
+{
+    npc_zulaman_captive_scout(Creature* creature) : ScriptedAI(creature) { }
+
+    bool GossipHello(Player* player) override
+    {
+        if (!me->GetInstanceScript()->GetData(me->GetEntry()))
+            return true;
+
+        for (ScoutData const& scout : Scouts)
+            if (scout.Prisoner == me->GetEntry())
+            {
+                AddGossipItemFor(player, 12802, 0, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF);
+                SendGossipMenuFor(player, scout.GossipText, me->GetGUID());
+                break;
+            }
+        return true;
+    }
+
+    bool GossipSelect(Player* player, uint32, uint32 gossipListId) override
+    {
+        InstanceScript* instance = me->GetInstanceScript();
+        CloseGossipMenuFor(player);
+        if (gossipListId || !instance->GetData(me->GetEntry()))
+            return true;
+
+        for (uint32 i = 0; i < std::size(Scouts); ++i)
+        {
+            if (Scouts[i].Prisoner != me->GetEntry())
+                continue;
+
+            instance->SetData(DATA_RELEASE_SCOUT, i);
+            me->SetStandState(UNIT_STAND_STATE_STAND);
+            me->SetWalk(true);
+            if (i != DATA_NALORAKK)
+                Talk(i == DATA_HALAZZI ? 0 : i == DATA_JANALAI ? 2 : 1);
+            if (GameObject* reward = instance->GetGameObject(Scouts[i].Reward))
+            {
+                Position pos = reward->GetNearPosition(2.0f, reward->GetRelativeAngle(me));
+                me->GetMotionMaster()->MovePoint(i, pos);
+            }
+            break;
+        }
+        return true;
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != POINT_MOTION_TYPE || id >= std::size(Scouts))
+            return;
+
+        if (GameObject* reward = me->GetInstanceScript()->GetGameObject(Scouts[id].Reward))
+        {
+            me->SetFacingToObject(reward);
+            me->HandleEmoteCommand(EMOTE_ONESHOT_USE_STANDING);
+            if (id == DATA_HALAZZI)
+            {
+                if (GameObject* vase = me->FindNearestGameObject(186671, 6.0f))
+                    vase->SetLootState(GO_JUST_DEACTIVATED);
+                Talk(3);
+            }
+            else if (id == DATA_JANALAI)
+                Talk(5);
+            else if (id == DATA_ALKILZON)
+                Talk(3);
+        }
+    }
+};
+
+struct go_zulaman_scout_reward : public GameObjectAI
+{
+    go_zulaman_scout_reward(GameObject* go) : GameObjectAI(go) { }
+
+    void OnLootStateChanged(uint32 state, Unit*) override
+    {
+        if (state != GO_ACTIVATED)
+            return;
+
+        for (uint32 i = 0; i < std::size(Scouts); ++i)
+            if (me->GetEntry() == Scouts[i].Reward)
+                me->GetInstanceScript()->SetData(DATA_REWARD_LOOTED, i);
+    }
+};
 }
 
 void AddSC_zulaman()
 {
     using namespace ZulAman;
     RegisterZulAamanCreatureAI(npc_zulaman_voljin);
+    RegisterZulAamanCreatureAI(npc_zulaman_captive_scout);
+    RegisterGameObjectAI(go_zulaman_scout_reward);
     RegisterZulAamanCreatureAI(npc_zulaman_amanishi_guardian);
 }
