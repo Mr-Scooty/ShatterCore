@@ -5857,6 +5857,13 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* param1 /*= nullptr*/, uint
 
         if (target != m_caster)
         {
+            // Asira's Choking Smoke Bomb blocks targeted player spells across
+            // its edge, including heals. Ground effects can still land inside.
+            if (!IsTriggered() && m_caster->GetMapId() == 940)
+                if (Unit* source = m_caster->ToUnit())
+                    if (source->IsCharmedOwnedByPlayerOrPlayer() && source->HasAura(103790) != target->HasAura(103790))
+                        return SPELL_FAILED_LINE_OF_SIGHT;
+
             // Must be behind the target
             if (m_spellInfo->HasAttribute(SPELL_ATTR0_CU_REQ_CASTER_BEHIND_TARGET))
             {
