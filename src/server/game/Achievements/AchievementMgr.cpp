@@ -2830,7 +2830,8 @@ bool AchievementMgr<T>::AdditionalRequirementsSatisfied(AchievementCriteriaEntry
                     return false;
                 break;
             case ACHIEVEMENT_CRITERIA_ADDITIONAL_CONDITION_TARGET_HAS_AURA: // 10
-                if (!ref || !ref->IsUnit() || !ref->ToUnit()->HasAura(reqValue))
+                // Four Play, for example, names the base spell even in a 25-player raid.
+                if (!ref || !ref->IsUnit() || !ref->ToUnit()->HasAura(sSpellMgr->GetSpellIdForDifficulty(reqValue, referencePlayer)))
                     return false;
                 break;
             case ACHIEVEMENT_CRITERIA_ADDITIONAL_CONDITION_TARGET_HAS_AURA_TYPE: // 11
