@@ -18,23 +18,14 @@
 /*
  * Well of Eternity: Mannoroth & Captain Varo'then (map 939, finale encounter)
  *
- * Timeline sources: 11.2.5 retail sniff (original 4.3.4 spell IDs), 4.3.4 DBM
- * (Mannoroth.lua - Fel Firestorm 15 s first / 29 s cd / 2 casts before the
- * suppression window, "Tyrande needs help" 82 s), 4.3.4 Spell.dbc decodes.
+ * Use the 4.3.4 Dungeon Journal for phase transitions and the 4.3.4 DBM
+ * timers for Firestorm and Tyrande's call for help.
  *
- * Encounter layout:
- * - Mannoroth (54969, vehicle 584) owns the encounter (BossAI). Illidan tank-
- *   locks him for the whole fight; players handle Varo'then, the Dreadlord
- *   Debilitators and later the portal waves.
- * - Captain Varo'then (55419) is a satellite boss with his own encounter
- *   frame. His death (or Fel Drain sacrifice) drops Varo'then's Magical Blade;
- *   throwing it at Mannoroth starts the Magistrike Arc burn phase.
- * - Tyrande deletes the Doomguard Devastator stream with Lunar Shot unless
- *   Debilitators flay her; players free her using the Blessing of Elune proc
- *   (103918 -> 103919 vs lesser demons).
- * - Stage 3 at 20%: Nether Tear portal waves (Felhound/Felguard), resumed Fel
- *   Firestorms, Gift of Sargeras on the party, Inferno infernals, Tyrande's
- *   Hand of Elune finale and collapse.
+ * - Illidan holds Mannoroth while the party deals with Varo'then.
+ * - Tyrande intercepts Doomguards until the Debilitators disable her.
+ * - Varo'then drops the blade. Embedding it enables Magistrike Arc on hits.
+ * - Portal reinforcements arrive at 85%, 70% and 60%. At 50%, infernals
+ *   rain down, Tyrande expends her strength and Illidan empowers the party.
  * - Fel Drain (104961, absent from the modern sniff, rebuilt from DBC +
  *   "That's Not Canon!"): heavy player damage on Mannoroth while Varo'then
  *   lives sacrifices Varo'then and heals Mannoroth to full, arming the
@@ -68,15 +59,14 @@ namespace WellOfEternity::MannorothVarothen
 enum Spells
 {
     // Mannoroth
-    SPELL_FELBLADE                      = 103966, // self proc-aura enabler, doublet scripted below
-    SPELL_FELBURN                       = 103972, // the Felblade payload, only ever hits Illidan
+    SPELL_FELBLADE                      = 103966, // melee proc aura
     SPELL_FEL_FIRESTORM                 = 103888, // 12 s channel, periodic 300 ms -> 103889
     SPELL_FEL_FIRESTORM_MISSILE         = 103889, // dest missile, summons 55502 Fel Flames
     SPELL_NETHER_PORTAL                 = 104625, // cosmetic, missiles at the GP bunnies
     SPELL_FEL_DRAIN                     = 104961, // INSTAKILL Varo'then + heal caster to full
-    SPELL_EMBEDDED_BLADE_MANNOROTH      = 104820, // proc aura marker (arc cycle is scripted)
+    SPELL_EMBEDDED_BLADE_MANNOROTH      = 104820, // hits can trigger Magistrike Arc
     SPELL_EMBEDDED_BLADE_RETRIGGER      = 109542,
-    SPELL_MAGISTRIKE_ARC                = 105524, // force-cast driver at a random player
+    SPELL_MAGISTRIKE_ARC                = 105524, // force-cast driver on the attacker
     SPELL_MAGISTRIKE_ARC_DAMAGE         = 105523, // victim -> Mannoroth, 1,000,000
     SPELL_MAGISTRIKE_ARC_BLADE          = 104822, // Embedded Blade pulse visual
     SPELL_FEL_FIRE_NOVA                 = 105093, // wound pulse while the blade is embedded
@@ -93,7 +83,6 @@ enum Spells
 
     // Varo'then's Magical Blade / Embedded Blade
     SPELL_MAGICAL_BLADE_GROUND_VISUAL   = 104819,
-    SPELL_MAGICAL_BLADE_PICKUP          = 104818, // spellclick: missile -> 104817 at Mannoroth
     SPELL_EMBEDDED_BLADE_VISUAL         = 104823, // blade NPC self aura in seat 0
 
     // Illidan
@@ -220,7 +209,6 @@ enum Actions
     ACTION_ENGAGE               = 10, // Mannoroth -> allies: pull
     ACTION_RESTAGE              = 11, // Mannoroth -> allies: wipe/evade restage
     ACTION_FAST_FORWARD_INTRO   = 12, // Mannoroth -> Illidan: players pulled before RP finished
-    ACTION_START_BLESSING       = 13, // Illidan -> Tyrande: begin Blessing of Elune pulses
     ACTION_VAROTHEN_DIED        = 14, // Varo'then -> Mannoroth: drop the sword
     ACTION_BLADE_EMBEDDED       = 15, // ground sword -> Mannoroth: begin the arc phase
     ACTION_ARM_ENCOUNTER        = 16, // Illidan -> Varo'then: RP done, proximity pull live
@@ -269,7 +257,6 @@ enum TaskGroups
     GROUP_TANK_LOCK     = 3,
 
     // Tyrande
-    GROUP_BLESSING      = 1,
     GROUP_LANE          = 2,
     GROUP_WRATH         = 3,
     GROUP_FINALE        = 4,
@@ -279,8 +266,8 @@ enum TaskGroups
 };
 
 uint8 constexpr MaxRoadWaypoints        = 4;
-uint8 constexpr MaxDevastators          = 8;  // live cap for the Tyrande stream // tune
-uint8 constexpr MaxWaveAddsPerEntry     = 12; // stage 3 soft cap per entry      // tune
+uint8 constexpr MaxDevastators          = 8;  // simultaneous attackers on Tyrande
+uint8 constexpr MaxWaveAddsPerEntry     = 12; // simultaneous reinforcements per entry
 float constexpr IntroTriggerRange       = 40.f;
 float constexpr VarothenPullRange       = 15.f;
 
@@ -402,14 +389,15 @@ struct boss_mannoroth : public BossAI
 {
     boss_mannoroth(Creature* creature) : BossAI(creature, BOSS_MANNOROTH_AND_VAROTHEN),
         _introState(INTRO_NOT_STARTED), _stageThree(false), _bladeEmbedded(false), _swordDropped(false),
-        _felDrainDone(false), _defeated(false), _evading(false), _firestormCount(0),
+        _felDrainDone(false), _evading(false),
         _devastatorsAlive(0), _debilitatorsAlive(0), _felhoundsAlive(0), _felguardsAlive(0), _playerDamage(0) { }
 
     void JustAppeared() override
     {
         // The shipped template carries assorted immunity flags; the script owns pull gating.
-        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
-        _Reset();
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_NOT_SELECTABLE);
+        if (instance->GetBossState(BOSS_MANNOROTH_AND_VAROTHEN) == DONE)
+            me->DespawnOrUnsummon();
     }
 
     void Reset() override
@@ -420,8 +408,8 @@ struct boss_mannoroth : public BossAI
         _bladeEmbedded = false;
         _swordDropped = false;
         _felDrainDone = false;
-        _defeated = false;
-        _firestormCount = 0;
+        _wave = 0;
+        _storms = 0;
         _devastatorsAlive = 0;
         _debilitatorsAlive = 0;
         _felhoundsAlive = 0;
@@ -450,6 +438,7 @@ struct boss_mannoroth : public BossAI
         BossAI::JustEngagedWith(who);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
         Talk(SAY_MANNOROTH_AGGRO);
+        me->SetReactState(REACT_AGGRESSIVE);
 
         // Players skipped or outran the shore RP - snap the trio to their posts.
         if (_introState != INTRO_DONE)
@@ -523,13 +512,6 @@ struct boss_mannoroth : public BossAI
 
     void DamageTaken(Unit* attacker, uint32& damage) override
     {
-        if (_defeated)
-        {
-            if (damage >= me->GetHealth())
-                damage = me->GetHealth() - 1; // never die twice while the fatal-blow block runs
-            return;
-        }
-
         // Fel Drain: too much player damage while Varo'then still lives.
         if (!_felDrainDone && attacker && attacker->IsControlledByPlayer())
         {
@@ -538,22 +520,27 @@ struct boss_mannoroth : public BossAI
                 if (varothen->IsAlive())
                 {
                     _playerDamage += damage;
-                    if (_playerDamage > CalculatePct(me->GetMaxHealth(), 10)) // tune - threshold for the sacrifice
+                    if (_playerDamage >= me->CountPctFromMaxHealth(10))
+                    {
+                        damage = 0;
                         TriggerFelDrain(varothen);
+                        return;
+                    }
                 }
             }
         }
 
-        if (!_stageThree && me->HealthBelowPctDamaged(20, damage))
-            StartStageThree();
-
-        // The killing blow: fire everything that needs a living caster before death lands.
         if (damage >= me->GetHealth())
         {
-            _defeated = true;
-            DoCastAOE(SPELL_MANNOROTH_ACHIEVEMENT_SPELL, true); // LFG credit + achievements 6118/6121/6070
-            DoCastSelf(SPELL_MANNOROTH_FINALE_ANIMKIT, true);   // death-throes cosmetic
+            // Illidan can land the final blow. The party still gets the kill.
+            me->LowerPlayerDamageReq(me->GetMaxHealth());
+            if (!me->GetLootRecipient())
+                if (Player* player = me->SelectNearestPlayer(150.0f))
+                    me->SetLootRecipient(player);
+            DoCastSelf(SPELL_MANNOROTH_FINALE_ANIMKIT, true);
         }
+        else if (_bladeEmbedded)
+            CheckPortalWaves(me->GetHealth() - damage);
     }
 
     void DoAction(int32 action) override
@@ -614,7 +601,7 @@ struct boss_mannoroth : public BossAI
                     --_debilitatorsAlive;
                 // Both flayers down -> Tyrande frees herself (her aura check
                 // notices), and the cycle re-arms until stage 3.
-                if (!_debilitatorsAlive && !_stageThree && me->IsInCombat())
+                if (!_debilitatorsAlive && !_bladeEmbedded && me->IsInCombat())
                     events.ScheduleEvent(EVENT_NETHER_PORTAL, 50s);
                 break;
             default:
@@ -641,12 +628,11 @@ struct boss_mannoroth : public BossAI
 
     void JustDied(Unit* /*killer*/) override
     {
-        _JustDied(); // boss state DONE (instance spawns the Minor Cache spawn group), summons cleaned up
+        _JustDied();
+        instance->DoUpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_BE_SPELL_TARGET, SPELL_MANNOROTH_ACHIEVEMENT_SPELL, 0, me);
+        instance->UpdateEncounterStateForSpellCast(SPELL_MANNOROTH_ACHIEVEMENT_SPELL, me);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_GIFT_OF_SARGERAS_PLAYERS);
-
-        // Keep the corpse lootable: no despawn, no portal-pull removal - the
-        // collapsing-portal exit cosmetic is deliberately skipped.
 
         if (Creature* illidan = GetIllidan())
             if (illidan->IsAIEnabled())
@@ -675,29 +661,14 @@ struct boss_mannoroth : public BossAI
             switch (eventId)
             {
                 case EVENT_FELBLADE:
-                    DoCastSelf(SPELL_FELBLADE);
-                    // Sniffed Felburn doublet ~2 s apart, only ever at Illidan
-                    scheduler.Schedule(2s, GROUP_ENCOUNTER, [this](TaskContext /*task*/)
-                    {
-                        if (Creature* illidan = GetIllidan())
-                            if (illidan->IsAlive())
-                                me->CastSpell(illidan, SPELL_FELBURN, true);
-                    });
-                    scheduler.Schedule(4s, GROUP_ENCOUNTER, [this](TaskContext /*task*/)
-                    {
-                        if (Creature* illidan = GetIllidan())
-                            if (illidan->IsAlive())
-                                me->CastSpell(illidan, SPELL_FELBURN, true);
-                    });
+                    DoCastSelf(SPELL_FELBLADE); // melee hits trigger Felburn
                     events.Repeat(17s, 18s + 500ms);
                     break;
                 case EVENT_FEL_FIRESTORM:
                     Talk(EMOTE_FEL_FIRESTORM);
                     DoCastSelf(SPELL_FEL_FIRESTORM); // 12 s channel; 300 ms ticks summon 55502
-                    ++_firestormCount;
-                    // DBM: 29 s cd, only two firestorms before the phase change,
-                    // then a ~30 s cycle again once the stage 3 portal is open.
-                    if (_firestormCount < 2 || _stageThree)
+                    // Pause after the second storm until the Nether Tear.
+                    if (_bladeEmbedded || ++_storms < 2)
                         events.Repeat(29s);
                     break;
                 case EVENT_NETHER_PORTAL:
@@ -786,8 +757,7 @@ private:
         Talk(SAY_MANNOROTH_BLADE);
         DoCastSelf(SPELL_EMBEDDED_BLADE_MANNOROTH, true); // marker aura; arc cycle scripted below
 
-        if (Creature* blade = me->SummonCreature(NPC_EMBEDDED_BLADE, me->GetPosition(), TEMPSUMMON_MANUAL_DESPAWN))
-            blade->EnterVehicle(me, 0); // seat 0 = the wound
+        me->SummonCreature(NPC_EMBEDDED_BLADE, me->GetPosition(), TEMPSUMMON_MANUAL_DESPAWN); // seat 0 = the wound
 
         scheduler.Schedule(5s, GROUP_ENCOUNTER, [this](TaskContext /*task*/)
         {
@@ -796,14 +766,14 @@ private:
                     illidan->AI()->Talk(SAY_ILLIDAN_SWORD_PIERCED);
         });
 
-        // Magistrike Arc: random player every 3.5 s; the victim strikes back
-        // for 1,000,000 and the blade pulses in lockstep (spell script below).
-        scheduler.Schedule(3s + 500ms, GROUP_ENCOUNTER, [this](TaskContext task)
-        {
-            if (Player* target = SelectRandomPlayer(me, 100.f))
-                me->CastSpell(target, SPELL_MAGISTRIKE_ARC, true);
-            task.Repeat(3s + 500ms);
-        });
+        events.CancelEvent(EVENT_NETHER_PORTAL);
+        events.CancelEvent(EVENT_SUMMON_DEBILITATORS);
+        CastNetherPortal(SPELL_NETHER_TEAR);
+        events.RescheduleEvent(EVENT_FEL_FIRESTORM, 29s);
+        if (Creature* illidan = GetIllidan())
+            if (illidan->IsAIEnabled())
+                illidan->AI()->Talk(EMOTE_ILLIDAN_PORTAL_OPENS);
+        CheckPortalWaves(me->GetHealth());
 
         // Fel Fire Nova pulses from the wound - Illidan's Waters of Eternity
         // zone is the -90% fire haven.
@@ -814,53 +784,56 @@ private:
         });
     }
 
-    void StartStageThree()
+    void CheckPortalWaves(uint32 health)
     {
-        if (_stageThree)
+        // Journal sections 4294-4297. A single large hit can cross several
+        // thresholds. Keep the earlier waves running until the infernal rain.
+        if (_wave < 1 && health <= me->CountPctFromMaxHealth(85))
+        {
+            _wave = 1;
+            scheduler.Schedule(1ms, GROUP_ENCOUNTER, [this](TaskContext task)
+            {
+                if (_stageThree)
+                    return;
+                if (_felhoundsAlive < MaxWaveAddsPerEntry)
+                    SummonPortalDemon(NPC_FELHOUND_WAVE, PortalWavePos);
+                task.Repeat(3s);
+            });
+        }
+
+        if (_wave < 2 && health <= me->CountPctFromMaxHealth(70))
+        {
+            _wave = 2;
+            Talk(EMOTE_FELGUARD_PORTAL);
+            scheduler.Schedule(1ms, GROUP_ENCOUNTER, [this](TaskContext task)
+            {
+                if (_stageThree)
+                    return;
+                if (_felguardsAlive < MaxWaveAddsPerEntry)
+                    SummonPortalDemon(NPC_FELGUARD_WAVE, PortalWavePos);
+                task.Repeat(4s);
+            });
+        }
+
+        if (_wave < 3 && health <= me->CountPctFromMaxHealth(60))
+        {
+            _wave = 3;
+            scheduler.Schedule(1ms, GROUP_ENCOUNTER, [this](TaskContext task)
+            {
+                if (_stageThree)
+                    return;
+                if (_devastatorsAlive < MaxDevastators)
+                    SummonPortalDemon(NPC_DOOMGUARD_DEVASTATOR, PortalWavePos);
+                task.Repeat(4s);
+            });
+        }
+
+        if (_stageThree || health > me->CountPctFromMaxHealth(50))
             return;
 
         _stageThree = true;
         Talk(SAY_MANNOROTH_STAGE_THREE);
-        events.CancelEvent(EVENT_NETHER_PORTAL);
-        events.CancelEvent(EVENT_SUMMON_DEBILITATORS);
-
-        scheduler.Schedule(6s, GROUP_ENCOUNTER, [this](TaskContext /*task*/)
-        {
-            CastNetherPortal(SPELL_NETHER_TEAR);
-        });
-
-        scheduler.Schedule(12s, GROUP_ENCOUNTER, [this](TaskContext /*task*/)
-        {
-            if (Creature* illidan = GetIllidan())
-                if (illidan->IsAIEnabled())
-                    illidan->AI()->Talk(EMOTE_ILLIDAN_PORTAL_OPENS);
-            // 105053/105057 are the era periodic-summon self auras; their
-            // summon triggers use unconditioned dest-entry targeting, so the
-            // waves are scheduled here instead.
-        });
-
-        scheduler.Schedule(14s, GROUP_ENCOUNTER, [this](TaskContext /*task*/)
-        {
-            Talk(EMOTE_FELGUARD_PORTAL);
-        });
-
-        // Felhound every 3 s, Felguard every 4 s (105053/105057 periods)
-        scheduler.Schedule(15s, GROUP_ENCOUNTER, [this](TaskContext task)
-        {
-            if (_felhoundsAlive < MaxWaveAddsPerEntry)
-                SummonPortalDemon(NPC_FELHOUND_WAVE, PortalWavePos);
-            task.Repeat(3s);
-        });
-        scheduler.Schedule(17s, GROUP_ENCOUNTER, [this](TaskContext task)
-        {
-            if (_felguardsAlive < MaxWaveAddsPerEntry)
-                SummonPortalDemon(NPC_FELGUARD_WAVE, PortalWavePos);
-            task.Repeat(4s);
-        });
-
-        // Fel Firestorm resumes (sniff: third cast at stage 3 +21 s)
-        events.CancelEvent(EVENT_FEL_FIRESTORM);
-        events.ScheduleEvent(EVENT_FEL_FIRESTORM, 21s);
+        events.RescheduleEvent(EVENT_FEL_FIRESTORM, 21s);
 
         if (Creature* illidan = GetIllidan())
             if (illidan->IsAIEnabled())
@@ -870,13 +843,13 @@ private:
             if (tyrande->IsAIEnabled())
                 tyrande->AI()->DoAction(ACTION_STAGE_THREE);
 
-        scheduler.Schedule(37s, GROUP_ENCOUNTER, [this](TaskContext /*task*/)
+        scheduler.Schedule(9s, GROUP_ENCOUNTER, [this](TaskContext /*task*/)
         {
             Talk(SAY_MANNOROTH_BURNING_EYES);
         });
 
         // Inferno! at +51 s: six missiles over ~3 s, an infernal on every impact
-        scheduler.Schedule(51s, GROUP_ENCOUNTER, [this](TaskContext /*task*/)
+        scheduler.Schedule(1ms, GROUP_ENCOUNTER, [this](TaskContext /*task*/)
         {
             me->CastSpell(me, SPELL_INFERNO_SELF, true);
             Talk(EMOTE_INFERNALS);
@@ -901,9 +874,7 @@ private:
     {
         if (Creature* varothen = GetVarothen())
         {
-            if (!varothen->IsAlive())
-                varothen->Respawn(true);
-            else if (varothen->IsInCombat() && varothen->IsAIEnabled())
+            if (varothen->IsAlive() && varothen->IsInCombat() && varothen->IsAIEnabled())
                 varothen->AI()->EnterEvadeMode(EVADE_REASON_OTHER);
         }
 
@@ -925,9 +896,9 @@ private:
     bool _bladeEmbedded;
     bool _swordDropped;
     bool _felDrainDone;
-    bool _defeated;
+    uint8 _wave = 0;
+    uint8 _storms = 0;
     bool _evading;
-    uint8 _firestormCount;
     uint8 _devastatorsAlive;
     uint8 _debilitatorsAlive;
     uint8 _felhoundsAlive;
@@ -944,7 +915,12 @@ struct boss_captain_varothen : public ScriptedAI
 
     void JustAppeared() override
     {
-        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_NOT_SELECTABLE);
+        if (_instance->GetBossState(BOSS_MANNOROTH_AND_VAROTHEN) == DONE)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
         SyncArmedState();
     }
 
@@ -952,6 +928,9 @@ struct boss_captain_varothen : public ScriptedAI
     {
         _events.Reset();
         _scheduler.CancelAll();
+        // Illidan waits within aggro range after a wipe. Only the party
+        // or an active Mannoroth encounter should start the next attempt.
+        me->SetImmuneToNPC(true);
         SyncArmedState();
     }
 
@@ -964,19 +943,15 @@ struct boss_captain_varothen : public ScriptedAI
 
     void MoveInLineOfSight(Unit* who) override
     {
-        if (_armed && !me->IsInCombat() && who->IsPlayer() && !who->ToPlayer()->IsGameMaster()
+        if (_armed && !me->IsInCombat() && who->IsPlayer() && who->IsAlive() && !who->ToPlayer()->IsGameMaster()
             && me->IsWithinDistInMap(who, VarothenPullRange) && me->IsValidAttackTarget(who))
-        {
             AttackStart(who);
-            return;
-        }
-
-        ScriptedAI::MoveInLineOfSight(who);
     }
 
     void JustEngagedWith(Unit* who) override
     {
         ScriptedAI::JustEngagedWith(who);
+        me->SetImmuneToNPC(false);
         _armed = true;
         Talk(SAY_VAROTHEN_AGGRO);
         _instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 2);
@@ -1088,6 +1063,15 @@ struct npc_woe_illidan_finale : public ScriptedAI
         DoCastSelf(SPELL_DEMONIC_SIGHT, true); // 90% dodge - he holds Mannoroth all fight
         me->SetReactState(REACT_PASSIVE);
 
+        if (_instance->GetBossState(BOSS_MANNOROTH_AND_VAROTHEN) == DONE)
+        {
+            _introTriggered = true;
+            Position const turnIn = { 3349.5f, -5740.0f, 15.3f, 0.4f };
+            me->NearTeleportTo(turnIn);
+            me->SetHomePosition(turnIn);
+            return;
+        }
+
         // Rejoin a completed intro after a mid-run respawn or grid reload.
         _scheduler.Schedule(2s, [this](TaskContext /*task*/)
         {
@@ -1136,7 +1120,7 @@ struct npc_woe_illidan_finale : public ScriptedAI
                 FastForwardIntro();
                 break;
             case ACTION_STAGE_THREE:
-                _scheduler.Schedule(16s, [this](TaskContext /*task*/)
+                _scheduler.Schedule(16s, GROUP_TANK_LOCK, [this](TaskContext /*task*/)
                 {
                     Talk(SAY_ILLIDAN_STILL_CONNECTED);
                     // Gift of Sargeras - era mechanic absent from the modern sniff
@@ -1147,6 +1131,8 @@ struct npc_woe_illidan_finale : public ScriptedAI
             case ACTION_MANNOROTH_DEAD:
                 _scheduler.CancelGroup(GROUP_TANK_LOCK);
                 _scheduler.CancelGroup(GROUP_WATERS);
+                me->RemoveAurasDueToSpell(SPELL_WATERS_OF_ETERNITY);
+                _instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WATERS_OF_ETERNITY_ZONE);
                 me->RemoveAurasDueToSpell(SPELL_GIFT_OF_SARGERAS_ILLIDAN);
                 me->AttackStop();
                 me->SetReactState(REACT_PASSIVE);
@@ -1250,12 +1236,6 @@ private:
         _scheduler.Schedule(23s, GROUP_INTRO, [this](TaskContext /*task*/) { TalkAlly(GetTyrande(), SAY_TYRANDE_INTRO_1); });
         _scheduler.Schedule(29s, GROUP_INTRO, [this](TaskContext /*task*/) { Talk(SAY_ILLIDAN_INTRO_3); });
         _scheduler.Schedule(34s, GROUP_INTRO, [this](TaskContext /*task*/) { TalkAlly(GetTyrande(), SAY_TYRANDE_INTRO_2); });
-        _scheduler.Schedule(39s, GROUP_INTRO, [this](TaskContext /*task*/)
-        {
-            if (Creature* tyrande = GetTyrande())
-                if (tyrande->IsAIEnabled())
-                    tyrande->AI()->DoAction(ACTION_START_BLESSING);
-        });
         _scheduler.Schedule(41s, GROUP_INTRO, [this](TaskContext /*task*/) { BeginRoadLeg(0); });
     }
 
@@ -1339,26 +1319,47 @@ private:
             Talk(SAY_ILLIDAN_VIAL_PEOPLE);
             Talk(EMOTE_ILLIDAN_WATERS);
             StartWaters();
+
+            if (Creature* abyssal = me->FindNearestCreature(NPC_ABYSSAL_DOOMBRINGER, 80.0f))
+            {
+                abyssal->SetImmuneToNPC(false);
+                abyssal->SetImmuneToPC(false);
+                abyssal->GetThreatManager().AddThreat(me, 10000.0f);
+                abyssal->AI()->AttackStart(me);
+                abyssal->AI()->DoZoneInCombat();
+            }
         });
         _scheduler.Schedule(25s, GROUP_INTRO, [this](TaskContext /*task*/) { Talk(SAY_ILLIDAN_VIAL_POWER); });
 
-        // Mannoroth notices - Varo'then raises the highguard.
-        _scheduler.Schedule(38s, GROUP_INTRO, [this](TaskContext /*task*/)
+        // Wait for the party to finish the Doombringer before calling the riders.
+        _scheduler.Schedule(38s, GROUP_INTRO, [this](TaskContext task)
         {
-            if (Creature* mannoroth = GetMannoroth())
-                if (mannoroth->IsAIEnabled())
-                    mannoroth->AI()->Talk(SAY_MANNOROTH_INTRO);
+            if (me->FindNearestCreature(NPC_ABYSSAL_DOOMBRINGER, 100.0f))
+            {
+                task.Repeat(2s);
+                return;
+            }
+
+            CallHighguard();
         });
-        _scheduler.Schedule(44s, GROUP_INTRO, [this](TaskContext /*task*/)
+    }
+
+    void CallHighguard()
+    {
+        if (Creature* mannoroth = GetMannoroth())
+            if (mannoroth->IsAIEnabled())
+                mannoroth->AI()->Talk(SAY_MANNOROTH_INTRO);
+
+        _scheduler.Schedule(6s, GROUP_INTRO, [this](TaskContext /*task*/)
         {
             TalkAlly(GetVarothen(), SAY_VAROTHEN_HIGHGUARD);
             StartHighguardWave();
         });
-        _scheduler.Schedule(65s, GROUP_INTRO, [this](TaskContext /*task*/) { TalkAlly(GetTyrande(), SAY_TYRANDE_MIRROR); });
-        _scheduler.Schedule(69s, GROUP_INTRO, [this](TaskContext /*task*/) { Talk(SAY_ILLIDAN_MIRROR_HINT); });
+        _scheduler.Schedule(27s, GROUP_INTRO, [this](TaskContext /*task*/) { TalkAlly(GetTyrande(), SAY_TYRANDE_MIRROR); });
+        _scheduler.Schedule(31s, GROUP_INTRO, [this](TaskContext /*task*/) { Talk(SAY_ILLIDAN_MIRROR_HINT); });
 
         // Advance once the two Highguard Elites are down (2 min hard timeout).
-        _scheduler.Schedule(50s, GROUP_INTRO, [this](TaskContext task)
+        _scheduler.Schedule(12s, GROUP_INTRO, [this](TaskContext task)
         {
             bool highguardAlive = me->FindNearestCreature(NPC_HIGHGUARD_ELITE, 150.f) != nullptr;
             if (highguardAlive && task.GetRepeatCounter() < 24)
@@ -1366,6 +1367,10 @@ private:
                 task.Repeat(5s);
                 return;
             }
+            std::list<Creature*> mirrors;
+            me->GetCreatureListWithEntryInGrid(mirrors, NPC_SHADOWBAT_MIRROR, 150.0f);
+            for (Creature* mirror : mirrors)
+                mirror->DespawnOrUnsummon();
             BeginRoadLeg(3);
         });
     }
@@ -1383,20 +1388,22 @@ private:
         {
             if (!me->HasAura(SPELL_WATERS_OF_ETERNITY))
                 DoCastSelf(SPELL_WATERS_OF_ETERNITY, true);
-            DoCastAOE(SPELL_WATERS_OF_ETERNITY_ZONE, true);
             task.Repeat(500ms);
         });
     }
 
     void StartHighguardWave()
     {
-        // The two Highguard Elites + Shadowbat vehicles are DB spawns beside
-        // Varo'then; kick them at the party with the Displacement mirror trick.
+        // Each shadowbat brings one rider into combat.
         std::list<Creature*> wave;
         me->GetCreatureListWithEntryInGrid(wave, NPC_HIGHGUARD_ELITE, 250.f);
 
         std::list<Creature*> bats;
         me->GetCreatureListWithEntryInGrid(bats, NPC_SHADOWBAT_VEHICLE, 250.f);
+        for (Creature* bat : bats)
+            if (bat->IsAlive())
+                if (Creature* rider = bat->SummonCreature(NPC_HIGHGUARD_ELITE, bat->GetPosition(), TEMPSUMMON_DEAD_DESPAWN))
+                    wave.push_back(rider);
         wave.splice(wave.end(), bats);
 
         for (Creature* guard : wave)
@@ -1405,9 +1412,11 @@ private:
                 continue;
 
             guard->SetImmuneToPC(false);
+            guard->SetImmuneToNPC(false);
 
             if (guard->GetEntry() == NPC_SHADOWBAT_VEHICLE)
             {
+                guard->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
                 guard->CastSpell(guard, SPELL_DISPLACEMENT, true);
                 // Mirror images: two decoy bats per vehicle
                 for (uint8 i = 0; i < 2; ++i)
@@ -1416,8 +1425,7 @@ private:
                     if (Creature* mirror = guard->SummonCreature(NPC_SHADOWBAT_MIRROR, mirrorPos, TEMPSUMMON_TIMED_DESPAWN, 2min))
                     {
                         mirror->CastSpell(mirror, SPELL_SHADOWBAT_COSMETIC, true);
-                        if (mirror->IsAIEnabled())
-                            mirror->AI()->DoZoneInCombat();
+                        mirror->SetReactState(REACT_PASSIVE);
                     }
                 }
             }
@@ -1467,8 +1475,6 @@ private:
         {
             tyrande->NearTeleportTo(TyrandeStagingPos);
             tyrande->SetHomePosition(TyrandeStagingPos);
-            if (tyrande->IsAIEnabled())
-                tyrande->AI()->DoAction(ACTION_START_BLESSING);
         }
         if (Creature* malfurion = GetMalfurion())
         {
@@ -1498,7 +1504,7 @@ private:
         if (!mannoroth)
             return;
 
-        me->SetReactState(REACT_PASSIVE);
+        me->SetReactState(REACT_AGGRESSIVE);
         AttackStart(mannoroth);
         StartWaters();
 
@@ -1547,7 +1553,7 @@ private:
 
 struct npc_woe_tyrande : public ScriptedAI
 {
-    npc_woe_tyrande(Creature* creature) : ScriptedAI(creature), _blessingActive(false), _flayed(false), _collapsed(false)
+    npc_woe_tyrande(Creature* creature) : ScriptedAI(creature), _flayed(false), _collapsed(false)
     {
         _instance = creature->GetInstanceScript();
     }
@@ -1555,23 +1561,12 @@ struct npc_woe_tyrande : public ScriptedAI
     void JustAppeared() override
     {
         me->SetReactState(REACT_PASSIVE);
-
-        _scheduler.Schedule(2s + 500ms, [this](TaskContext /*task*/)
-        {
-            // Mid-run respawn/reload after the RP already happened
-            if (Creature* mannoroth = GetMannoroth())
-                if (mannoroth->IsAIEnabled() && mannoroth->AI()->GetData(DATA_INTRO_STATE) == INTRO_DONE)
-                    DoAction(ACTION_START_BLESSING);
-        });
     }
 
     void DoAction(int32 action) override
     {
         switch (action)
         {
-            case ACTION_START_BLESSING:
-                StartBlessing();
-                break;
             case ACTION_ENGAGE:
                 StartLane();
                 break;
@@ -1607,30 +1602,17 @@ private:
     Creature* GetIllidan() const { return GetActor(me, _instance, DATA_ILLIDAN_FINALE, NPC_ILLIDAN_FINALE); }
     Creature* GetMalfurion() const { return GetActor(me, _instance, DATA_MALFURION, NPC_MALFURION); }
 
-    void StartBlessing()
+    void StopBlessing()
     {
-        DoCastSelf(SPELL_BLESSING_OF_ELUNE, true); // native 1 s pulse of 103918
-
-        if (_blessingActive)
-            return;
-
-        _blessingActive = true;
-        // Scripted 1 s pulse alongside the native one - the party must never
-        // drop the Elune's Wrath proc for the whole area.
-        _scheduler.Schedule(1s, GROUP_BLESSING, [this](TaskContext task)
-        {
-            if (!me->HasAura(SPELL_BLESSING_OF_ELUNE))
-                DoCastSelf(SPELL_BLESSING_OF_ELUNE, true);
-            DoCastAOE(SPELL_BLESSING_OF_ELUNE_PLAYERS, true);
-            task.Repeat(1s);
-        });
+        me->RemoveAurasDueToSpell(SPELL_BLESSING_OF_ELUNE);
+        _instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BLESSING_OF_ELUNE_PLAYERS);
     }
 
     void StartLane()
     {
         _collapsed = false;
         _flayed = false;
-        StartBlessing();
+        StopBlessing();
 
         _scheduler.Schedule(13s, GROUP_LANE, [this](TaskContext /*task*/)
         {
@@ -1665,12 +1647,14 @@ private:
             if (flayedNow && !_flayed)
             {
                 _flayed = true;
+                DoCastSelf(SPELL_BLESSING_OF_ELUNE, true);
                 Talk(SAY_TYRANDE_FLAYED);
                 Talk(EMOTE_TYRANDE_OVERWHELMED);
             }
             else if (!flayedNow && _flayed)
             {
                 _flayed = false;
+                StopBlessing();
                 Talk(EMOTE_TYRANDE_HOLDS_OWN);
                 Talk(SAY_TYRANDE_HOLD_THEM);
                 DoCastAOE(SPELL_LUNAR_SHOT_AOE, true);
@@ -1692,38 +1676,37 @@ private:
 
     void StartStageThree()
     {
-        // She keeps shooting until the quiver runs dry (sniff: +26 s), then
-        // Elune takes over.
-        _scheduler.Schedule(26s, GROUP_WRATH, [this](TaskContext /*task*/)
+        // The infernal rain exhausts her arrows.
+        _scheduler.Schedule(1s, GROUP_WRATH, [this](TaskContext /*task*/)
         {
             _scheduler.CancelGroup(GROUP_LANE);
+            StopBlessing();
             Talk(SAY_TYRANDE_OUT_OF_ARROWS);
             DoCastSelf(SPELL_HAND_OF_ELUNE); // 6 s cast, periodic 3 s -> 105073
         });
 
-        _scheduler.Schedule(33s, GROUP_WRATH, [this](TaskContext /*task*/)
+        _scheduler.Schedule(7s, GROUP_WRATH, [this](TaskContext /*task*/)
         {
             Talk(EMOTE_TYRANDE_IMBUED);
         });
 
         // Wrath of Elune obliterates the live portal waves every 3 s.
-        _scheduler.Schedule(34s, GROUP_WRATH, [this](TaskContext task)
+        _scheduler.Schedule(8s, GROUP_WRATH, [this](TaskContext task)
         {
             DoCastAOE(SPELL_WRATH_OF_ELUNE, true);
             KillWaveAdds(me, { NPC_DOOMGUARD_DEVASTATOR, NPC_FELHOUND_WAVE, NPC_FELGUARD_WAVE, NPC_INFERNAL });
-            if (task.GetRepeatCounter() < 7)
+            if (task.GetRepeatCounter() < 1)
                 task.Repeat(3s);
         });
 
-        // +57 s: the final wrath takes the infernal rain with it, then she collapses.
-        _scheduler.Schedule(57s, GROUP_WRATH, [this](TaskContext /*task*/)
+        _scheduler.Schedule(13s, GROUP_WRATH, [this](TaskContext /*task*/)
         {
             _scheduler.CancelGroup(GROUP_WRATH);
             DoCastAOE(SPELL_WRATH_OF_ELUNE_FINAL, true);
             KillWaveAdds(me, { NPC_DOOMGUARD_DEVASTATOR, NPC_FELHOUND_WAVE, NPC_FELGUARD_WAVE, NPC_INFERNAL });
             Talk(SAY_TYRANDE_TOO_MANY);
 
-            _scheduler.Schedule(2s, GROUP_FINALE, [this](TaskContext /*task*/)
+            _scheduler.Schedule(2s, GROUP_WRATH, [this](TaskContext /*task*/)
             {
                 Talk(EMOTE_TYRANDE_COLLAPSES);
                 me->RemoveAurasDueToSpell(SPELL_HAND_OF_ELUNE);
@@ -1737,8 +1720,7 @@ private:
     {
         _scheduler.CancelGroup(GROUP_LANE);
         _scheduler.CancelGroup(GROUP_WRATH);
-        _scheduler.CancelGroup(GROUP_BLESSING);
-        _blessingActive = false;
+        StopBlessing();
 
         Talk(SAY_TYRANDE_VICTORY);
 
@@ -1836,12 +1818,11 @@ private:
         me->GetMotionMaster()->Clear();
         me->NearTeleportTo(TyrandeStagingPos);
         me->SetHomePosition(TyrandeStagingPos);
-        StartBlessing();
+        StopBlessing();
     }
 
     InstanceScript* _instance;
     TaskScheduler _scheduler;
-    bool _blessingActive;
     bool _flayed;
     bool _collapsed;
 };
@@ -1883,7 +1864,7 @@ struct npc_varothens_magical_blade : public PassiveAI
 
     void OnSpellClick(Unit* clicker, bool& result) override
     {
-        if (!result || _clicked)
+        if (!result || _clicked || !clicker->IsPlayer() || !clicker->IsAlive())
             return;
 
         Creature* mannoroth = GetActor(me, _instance, BOSS_MANNOROTH_AND_VAROTHEN, NPC_MANNOROTH);
@@ -1893,10 +1874,7 @@ struct npc_varothens_magical_blade : public PassiveAI
         _clicked = true;
         me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
 
-        // 104818 hurls the blade (missile -> 104817); the embed itself is
-        // driven directly so a whiffed spell cannot strand the encounter.
-        clicker->CastSpell(mannoroth, SPELL_MAGICAL_BLADE_PICKUP, true);
-
+        // The spellclick row already launches 104818. Only embed it once.
         if (mannoroth->IsAIEnabled())
             mannoroth->AI()->DoAction(ACTION_BLADE_EMBEDDED);
 
@@ -2122,7 +2100,7 @@ class spell_woe_blessing_of_elune : public AuraScript
     }
 };
 
-// 105524 - Magistrike Arc: the random victim arcs 105523 (1,000,000) back into
+// 105524 - Magistrike Arc. The attacker arcs 105523 (1,000,000) back into
 // Mannoroth and the Embedded Blade pulses 104822 in lockstep. Both force-casts
 // are resolved here deterministically (their NEARBY_ENTRY targeting is left
 // unconditioned on purpose - the defaults are prevented).

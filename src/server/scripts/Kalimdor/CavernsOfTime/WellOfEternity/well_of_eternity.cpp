@@ -456,6 +456,66 @@ struct npc_woe_legion_demon_door_guard : public ScriptedAI
     }
 };
 
+// The sentries stay at their posts. Only exposed players crossing their
+// line are caught, even if other group members are fighting a portal pack.
+struct npc_woe_guardian_demon : public ScriptedAI
+{
+    npc_woe_guardian_demon(Creature* creature) : ScriptedAI(creature)
+    {
+        me->SetReactState(REACT_PASSIVE);
+        SetCombatMovement(false);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (_timer > diff)
+        {
+            _timer -= diff;
+            return;
+        }
+
+        _timer = 500;
+        if (!me->IsVisible() || me->GetInstanceScript()->GetData(DATA_PORTALS_SHUT_DOWN) >= 3)
+            return;
+
+        for (auto const& ref : me->GetMap()->GetPlayers())
+            if (Player* player = ref.GetSource())
+                if (Exposed(me, player))
+                {
+                    DoCastAOE(102561);
+                    _timer = 5500;
+                    return;
+                }
+    }
+
+    static bool Exposed(Unit* sentry, Player* player)
+    {
+        return player && player->IsAlive() && !player->IsGameMaster() && !player->HasAura(SPELL_SHADOW_WALK)
+            && !player->HasAura(102561) && sentry->GetExactDist(player) < 12.0f && sentry->IsWithinLOSInMap(player);
+    }
+
+private:
+    uint32 _timer = 500;
+};
+
+// The DBC area covers the entire courtyard. Filter the initial knockback
+// and both aura effects before the periodic damage is triggered.
+class spell_woe_demon_grip : public SpellScript
+{
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        targets.remove_if([this](WorldObject* target)
+        {
+            return !npc_woe_guardian_demon::Exposed(GetCaster(), target->ToPlayer());
+        });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_woe_demon_grip::FilterTargets, EFFECT_ALL, TARGET_UNIT_DEST_AREA_ENEMY);
+    }
+};
+
 /*######
 ## npc_woe_legion_demon_marching - endless palace reinforcements (54500)
 ######*/
@@ -906,6 +966,8 @@ void AddSC_well_of_eternity()
     RegisterWellOfEternityCreatureAI(npc_woe_illidan_gauntlet);
     RegisterWellOfEternityCreatureAI(npc_woe_legion_demon_door_guard);
     RegisterWellOfEternityCreatureAI(npc_woe_legion_demon_marching);
+    RegisterWellOfEternityCreatureAI(npc_woe_guardian_demon);
+    RegisterSpellScript(spell_woe_demon_grip);
     RegisterWellOfEternityCreatureAI(npc_woe_bronze_drake);
     RegisterWellOfEternityCreatureAI(npc_woe_legion_army_doomguard);
     RegisterGameObjectAI(go_woe_portal_energy_focus);
