@@ -200,8 +200,12 @@ struct boss_archbishop_benedictus : public BossAI
     void JustAppeared() override
     {
         if (instance->GetBossState(DATA_ARCHBISHOP_BENEDICTUS) == DONE)
+        {
+            me->SetVisible(false);
             return;
-        // Reload after the reveal already played out: stand hostile at the anchor.
+        }
+
+        // On a reload, start the confrontation as the party enters the chamber.
         if (instance->GetData(DATA_ESCORT_STAGE) >= STAGE_BENEDICTUS_READY)
             _metParty = true;
     }
@@ -556,8 +560,10 @@ struct npc_hot_thrall_epilogue : public ScriptedAI
 
     void OpenPortal()
     {
+        // An owned goober with zero respawn time is deleted on its first use.
         if (!me->FindNearestGameObject(GO_TELEPORTER, 25.0f))
-            me->SummonGameObject(GO_TELEPORTER, { 3564.0f, 266.0f, -115.97f, 2.9f }, QuaternionData::fromEulerAnglesZYX(2.9f, 0.0f, 0.0f), 0);
+            me->SummonGameObject(GO_TELEPORTER, { 3564.0f, 266.0f, -115.97f, 2.9f },
+                QuaternionData::fromEulerAnglesZYX(2.9f, 0.0f, 0.0f), 0, GO_SUMMON_TIMED_DESPAWN);
     }
 
     void SetData(uint32 type, uint32 /*value*/) override
