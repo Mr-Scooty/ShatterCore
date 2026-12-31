@@ -491,49 +491,72 @@ enum Exodus
     POINT_CRASH_SITE             = 1
 };
 
-// Routes follow the local 654 navigation mesh and terrain heights.
+// Follow the upper road on map 654. The bridge uses the deck height, not the terrain below.
 Position const StagecoachStart = { -1676.6f, 2510.8f, 98.1f, 4.08f };
+Position const StagecoachLanding = { -2219.0f, 1811.0f, 11.85f, 3.56f }; // Facing Prince Liam
 Position const StagecoachPath[] =
 {
-    { -1680.27f, 2504.27f, 97.79f },
-    { -1685.33f, 2496.00f, 96.46f },
-    { -1703.11f, 2460.44f, 83.22f },
-    { -1706.67f, 2453.33f, 81.88f },
-    { -1704.00f, 2433.87f, 76.08f },
-    { -1714.29f, 2414.78f, 67.33f },
-    { -1721.14f, 2402.06f, 63.00f },
-    { -1728.00f, 2389.33f, 60.61f },
-    { -1730.71f, 2382.22f, 60.37f },
-    { -1736.13f, 2368.00f, 62.06f },
-    { -1760.53f, 2304.00f, 75.62f },
-    { -1770.67f, 2282.67f, 80.04f },
-    { -1808.00f, 2245.33f, 89.04f },
-    { -1856.00f, 2197.33f, 89.32f },
-    { -1881.01f, 2102.75f, 89.27f },
-    { -1880.53f, 2083.47f, 89.48f },
-    { -1880.80f, 2064.00f, 89.32f },
-    { -1890.13f, 1991.73f, 89.33f },
-    { -1889.64f, 1984.13f, 89.18f },
-    { -1888.67f, 1968.93f, 89.18f },
-    { -1887.20f, 1934.58f, 89.78f },
-    { -1887.20f, 1928.80f, 88.56f },
-    { -1895.47f, 1920.53f, 89.47f },
-    { -1900.53f, 1916.80f, 89.22f },
-    { -1907.47f, 1909.33f, 89.28f },
-    { -2002.34f, 1905.94f, 88.94f },
-    { -2026.06f, 1905.09f, 85.83f },
-    { -2041.87f, 1904.53f, 80.85f },
-    { -2069.33f, 1898.67f, 69.02f },
-    { -2112.00f, 1870.67f, 43.16f },
-    { -2123.38f, 1865.51f, 38.68f },
-    { -2124.80f, 1862.93f, 36.61f },
-    { -2120.53f, 1858.67f, 36.87f },
-    { -2125.07f, 1841.60f, 30.65f },
-    { -2133.33f, 1834.67f, 26.76f },
-    { -2153.87f, 1820.53f, 18.11f },
-    { -2169.76f, 1820.53f, 14.66f },
-    { -2185.65f, 1820.53f, 12.99f },
-    { -2201.05f, 1819.75f, 12.10f },
+    // Leave Greymane Manor and follow the upper road.
+    { -1682.0f, 2502.0f, 97.62f },
+    { -1686.0f, 2495.0f, 96.09f },
+    { -1696.0f, 2475.0f, 88.58f },
+    { -1702.0f, 2461.0f, 83.52f },
+    { -1703.0f, 2453.0f, 81.53f },
+    { -1702.0f, 2445.0f, 79.63f },
+    { -1700.0f, 2437.0f, 77.57f },
+    { -1704.0f, 2425.0f, 73.0f },
+    { -1711.0f, 2413.0f, 67.41f },
+    { -1719.0f, 2401.0f, 63.02f },
+    { -1726.0f, 2388.0f, 60.54f },
+    { -1730.0f, 2380.0f, 60.38f },
+    { -1734.0f, 2369.0f, 61.81f },
+    { -1747.0f, 2334.0f, 69.03f },
+    { -1752.0f, 2320.0f, 71.61f },
+    { -1759.0f, 2303.0f, 75.56f },
+    { -1770.0f, 2283.0f, 79.92f },
+    { -1777.0f, 2274.0f, 81.85f },
+    { -1797.0f, 2255.0f, 86.99f },
+    { -1808.0f, 2245.0f, 89.06f },
+    { -1845.0f, 2209.0f, 89.32f },
+    { -1856.0f, 2197.0f, 89.32f },
+    { -1863.0f, 2176.0f, 89.32f },
+    { -1871.0f, 2144.0f, 89.32f },
+    // King's Gate and the turn onto the bridge.
+    { -1875.0f, 2108.0f, 89.32f },
+    { -1875.0f, 2084.0f, 89.32f },
+    { -1877.0f, 2066.0f, 89.32f },
+    { -1881.0f, 2054.0f, 89.32f },
+    { -1885.0f, 2030.0f, 89.32f },
+    { -1885.0f, 2010.0f, 89.32f },
+    { -1880.0f, 1982.0f, 89.32f },
+    { -1880.0f, 1950.0f, 89.16f },
+    { -1882.0f, 1928.0f, 89.13f },
+    { -1884.0f, 1918.0f, 89.14f },
+    { -1888.0f, 1911.0f, 89.15f },
+    { -1893.0f, 1906.0f, 89.15f },
+    { -1899.0f, 1904.0f, 89.15f },
+    { -1908.0f, 1903.0f, 89.28f },
+    { -1952.0f, 1903.0f, 89.28f },
+    { -1999.0f, 1903.0f, 89.28f },
+    // Descend past the ogres to the crash site.
+    { -2015.0f, 1905.0f, 87.66f },
+    { -2026.0f, 1907.0f, 85.85f },
+    { -2042.0f, 1908.0f, 81.13f },
+    { -2056.0f, 1905.0f, 75.91f },
+    { -2069.0f, 1898.0f, 69.0f },
+    { -2086.0f, 1887.0f, 58.43f },
+    { -2099.0f, 1878.50f, 50.34f },
+    { -2112.0f, 1869.0f, 42.70f },
+    { -2117.0f, 1863.0f, 39.34f },
+    { -2120.0f, 1856.0f, 36.25f },
+    { -2122.0f, 1844.0f, 32.46f },
+    { -2127.0f, 1837.0f, 29.22f },
+    { -2138.0f, 1828.0f, 23.88f },
+    { -2154.0f, 1818.0f, 17.75f },
+    { -2167.0f, 1816.0f, 14.78f },
+    { -2178.0f, 1814.0f, 12.61f },
+    { -2191.0f, 1814.0f, 12.42f },
+    { -2206.0f, 1816.0f, 12.09f },
     { -2223.40f, 1817.40f, 12.49f }
 };
 
@@ -573,10 +596,11 @@ struct npc_gilneas_stagecoach : public VehicleAI
 
     void MovementInform(uint32 type, uint32 pointId) override
     {
-        if (type == EFFECT_MOTION_TYPE && pointId == POINT_CRASH_SITE)
+        if (type == EFFECT_MOTION_TYPE && pointId == POINT_CRASH_SITE && me->IsWithinDist3d(&StagecoachLanding, 10.0f))
         {
             if (Player* player = ObjectAccessor::GetPlayer(*me, _owner))
-                player->CastSpell(player, SPELL_FADE_TO_BLACK, true);
+                if (player->GetVehicleBase() && player->GetVehicleBase()->GetGUID() == _carriage)
+                    player->CastSpell(player, SPELL_FADE_TO_BLACK, true);
             _events.ScheduleEvent(EVENT_EXIT_CARRIAGE, 1s);
         }
     }
@@ -593,7 +617,13 @@ struct npc_gilneas_stagecoach : public VehicleAI
                 player->GetQuestStatus(QUEST_EXODUS) != QUEST_STATUS_COMPLETE || eventId == EVENT_EXIT_CARRIAGE)
             {
                 if (player && carriage && player->GetVehicleBase() == carriage)
+                {
                     player->ExitVehicle();
+                    // Replace the exit spline from the nested vehicle during the
+                    // fade. The teleport acknowledgement resets the fall origin.
+                    if (eventId == EVENT_EXIT_CARRIAGE && player->IsAlive() && player->GetQuestStatus(QUEST_EXODUS) == QUEST_STATUS_COMPLETE)
+                        player->NearTeleportTo(StagecoachLanding);
+                }
                 _passengers.DespawnAll();
                 me->DespawnOrUnsummon();
                 return;
