@@ -519,6 +519,7 @@ private:
         if (_phase != PHASE_HIDE)
             return;
 
+        _phase = PHASE_COMBAT;
         scheduler.CancelGroup(TASK_GROUP_HIDE);
         instance->SetData(DATA_PLAYER_CAUGHT_BY_EYE, 1); // voids Lazy Eye for this attempt
 
@@ -530,7 +531,12 @@ private:
         Player* prey = ObjectAccessor::GetPlayer(*me, _preyGuid);
         if (prey)
         {
-            DoCast(prey, SPELL_EASY_PREY, true);
+            // Both Easy Prey effects target the caster. Reveal Peroth'arn
+            // before the detected player fixes his attention on them.
+            prey->CastSpell(me, SPELL_ATTACK_ME_PEROTHARN, true);
+            // Own the single 105761 marker so a reset removes it with the eyes.
+            me->SummonCreature(NPC_EASY_PREY_STALKER, prey->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 8s);
+            prey->CastSpell(prey, SPELL_EASY_PREY, true);
             me->GetMotionMaster()->MoveJump(prey->GetPosition(), 25.f, 10.f);
         }
 
@@ -586,6 +592,7 @@ private:
 
     void StripPlayerAuras()
     {
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_EASY_PREY);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_FEL_FIREBALL_AGGRO);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_FEL_ADDLED);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SHADOW_WALK);
@@ -653,7 +660,6 @@ struct npc_eye_of_perotharn : public ScriptedAI
             return;
 
         _spotted = true;
-        player->CastSpell(perotharn, SPELL_ATTACK_ME_PEROTHARN, true);
         DoCastSelf(SPELL_FEL_FIREBALL_EXPLODE, true);
 
         if (perotharn->IsAIEnabled())
