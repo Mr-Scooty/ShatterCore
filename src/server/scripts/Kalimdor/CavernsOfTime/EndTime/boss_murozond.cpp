@@ -65,7 +65,6 @@ enum Spells
     SPELL_CLONE_MASTER_HEALTH                   = 102571,
     SPELL_COPY_OFFHAND_WEAPON                   = 45206,
     SPELL_COPY_WEAPON                           = 41055,
-    SPELL_TELEPORT_TO_TARGET                    = 102818,
     SPELL_MARK_MASTER_AS_SUMMONED               = 80927, // Todo: research
     SPELL_MARK_MASTER_AS_DESUMMONED             = 80929, // Todo: research and when exactly to use.
     SPELL_TEMPORAL_DISPLACEMENT                 = 80354,
@@ -283,7 +282,7 @@ struct boss_murozond : public BossAI
         switch (action)
         {
             case ACTION_REWIND_TIME: // This whole action is triggered by a serverside spell so we have creative freedom here.
-                if (_rewindTimeCount >= DistortionBombIntervals.size())
+                if (_defeated || !IsEngaged() || _rewindTimeCount >= DistortionBombIntervals.size())
                     break;
 
                 Talk(SAY_REWIND_TIME + _rewindTimeCount);
@@ -310,7 +309,10 @@ struct boss_murozond : public BossAI
                         if (player->HasAura(SPELL_SANDS_OF_THE_HOURGLASS))
                         {
                             if (player->isDead())
-                                player->ResurrectPlayer(100.f);
+                            {
+                                player->ResurrectPlayer(1.0f);
+                                player->SpawnCorpseBones();
+                            }
 
                             auto snapshotItr = _playerSnapshots.find(player->GetGUID());
                             if (snapshotItr != _playerSnapshots.end())
@@ -372,7 +374,8 @@ struct boss_murozond : public BossAI
                 me->CancelSpellMissiles(SPELL_DISTORTION_BOMB_2, true);
                 me->RemoveAllDynObjects();
                 DoCastSelf(SPELL_FADING);
-                DoCastAOE(SPELL_ACHIEVEMENT_CREDIT);
+                DoCastAOE(SPELL_ACHIEVEMENT_CREDIT, true);
+                me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
                 Talk(SAY_DEATH);
 
                 if (GameObject* hourglass = instance->GetGameObject(DATA_HOURGLASS_OF_TIME))
@@ -432,6 +435,7 @@ struct boss_murozond : public BossAI
                         hourglass->RemoveFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
                     break;
                 case EVENT_REENGAGE_PLAYERS:
+                    DoZoneInCombat();
                     me->SetReactState(REACT_AGGRESSIVE);
                     // DBM restarts blast at 12 s / breath at 22 s from the Rewind Time aura,
                     // which lands 7 s before this re-engage.
@@ -548,7 +552,9 @@ struct npc_murozond_mirror_image : public NullCreatureAI
                     break;
                 case EVENT_TELEPORT_SUMMONER:
                     if (Unit* summoner = _summon->GetSummoner())
-                        summoner->CastSpell(me, SPELL_TELEPORT_TO_TARGET);
+                        // The generic teleport spell can drop combat when the mirror's
+                        // destination has no map id. Keep the encounter and pets intact.
+                        summoner->NearTeleportTo(me->GetPosition(), true);
                     break;
                 default:
                     break;

@@ -22,6 +22,8 @@
 #include "CreatureAI.h"
 #include "InstanceScript.h"
 #include "Map.h"
+#include "MapRefManager.h"
+#include "Player.h"
 #include "ScriptMgr.h"
 #include "TemporarySummon.h"
 
@@ -44,7 +46,8 @@ ObjectData const creatureData[] =
 
 ObjectData const gameobjectData[] =
 {
-    { GO_HOURGLASS_OF_TIME, DATA_HOURGLASS_OF_TIME } // END
+    { GO_HOURGLASS_OF_TIME, DATA_HOURGLASS_OF_TIME },
+    { 0,                    0                      } // END
 };
 
 DoorData const doorData[] =
@@ -81,6 +84,15 @@ enum ETSpells
     SPELL_FIRST_ECHO_KILL_CREDIT    = 110163, // Serverside Spell
     SPELL_SECOND_ECHO_KILL_CREDIT   = 110164  // Serverside Spell
 };
+
+enum ArchivalPurposes
+{
+    QUEST_ARCHIVAL_PURPOSES = 30097,
+    ITEM_ALURMIS_VESSEL     = 77955
+};
+
+// Each Archival spell creates its own Whisper and awards one Echo archived.
+constexpr std::array<uint32, 4> ArchivalSpells = { 109289, 109285, 109279, 109293 };
 
 enum ETAchievementCriteria
 {
@@ -299,6 +311,13 @@ public:
             if (type <= DATA_ECHO_OF_TYRANDE && state == DONE && !_loadInProgress
                 && IsActiveEcho(type) && _killedEchoes < 2)
             {
+                if (Creature* echo = GetCreature(type))
+                    for (MapReference const& ref : instance->GetPlayers())
+                        if (Player* player = ref.GetSource())
+                            if (player->GetQuestStatus(QUEST_ARCHIVAL_PURPOSES) == QUEST_STATUS_INCOMPLETE
+                                && player->HasItemCount(ITEM_ALURMIS_VESSEL, 1) && player->IsAtGroupRewardDistance(echo))
+                                echo->CastSpell(player, ArchivalSpells[type], true);
+
                 ++_killedEchoes;
                 uint32 creditSpellId = _killedEchoes == 1 ? SPELL_FIRST_ECHO_KILL_CREDIT : SPELL_SECOND_ECHO_KILL_CREDIT;
                 DoCastSpellOnPlayers(creditSpellId);
