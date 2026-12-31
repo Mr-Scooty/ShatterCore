@@ -47,6 +47,7 @@ enum Spells
     SPELL_FLAME_BREATH                  = 43140,
     SPELL_FLAME_BREATH_AREA_EFFECT      = 97497,
     SPELL_FRENZY                        = 44779,
+    SPELL_BERSERK                       = 45078,
     SPELL_TELEPORT_TO_CENTER            = 43098,
     SPELL_SUMMON_ALL_PLAYERS            = 43096,
     SPELL_FIRE_BOMB                     = 42621,
@@ -83,6 +84,7 @@ enum Events
 {
     // Jan'alai
     EVENT_FLAME_BREATH = 1,
+    EVENT_BERSERK,
     EVENT_TELEPORT_TO_CENTER,
     EVENT_SUMMON_ALL_PLAYERS,
     EVENT_FIRE_BOMB,
@@ -141,6 +143,7 @@ struct boss_janalai : public BossAI
         events.ScheduleEvent(EVENT_FLAME_BREATH, 7s);
         events.ScheduleEvent(EVENT_SUMMON_AMANISHI_HATCHER, 12s);
         events.ScheduleEvent(EVENT_TELEPORT_TO_CENTER, 55s);
+        events.ScheduleEvent(EVENT_BERSERK, 10min);
     }
 
     void JustDied(Unit* /*killer*/) override
@@ -166,7 +169,7 @@ struct boss_janalai : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (me->HasUnitState(UNIT_STATE_CASTING) || damage >= me->GetHealth())
+        if (damage >= me->GetHealth())
             return;
 
         if (!_frenzied && me->HealthBelowPctDamaged(20, damage))
@@ -191,7 +194,7 @@ struct boss_janalai : public BossAI
         switch (summon->GetEntry())
         {
             case NPC_FIRE_BOMB_ZULAMAN:
-                DoCast(summon, SPELL_FIRE_BOMB_DUMMY_MISSILE);
+                DoCast(summon, SPELL_FIRE_BOMB_DUMMY_MISSILE, true);
                 break;
             case NPC_AMANISHI_HATCHER_1:
             case NPC_AMANISHI_HATCHER_2:
@@ -217,6 +220,9 @@ struct boss_janalai : public BossAI
         {
             switch (eventId)
             {
+                case EVENT_BERSERK:
+                    DoCastSelf(SPELL_BERSERK);
+                    break;
                 case EVENT_FLAME_BREATH:
                     // Flame Breath targets non-tank targets only.
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 50.f, true, false))
@@ -274,12 +280,14 @@ struct boss_janalai : public BossAI
                     }
                     break;
                 case EVENT_SUMMON_AMANISHI_HATCHER:
-                    if (!_hatchedAllEggs && (!summons.HasEntry(NPC_AMANISHI_HATCHER_1) || !summons.HasEntry(NPC_AMANISHI_HATCHER_2)))
+                    if (!_hatchedAllEggs && me->FindNearestCreature(NPC_DRAGONHAWK_EGG, 100.0f))
                     {
                         Talk(SAY_SUMMON_AMANI_HATCHER);
-                        DoCastAOE(SPELL_SUMMON_AMANISHI_HATCHER_1);
-                        DoCastAOE(SPELL_SUMMON_AMANISHI_HATCHER_2);
-                        events.Repeat(60s);
+                        if (!summons.HasEntry(NPC_AMANISHI_HATCHER_1))
+                            DoCastAOE(SPELL_SUMMON_AMANISHI_HATCHER_1, true);
+                        if (!summons.HasEntry(NPC_AMANISHI_HATCHER_2))
+                            DoCastAOE(SPELL_SUMMON_AMANISHI_HATCHER_2, true);
+                        events.Repeat(65s);
                     }
                     else if (!_hatchedAllEggs)
                         events.Repeat(30s);
@@ -338,27 +346,25 @@ struct npc_janalai_amanishi_hatcher : public PassiveAI
             switch (eventId)
             {
                 case EVENT_MOVE_TO_EGGS:
-                {
-                    Creature* egg = me->FindNearestCreature(NPC_DRAGONHAWK_EGG, 100.f);
-                    if (me->GetEntry() == NPC_AMANISHI_HATCHER_1)
+                    me->GetMotionMaster()->MovePoint(POINT_DRAGONHAWK_EGGS_2,
+                        me->GetEntry() == NPC_AMANISHI_HATCHER_1 ? AmanishiHatcherPath1[1] : AmanishiHatcherPath2[1]);
+                    break;
+                case EVENT_HATCH_EGGS:
+                    if (me->HasUnitState(UNIT_STATE_CASTING))
+                        _events.Repeat(100ms);
+                    else if (Creature* egg = me->FindNearestCreature(NPC_DRAGONHAWK_EGG, 100.0f))
                     {
-                        if (!egg || (egg && egg->GetExactDist2d(AmanishiHatcherPath1[1]) < egg->GetExactDist2d(AmanishiHatcherPath2[1])))
-                            me->GetMotionMaster()->MovePoint(POINT_DRAGONHAWK_EGGS_2, AmanishiHatcherPath1[1]);
-                        else if (egg)
-                            me->GetMotionMaster()->MovePoint(POINT_DRAGONHAWK_EGGS_2, AmanishiHatcherPath2[1]);
+                        // Cross the platform before beginning to hatch the opposite clutch.
+                        if (me->GetExactDist2d(egg) > 30.0f)
+                            me->GetMotionMaster()->MovePoint(POINT_DRAGONHAWK_EGGS_2, egg->GetPosition());
+                        else
+                        {
+                            DoCastAOE(SPELL_HATCH_EGGS);
+                            _events.Repeat(1500ms);
+                        }
                     }
                     else
-                    {
-                        if (!egg || (egg && egg->GetExactDist2d(AmanishiHatcherPath2[1]) < egg->GetExactDist2d(AmanishiHatcherPath1[1])))
-                            me->GetMotionMaster()->MovePoint(POINT_DRAGONHAWK_EGGS_2, AmanishiHatcherPath2[1]);
-                        else if (egg)
-                            me->GetMotionMaster()->MovePoint(POINT_DRAGONHAWK_EGGS_2, AmanishiHatcherPath1[1]);
-                    }
-                    break;
-                }
-                case EVENT_HATCH_EGGS:
-                    DoCastAOE(SPELL_HATCH_EGGS);
-                    _events.Repeat(5s);
+                        me->DespawnOrUnsummon();
                     break;
                 default:
                     break;
@@ -494,17 +500,17 @@ class spell_janalai_fire_bomb : public AuraScript
         uint32 const tick = aurEff->GetTickNumber();
 
         if (tick < 5)
-            target->CastSpell(target, SPELL_FIRE_BOMB_SUMMON_5YD);
+            target->CastSpell(target, SPELL_FIRE_BOMB_SUMMON_5YD, true);
         else if (tick < 10)
-            target->CastSpell(target, SPELL_FIRE_BOMB_SUMMON_10YD);
+            target->CastSpell(target, SPELL_FIRE_BOMB_SUMMON_10YD, true);
         else if (tick < 20)
-            target->CastSpell(target, SPELL_FIRE_BOMB_SUMMON_15YD);
+            target->CastSpell(target, SPELL_FIRE_BOMB_SUMMON_15YD, true);
         else if (tick < 30)
-            target->CastSpell(target, SPELL_FIRE_BOMB_SUMMON_20YD);
+            target->CastSpell(target, SPELL_FIRE_BOMB_SUMMON_20YD, true);
         else if (tick < 40)
-            target->CastSpell(target, SPELL_FIRE_BOMB_SUMMON_25YD);
+            target->CastSpell(target, SPELL_FIRE_BOMB_SUMMON_25YD, true);
         else if (tick < 50)
-            target->CastSpell(target, SPELL_FIRE_BOMB_SUMMON_30YD);
+            target->CastSpell(target, SPELL_FIRE_BOMB_SUMMON_30YD, true);
         else
             Remove();
     }
@@ -543,7 +549,8 @@ class spell_janalai_hatch_all_eggs : public SpellScript
     void HandleDummyEffect(SpellEffIndex /*effIndex*/)
     {
         if (Creature* creature = GetHitCreature())
-            creature->CastSpell(creature, SPELL_SUMMON_DRAGONHAWK_HATCHLING);
+            if (creature->IsAlive())
+                creature->CastSpell(creature, SPELL_SUMMON_DRAGONHAWK_HATCHLING, true);
     }
 
     void Register() override
@@ -564,6 +571,10 @@ class spell_janalai_hatch_eggs : public SpellScript
         if (targets.empty())
             return;
 
+        targets.remove_if([this](WorldObject const* egg)
+        {
+            return GetCaster()->GetExactDist2d(egg) > 30.0f || !egg->ToCreature()->IsAlive();
+        });
         targets.sort(Trinity::ObjectDistanceOrderPred(GetCaster()));
 
         if (targets.size() > 3)
@@ -573,7 +584,8 @@ class spell_janalai_hatch_eggs : public SpellScript
     void HandleDummyEffect(SpellEffIndex /*effIndex*/)
     {
         if (Creature* creature = GetHitCreature())
-            creature->CastSpell(creature, SPELL_SUMMON_DRAGONHAWK_HATCHLING);
+            if (creature->IsAlive())
+                creature->CastSpell(creature, SPELL_SUMMON_DRAGONHAWK_HATCHLING, true);
     }
 
     void Register() override

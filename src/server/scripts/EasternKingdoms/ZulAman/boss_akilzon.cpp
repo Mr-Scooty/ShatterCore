@@ -48,6 +48,7 @@ enum Spells
     SPELL_STATIC_DISRUPTION             = 43622,
     SPELL_CALL_LIGHTNING                = 43661,
     SPELL_GUST_OF_WIND                  = 43621,
+    SPELL_BERSERK                       = 45078,
     SPELL_ELECTRICAL_STORM              = 43648,
 
     // Soaring Eagle
@@ -83,6 +84,7 @@ enum Events
     EVENT_CALL_LIGHTNING,
     EVENT_GUST_OF_WIND,
     EVENT_ELECTRICAL_STORM,
+    EVENT_BERSERK,
     EVENT_START_RAIN,
     EVENT_END_RAIN,
     EVENT_SUMMON_SOARING_EAGLES,
@@ -304,8 +306,9 @@ struct boss_akilzon : public BossAI
         events.ScheduleEvent(EVENT_STATIC_DISRUPTION, 6s);
         events.ScheduleEvent(EVENT_CALL_LIGHTNING, 7s);
         events.ScheduleEvent(EVENT_GUST_OF_WIND, 9s + 500ms);
-        events.ScheduleEvent(EVENT_ELECTRICAL_STORM, 49s);
-        events.ScheduleEvent(EVENT_START_RAIN, 41s);
+        events.ScheduleEvent(EVENT_ELECTRICAL_STORM, 48s);
+        events.ScheduleEvent(EVENT_BERSERK, 10min);
+        events.ScheduleEvent(EVENT_START_RAIN, 40s);
         events.ScheduleEvent(EVENT_SUMMON_SOARING_EAGLES, 11s);
     }
 
@@ -313,6 +316,7 @@ struct boss_akilzon : public BossAI
     {
         _JustDied();
         Talk(SAY_DEATH);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_ELECTRICAL_STORM);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         me->GetMap()->SetZoneWeather(ZONE_ID_ZULAMAN, WEATHER_STATE_FOG, 0.f);
     }
@@ -327,6 +331,7 @@ struct boss_akilzon : public BossAI
     {
         _EnterEvadeMode();
         summons.DespawnAll();
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_ELECTRICAL_STORM);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         me->GetMap()->SetZoneWeather(ZONE_ID_ZULAMAN, WEATHER_STATE_FOG, 0.f);
         _DespawnAtEvade();
@@ -362,24 +367,27 @@ struct boss_akilzon : public BossAI
                     events.Repeat(7s, 9s);
                     break;
                 case EVENT_GUST_OF_WIND:
-                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, [this](Unit const* potentialTarget)->bool
-                        {
-                            return potentialTarget && me->GetVictim() != potentialTarget && !potentialTarget->HasAura(SPELL_PLUCKED);
-                        }))
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 0.0f, true, false, -SPELL_PLUCKED))
                         DoCast(target, SPELL_GUST_OF_WIND);
                     events.Repeat(24s);
                     break;
                 case EVENT_ELECTRICAL_STORM:
-                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, NonTankTargetSelector(me)))
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 0.0f, true, false, -SPELL_PLUCKED))
+                    {
+                        Talk(SAY_ANNOUNCE_ELECTRICAL_STORM, target);
                         DoCast(target, SPELL_ELECTRICAL_STORM);
+                    }
 
                     events.RescheduleEvent(EVENT_STATIC_DISRUPTION, 14s + 500ms);
                     events.RescheduleEvent(EVENT_GUST_OF_WIND, 17s);
                     events.RescheduleEvent(EVENT_CALL_LIGHTNING, 18s);
                     events.ScheduleEvent(EVENT_END_RAIN, 8s);
-                    events.ScheduleEvent(EVENT_START_RAIN, 41s);
+                    events.ScheduleEvent(EVENT_START_RAIN, 47s);
                     events.ScheduleEvent(EVENT_SUMMON_SOARING_EAGLES, 19s);
-                    events.Repeat(49s);
+                    events.Repeat(55s);
+                    break;
+                case EVENT_BERSERK:
+                    DoCastSelf(SPELL_BERSERK);
                     break;
                 case EVENT_START_RAIN:
                     me->GetMap()->SetZoneWeather(ZONE_ID_ZULAMAN, WEATHER_STATE_MEDIUM_RAIN, 0.75f);
@@ -391,10 +399,15 @@ struct boss_akilzon : public BossAI
                     Talk(SAY_SUMMON_EAGLES);
                     for (uint8 i = 0; i < 8; i++)
                     {
-                        bool cyclic = i == 0 || i == 2 || i == 4 || i == 6;
+                        if (Creature* existing = ObjectAccessor::GetCreature(*me, _eagles[i]))
+                            if (existing->IsAlive())
+                                continue;
+
+                        bool cyclic = i % 2 == 0;
 
                         if (Creature* eagle = DoSummon(NPC_SOARING_EAGLE, SoaringEagleSummonPositions[i], 4000))
                         {
+                            _eagles[i] = eagle->GetGUID();
                             if (cyclic)
                             {
                                 eagle->GetMotionMaster()->MoveCyclicPath(CyclicPathsByEagleNumber[i].data(), CyclicPathsByEagleNumber[i].size(), false, true);
@@ -411,6 +424,9 @@ struct boss_akilzon : public BossAI
         }
         DoMeleeAttackIfReady();
     }
+
+private:
+    std::array<ObjectGuid, std::size(SoaringEagleSummonPositions)> _eagles;
 };
 
 struct npc_akilzon_soaring_eagle : public PassiveAI
@@ -576,7 +592,9 @@ class spell_akilzon_electrical_storm : public AuraScript
         target->SetControlled(false, UNIT_STATE_ROOT);
         target->RemoveAurasDueToSpell(SPELL_ELECTRICAL_STORM_AREA_AURA);
         target->SendSetPlayHoverAnim(false);
-        target->CastSpell(target, GetSpellInfo()->Effects[EFFECT_2].BasePoints);
+        // Effect 2's old force-cast spell is absent from build 15595.
+        if (target->IsAlive() && !target->GetVehicle())
+            target->GetMotionMaster()->MoveFall();
     }
 
     void Register() override
@@ -593,9 +611,10 @@ class spell_akilzon_electrical_storm_damage : public SpellScript
         if (targets.empty())
             return;
 
-        targets.remove_if([](WorldObject const* target)->bool
+        // The eye is measured horizontally from the elevated player.
+        targets.remove_if([this](WorldObject const* target)
         {
-            return (!target->ToUnit() || target->ToUnit()->HasAura(SPELL_ELECTRICAL_STORM_AREA_AURA));
+            return !target->IsUnit() || GetCaster()->GetExactDist2d(target) <= 20.0f;
         });
     }
 
