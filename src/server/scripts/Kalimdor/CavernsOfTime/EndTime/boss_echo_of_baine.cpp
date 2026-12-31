@@ -27,6 +27,7 @@
 #include "Player.h"
 #include "ScriptedCreature.h"
 #include "ScriptMgr.h"
+#include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellScript.h"
 #include "TemporarySummon.h"
@@ -50,6 +51,7 @@ enum Spells
     SPELL_THROW_TOTEM_OVERLAY   = 101601, // triggered by 107837
 
     // Players
+    SPELL_MAGMA_STACK           = 101819,
     SPELL_MAGMA                 = 101619, // lava damage aura while swimming in magma
     SPELL_MOLTEN_FISTS          = 101866  // 20s player buff, constantly refreshed while the player is in magma
 };
@@ -103,8 +105,7 @@ struct boss_echo_of_baine : public BossAI
         _Reset();
         _pulverizePending = false;
         RestorePlatforms();
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_MOLTEN_FISTS);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_MAGMA);
+        ClearPlayerAuras();
     }
 
     void JustEngagedWith(Unit* who) override
@@ -128,8 +129,7 @@ struct boss_echo_of_baine : public BossAI
         BossAI::JustDied(killer);
         Talk(SAY_DEATH, killer);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_MOLTEN_FISTS);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_MAGMA);
+        ClearPlayerAuras();
     }
 
     void KilledUnit(Unit* victim) override
@@ -211,6 +211,20 @@ struct boss_echo_of_baine : public BossAI
     }
 
 private:
+    void ClearPlayerAuras()
+    {
+        for (uint32 spell : { SPELL_MOLTEN_FISTS, SPELL_MAGMA, SPELL_MAGMA_STACK, SPELL_THROW_TOTEM_CARRY, SPELL_THROW_TOTEM_OVERLAY })
+            instance->DoRemoveAurasDueToSpellOnPlayers(spell);
+    }
+
+    static void RefreshMoltenBuff(Unit* unit, uint32 spell)
+    {
+        if (Aura* aura = unit->GetAura(spell))
+            aura->RefreshDuration(false);
+        else
+            unit->CastSpell(unit, spell, true);
+    }
+
     void UpdateMagma(uint32 diff)
     {
         if (_magmaTimer > diff)
@@ -222,7 +236,7 @@ private:
         _magmaTimer = 250;
 
         if (me->IsAlive() && IsInMagma(me))
-            DoCastSelf(SPELL_MOLTEN_AXE, true);
+            RefreshMoltenBuff(me, SPELL_MOLTEN_AXE);
 
         for (MapReference const& ref : me->GetMap()->GetPlayers())
         {
@@ -232,7 +246,7 @@ private:
 
             if (IsInMagma(player))
             {
-                player->CastSpell(player, SPELL_MOLTEN_FISTS, true);
+                RefreshMoltenBuff(player, SPELL_MOLTEN_FISTS);
                 if (!player->HasAura(SPELL_MAGMA))
                     player->CastSpell(player, SPELL_MAGMA, true);
             }
@@ -290,6 +304,27 @@ struct npc_baines_totem : public NullCreatureAI
 private:
     bool _clicked = false;
     ObjectGuid _visualGuid;
+};
+
+// 101603 - Throw Totem. The pickup periodically supplies the targeting spell.
+class spell_echo_of_baine_throw_totem : public SpellScript
+{
+    SpellCastResult CheckPickup()
+    {
+        return GetCaster()->HasAura(SPELL_THROW_TOTEM_CARRY) ? SPELL_CAST_OK : SPELL_FAILED_CANT_DO_THAT_RIGHT_NOW;
+    }
+
+    void ConsumeTotem()
+    {
+        GetCaster()->RemoveAurasDueToSpell(SPELL_THROW_TOTEM_CARRY);
+        GetCaster()->RemoveAurasDueToSpell(SPELL_THROW_TOTEM_OVERLAY);
+    }
+
+    void Register() override
+    {
+        OnCheckCast.Register(&spell_echo_of_baine_throw_totem::CheckPickup);
+        AfterCast.Register(&spell_echo_of_baine_throw_totem::ConsumeTotem);
+    }
 };
 
 // 101815 - Pulverize (platform destruction)
@@ -359,6 +394,7 @@ void AddSC_boss_echo_of_baine()
     using namespace EndTime::EchoOfBaine;
     RegisterEndTimeCreatureAI(boss_echo_of_baine);
     RegisterEndTimeCreatureAI(npc_baines_totem);
+    RegisterSpellScript(spell_echo_of_baine_throw_totem);
     RegisterSpellScript(spell_echo_of_baine_pulverize);
     RegisterSpellScript(spell_echo_of_baine_pulverize_platform);
 }

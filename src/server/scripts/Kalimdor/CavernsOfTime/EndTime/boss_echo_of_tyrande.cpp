@@ -17,6 +17,8 @@
 
 #include "end_time.h"
 #include "Containers.h"
+#include "G3D/Vector3.h"
+#include "Group.h"
 #include "InstanceScript.h"
 #include "LFGMgr.h"
 #include "Map.h"
@@ -166,7 +168,16 @@ constexpr float LanceSpeed          = 7.5f;
 
 bool IsHealer(Player const* player)
 {
-    if (uint8 roles = sLFGMgr->GetRoles(player->GetGUID()))
+    uint8 roles = sLFGMgr->GetRoles(player->GetGUID());
+    if (Group const* group = player->GetGroup())
+        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+            if (slot.guid == player->GetGUID() && slot.roles)
+            {
+                roles = slot.roles;
+                break;
+            }
+
+    if (roles & (lfg::PLAYER_ROLE_TANK | lfg::PLAYER_ROLE_HEALER | lfg::PLAYER_ROLE_DAMAGE))
         return (roles & lfg::PLAYER_ROLE_HEALER) != 0;
 
     switch (player->GetPrimaryTalentTree(player->GetActiveSpec()))
@@ -184,11 +195,11 @@ bool IsHealer(Player const* player)
     return false;
 }
 
-Player* SelectHealer(Map* map)
+Player* SelectHealer(Creature* source)
 {
-    for (MapReference const& ref : map->GetPlayers())
+    for (MapReference const& ref : source->GetMap()->GetPlayers())
         if (Player* player = ref.GetSource())
-            if (player->IsAlive() && !player->IsGameMaster() && IsHealer(player))
+            if (player->IsAlive() && !player->IsGameMaster() && source->IsWithinDist(player, 300.f) && IsHealer(player))
                 return player;
 
     return nullptr;
@@ -266,7 +277,8 @@ struct boss_echo_of_tyrande : public BossAI
             _lunarGuidanceCount = 1;
             events.ScheduleEvent(EVENT_LUNAR_GUIDANCE, 1ms);
         }
-        else if (_lunarGuidanceCount == 1 && me->HealthBelowPctDamaged(55, damage))
+
+        if (_lunarGuidanceCount == 1 && me->HealthBelowPctDamaged(55, damage))
         {
             _lunarGuidanceCount = 2;
             events.ScheduleEvent(EVENT_LUNAR_GUIDANCE, 1ms);
@@ -333,8 +345,18 @@ struct boss_echo_of_tyrande : public BossAI
     {
         scheduler.Update(diff);
 
-        if (instance->GetData(DATA_SHADOW_GAUNTLET) == IN_PROGRESS && !_gauntletResetPending && !HasLivingGauntletPlayer())
-            DoAction(ACTION_GAUNTLET_RESET);
+        // The destination grid may load after the teleport event. Recheck arrivals,
+        // including a healer using the transit device after the first player.
+        if (!_gauntletResetPending && instance->GetData(DATA_SHADOW_GAUNTLET) != DONE)
+        {
+            if (_arrivalTimer <= diff)
+            {
+                _arrivalTimer = 500;
+                CheckGauntletPlayers();
+            }
+            else
+                _arrivalTimer -= diff;
+        }
 
         if (!UpdateVictim())
             return;
@@ -540,14 +562,25 @@ private:
         RestorePostGauntletState();
     }
 
-    bool HasLivingGauntletPlayer() const
+    void CheckGauntletPlayers()
     {
+        bool present = false;
         for (MapReference const& ref : me->GetMap()->GetPlayers())
-            if (Player* player = ref.GetSource())
-                if (player->IsAlive() && !player->IsGameMaster() && me->IsWithinDist(player, 300.f, false))
-                    return true;
+        {
+            Player* player = ref.GetSource();
+            if (!player || !player->IsAlive() || player->IsGameMaster() || !me->IsWithinDist(player, 300.f, false))
+                continue;
 
-        return false;
+            present = true;
+            if (instance->GetData(DATA_SHADOW_GAUNTLET) == NOT_STARTED)
+                DoAction(ACTION_START_GAUNTLET);
+
+            if (instance->GetData(DATA_MOON_GUARD_ELIGIBLE) && !player->HasAura(SPELL_ACHIEVEMENT_TRACKER) && IsHealer(player))
+                me->AddAura(SPELL_ACHIEVEMENT_TRACKER, player);
+        }
+
+        if (!present && instance->GetData(DATA_SHADOW_GAUNTLET) == IN_PROGRESS)
+            DoAction(ACTION_GAUNTLET_RESET);
     }
 
     void ResetGauntletAdds()
@@ -581,6 +614,7 @@ private:
         }
     }
 
+    uint32 _arrivalTimer = 0;
     uint8 _currentPool;
     uint8 _dispatchedWaves;
     uint8 _aliveWaveAdds;
@@ -673,6 +707,16 @@ struct npc_echo_of_tyrande_gauntlet_add : public ScriptedAI
         return 0;
     }
 
+    void DamageDealt(Unit* victim, uint32& damage, DamageEffectType /*type*/) override
+    {
+        // Direct damage does not necessarily produce a spell proc. Also cover
+        // a healer who arrived between checks for the tracking aura.
+        if (damage && !_dormant && victim->IsPlayer() && IsHealer(victim->ToPlayer()))
+            if (InstanceScript* instance = me->GetInstanceScript())
+                if (instance->GetData(DATA_SHADOW_GAUNTLET) == IN_PROGRESS && instance->GetData(DATA_MOON_GUARD_ELIGIBLE))
+                    instance->SetData(DATA_MOON_GUARD_ELIGIBLE, 0);
+    }
+
     void DoAction(int32 action) override
     {
         if (action != ACTION_ACTIVATE || !_dormant)
@@ -686,7 +730,7 @@ struct npc_echo_of_tyrande_gauntlet_add : public ScriptedAI
 
         // Retail waves initially make a beeline for the healer. One point of opening
         // threat selects that target while still allowing the tank to pick the add up.
-        if (Player* healer = SelectHealer(me->GetMap()))
+        if (Player* healer = SelectHealer(me))
         {
             me->GetThreatManager().AddThreat(healer, 1.f);
             AttackStart(healer);

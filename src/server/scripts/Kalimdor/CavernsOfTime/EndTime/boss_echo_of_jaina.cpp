@@ -97,6 +97,7 @@ struct boss_echo_of_jaina : public BossAI
 
     void InitializeAI() override
     {
+        SetCombatMovement(false);
         _firstSpawn = instance->GetBossState(DATA_ECHO_OF_JAINA) == NOT_STARTED;
     }
 
@@ -119,7 +120,7 @@ struct boss_echo_of_jaina : public BossAI
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
         events.SetPhase(PHASE_COMBAT);
         events.ScheduleEvent(EVENT_PYROBLAST, 1ms);
-        events.ScheduleEvent(EVENT_FLARECORE, 15s);
+        events.ScheduleEvent(EVENT_FLARECORE, 16s);
         events.ScheduleEvent(EVENT_BLINK, 19s);
     }
 
@@ -212,15 +213,15 @@ struct boss_echo_of_jaina : public BossAI
                     _frostboltVolleyCount = 0;
                     events.ScheduleEvent(EVENT_FACE_HIGHEST_THREAT_TARGET, 1ms);
                     events.ScheduleEvent(EVENT_FROSTBOLT_VOLLEY, 2s);
-                    events.ScheduleEvent(EVENT_FLARECORE, 10s);
                     events.CancelEvent(EVENT_PYROBLAST);
-                    events.Repeat(24s);
+                    events.Repeat(25s);
                     break;
                 case EVENT_FACE_HIGHEST_THREAT_TARGET:
                     DoCast(me->GetThreatManager().GetCurrentVictim(), SPELL_FACE_HIGHEST_THREAT_TARGET);
                     break;
                 case EVENT_FLARECORE:
                     DoCastAOE(SPELL_FLARECORE, CastSpellExtraArgs().AddSpellMod(SPELLVALUE_MAX_TARGETS, 1));
+                    events.Repeat(20s);
                     break;
                 default:
                     break;
@@ -229,8 +230,6 @@ struct boss_echo_of_jaina : public BossAI
             if (me->HasUnitState(UNIT_STATE_CASTING))
                 return;
         }
-
-        DoMeleeAttackIfReady();
     }
 
 private:

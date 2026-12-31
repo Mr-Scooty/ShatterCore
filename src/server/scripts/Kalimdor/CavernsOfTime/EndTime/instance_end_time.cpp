@@ -20,6 +20,7 @@
 #include "EventMap.h"
 #include "Creature.h"
 #include "CreatureAI.h"
+#include "GameObject.h"
 #include "InstanceScript.h"
 #include "Map.h"
 #include "MapRefManager.h"
@@ -75,7 +76,9 @@ enum ETAreaIds
 enum ETWorldStates
 {
     WORLD_STATE_ID_SHOW_COLLECTED_STAVE_FRAGMENTS   = 6046,
-    WORLD_STATE_ID_COLLECTED_STAVE_FRAGMENTS        = 6025
+    WORLD_STATE_ID_COLLECTED_STAVE_FRAGMENTS        = 6025,
+    WORLD_STATE_ID_MOON_GUARD_FAILED                 = 6044,
+    WORLD_STATE_ID_SEVERED_TIES                      = 6225
 };
 
 enum ETSpells
@@ -131,7 +134,7 @@ public:
                 case MAP_EVENT_AZURE_DRAGONSHRINE_ENTERED:
                     if (_executedMapEvents.find(eventId) != _executedMapEvents.end())
                         return;
-                    if (GetBossState(DATA_ECHO_OF_JAINA) != DONE)
+                    if (_collectedStaffFragments < 16 && GetBossState(DATA_ECHO_OF_JAINA) != DONE)
                         DoUpdateWorldState(WORLD_STATE_ID_SHOW_COLLECTED_STAVE_FRAGMENTS, 1);
                     break;
                 case MAP_EVENT_MOON_GUARD_FAILED:
@@ -201,6 +204,8 @@ public:
                  << ' ' << uint32(_moonGuardEligible)
                  << ' ' << uint32(_collectedStaffFragments)
                  << ' ' << uint32(_killedInfiniteDragonkins);
+            for (uint32 spawnId : _usedFragments)
+                data << ' ' << spawnId;
         }
 
         void ReadSaveDataMore(std::istringstream& data) override
@@ -221,6 +226,19 @@ public:
             _moonGuardEligible = moonGuardEligible != 0;
             _collectedStaffFragments = uint8(std::min<uint32>(collectedStaffFragments, 16));
             _killedInfiniteDragonkins = uint8(std::min<uint32>(killedInfiniteDragonkins, 8));
+
+            // Older saves only recorded the count. New saves also identify the used spawns.
+            uint32 spawnId;
+            while (_usedFragments.size() < _collectedStaffFragments && data >> spawnId)
+                _usedFragments.insert(spawnId);
+        }
+
+        void OnGameObjectCreate(GameObject* go) override
+        {
+            InstanceScript::OnGameObjectCreate(go);
+            if (go->GetEntry() == GO_FRAGMENT_OF_JAINAS_STAFF
+                && (_collectedStaffFragments >= 16 || _usedFragments.count(go->GetSpawnId())))
+                go->DespawnOrUnsummon(1ms);
         }
 
         void OnUnitDeath(Unit* unit) override
@@ -300,7 +318,7 @@ public:
                     break;
                 case DATA_ECHO_OF_SYLVANAS:
                     if (state == IN_PROGRESS)
-                        _severedTiesEligible = false; // re-armed by the boss AI when two ghouls die during one Calling of the Highborne
+                        SetData(DATA_SEVERED_TIES_ELIGIBLE, 0);
                     break;
                 default:
                     break;
@@ -334,7 +352,8 @@ public:
             switch (type)
             {
                 case DATA_COLLECTED_FRAGMENT_OF_JAINAS_STAFF:
-                    if (GetBossState(DATA_ECHO_OF_JAINA) == DONE || _collectedStaffFragments >= 16)
+                    if (GetBossState(DATA_ECHO_OF_JAINA) == DONE || _collectedStaffFragments >= 16
+                        || !value || !_usedFragments.insert(value).second)
                         break;
 
                     ++_collectedStaffFragments;
@@ -346,15 +365,21 @@ public:
                             circle->CastSpell(nullptr, SPELL_SUMMON_PHANTOM);
                     }
                     else
+                    {
+                        DoUpdateWorldState(WORLD_STATE_ID_SHOW_COLLECTED_STAVE_FRAGMENTS, 0);
                         instance->SpawnGroupSpawn(SPAWN_GROUP_ID_ECHO_OF_JAINA);
+                    }
                     SaveToDB();
                     break;
                 case DATA_SEVERED_TIES_ELIGIBLE:
                     _severedTiesEligible = value != 0;
+                    DoUpdateWorldState(WORLD_STATE_ID_SEVERED_TIES, _severedTiesEligible);
                     break;
                 case DATA_MOON_GUARD_ELIGIBLE:
                 {
                     bool eligible = value != 0;
+                    if (_shadowGauntletState == IN_PROGRESS)
+                        DoUpdateWorldState(WORLD_STATE_ID_MOON_GUARD_FAILED, !eligible);
                     if (_moonGuardEligible != eligible)
                     {
                         _moonGuardEligible = eligible;
@@ -445,6 +470,7 @@ public:
         std::array<uint8, 2> _activeEchoes;
 
         std::unordered_set<uint32> _executedMapEvents;
+        std::unordered_set<uint32> _usedFragments;
     };
 
     InstanceScript* GetInstanceScript(InstanceMap* map) const override
