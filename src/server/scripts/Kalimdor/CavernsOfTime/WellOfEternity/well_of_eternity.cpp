@@ -154,6 +154,14 @@ struct npc_woe_illidan_gauntlet : public ScriptedAI
             return;
 
         _stage = std::min<uint8>(_instance->GetData(DATA_PORTALS_SHUT_DOWN), MaxEscortStages - 1);
+        me->SetReactState(REACT_PASSIVE);
+        me->setActive(true);
+        if (_stage == 3)
+        {
+            me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+            me->NearTeleportTo(EscortLegs[3].Nodes[2]);
+            return;
+        }
         if (_stage == 0 && !_introDone)
         {
             _introDone = true;
@@ -166,7 +174,7 @@ struct npc_woe_illidan_gauntlet : public ScriptedAI
     bool GossipHello(Player* player) override
     {
         // Escort not started yet: offer the shadowcloak. Afterwards: flavor only.
-        if (!_escorting && _stage == 0)
+        if (!_escorting && _stage < 3)
             AddGossipItemFor(player, GOSSIP_ICON_CHAT, "I am ready to be hidden by your shadowcloak.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF);
         SendGossipMenuFor(player, player->GetGossipTextId(me), me->GetGUID());
         return true;
@@ -175,7 +183,7 @@ struct npc_woe_illidan_gauntlet : public ScriptedAI
     bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 /*gossipListId*/) override
     {
         CloseGossipMenuFor(player);
-        if (_escorting || _stage != 0)
+        if (_escorting || _stage >= 3)
             return true;
 
         StartEscort();
@@ -189,8 +197,11 @@ struct npc_woe_illidan_gauntlet : public ScriptedAI
             case ACTION_ADVANCE_STAGE:
             {
                 uint8 portals = uint8(std::min<uint32>(_instance ? _instance->GetData(DATA_PORTALS_SHUT_DOWN) : 0, MaxEscortStages - 1));
-                if (portals <= _stage && _escorting)
+                if (portals <= _stage)
                     break;
+                _events.CancelEvent(EVENT_HOLD_ATTACK);
+                _events.CancelEvent(EVENT_HOLD_FIRST_KILL);
+                _events.CancelEvent(EVENT_HOLD_DESTROY_FOCUS);
                 _stage = portals;
                 if (_stage >= 3)
                 {
@@ -203,16 +214,21 @@ struct npc_woe_illidan_gauntlet : public ScriptedAI
                 break;
             }
             case ACTION_ILLIDAN_DRAIN_ESSENCE:
+                _events.Reset();
+                _drainFeedbackCount = 0;
+                _shadowBoltCount = 0;
                 _events.ScheduleEvent(EVENT_DRAIN_FEEDBACK, 1s);
                 _events.ScheduleEvent(EVENT_DRAIN_ABSORB, 5s);
                 _events.ScheduleEvent(EVENT_DRAIN_SHADOW_BOLT, 10s + 500ms);
                 _events.ScheduleEvent(EVENT_DRAIN_REGENERATE, 15s);
-                _events.ScheduleEvent(EVENT_DRAIN_RECLOAK, 16s);
+                _events.ScheduleEvent(EVENT_DRAIN_RECLOAK, 10s);
                 break;
             case ACTION_ILLIDAN_HIDE_ENDED:
+                _events.Reset();
                 Talk(SAY_STRENGTH_RETURNS);
                 break;
             case ACTION_ILLIDAN_PEROTHARN_DEAD:
+                _events.Reset();
                 _events.ScheduleEvent(EVENT_OUTRO_HUNTER_PREY, 4s);
                 _events.ScheduleEvent(EVENT_OUTRO_FAREWELL, 2min);
                 break;
@@ -345,6 +361,7 @@ private:
     void StartEscort()
     {
         _escorting = true;
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
         Talk(SAY_CLOAK);
         CloakNearbyPlayers(true);
         Talk(SAY_ESCORT_START);
@@ -354,6 +371,7 @@ private:
     void StartLeg()
     {
         _escorting = true;
+        me->SetWalk(false);
         _pathNode = 0;
         me->GetMotionMaster()->Clear();
         me->GetMotionMaster()->MovePoint(POINT_ESCORT_BASE, EscortLegs[_stage].Nodes[0]);
@@ -364,6 +382,7 @@ private:
         me->SetFacingTo(IllidanHoldOrientation(_stage));
         if (_stage < 3)
         {
+            _instance->SetData(DATA_ACTIVE_FOCUS, _stage + 1);
             _events.ScheduleEvent(EVENT_HOLD_ATTACK, 3s);
             _events.ScheduleEvent(EVENT_HOLD_FIRST_KILL, 10s);
             _events.ScheduleEvent(EVENT_HOLD_DESTROY_FOCUS, 18s);
@@ -386,6 +405,9 @@ private:
 
     void CloakNearbyPlayers(bool includeCombat = false)
     {
+        if (_instance->GetBossState(BOSS_PEROTHARN) == DONE || (!includeCombat && _instance->GetBossState(BOSS_PEROTHARN) == IN_PROGRESS))
+            return;
+
         Map::PlayerList const& players = me->GetMap()->GetPlayers();
         for (auto const& ref : players)
         {
@@ -396,7 +418,7 @@ private:
                 continue;
             if (!me->IsWithinDistInMap(player, 50.0f))
                 continue;
-            if (!player->HasAura(SPELL_SHADOW_WALK))
+            if (!player->GetVehicleKit() && !player->HasAura(SPELL_SHADOW_WALK))
             {
                 player->CastSpell(player, SPELL_SHADOW_WALK, true);
                 player->CastSpell(player, SPELL_SHADOW_AMBUSHER_STEALTH, true);
@@ -421,27 +443,12 @@ private:
 ## npc_woe_legion_demon_door_guard - the opening pull (55503)
 ######*/
 
-enum WOEQuestCredits
-{
-    NPC_CREDIT_PORTAL_1         = 58239, // In Unending Numbers, one per crystal
-    NPC_CREDIT_LEGION_DEMON     = 57856  // Documenting the Timeways
-};
-
-void GiveCreditToGroup(Unit* killer, uint32 creditEntry)
-{
-    if (!killer)
-        return;
-    if (Player* player = killer->GetCharmerOrOwnerPlayerOrPlayerItself())
-        player->KilledMonsterCredit(creditEntry); // propagates to the group
-}
-
 struct npc_woe_legion_demon_door_guard : public ScriptedAI
 {
     npc_woe_legion_demon_door_guard(Creature* creature) : ScriptedAI(creature) { }
 
-    void JustDied(Unit* killer) override
+    void JustDied(Unit* /*killer*/) override
     {
-        GiveCreditToGroup(killer, NPC_CREDIT_LEGION_DEMON);
         if (InstanceScript* instance = me->GetInstanceScript())
             // Only the courtyard-door guard (western spawn) opens the gauntlet.
             if (me->GetHomePosition().GetPositionX() < 3300.0f)
@@ -489,14 +496,10 @@ struct npc_woe_legion_demon_marching : public ScriptedAI
 {
     npc_woe_legion_demon_marching(Creature* creature) : ScriptedAI(creature), _east(false) { }
 
-    void JustDied(Unit* killer) override
-    {
-        GiveCreditToGroup(killer, NPC_CREDIT_LEGION_DEMON);
-    }
-
     void JustAppeared() override
     {
         using namespace MarchingDemon;
+        me->DespawnOrUnsummon(75s);
         _east = roll_chance_i(50);
         me->GetMotionMaster()->MoveSmoothPath(POINT_MARCH_END, MarchPath, std::extent<decltype(MarchPath)>::value, true);
         _scheduler.Schedule(5s, [this](TaskContext ctx)
@@ -550,28 +553,70 @@ private:
 
 enum PortalFocusMisc
 {
+    NPC_CREDIT_PORTAL_1             = 58239,
     SPELL_FEL_CRYSTAL_DESTRUCTION   = 105079,
     SPELL_PORTAL_SHUTTING_DOWN      = 102457
 };
 
 struct go_woe_portal_energy_focus : public GameObjectAI
 {
-    go_woe_portal_energy_focus(GameObject* gameObject) : GameObjectAI(gameObject), _instance(nullptr), _used(false) { }
+    explicit go_woe_portal_energy_focus(GameObject* go) : GameObjectAI(go), _instance(go->GetInstanceScript()) { }
+
+    uint32 Index() const
+    {
+        switch (me->GetEntry())
+        {
+            case GO_PORTAL_ENERGY_FOCUS_1: return 1;
+            case GO_PORTAL_ENERGY_FOCUS_2: return 2;
+            case GO_PORTAL_ENERGY_FOCUS_3: return 3;
+            default: return 0;
+        }
+    }
 
     void InitializeAI() override
     {
-        _instance = me->GetInstanceScript();
+        me->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED | GO_FLAG_NOT_SELECTABLE);
     }
 
-    bool GossipHello(Player* /*player*/) override
+    void UpdateAI(uint32 diff) override
     {
-        if (!_instance || _used)
-            return false;
-        if (!_instance->GetData(DATA_LEGION_DEMON_FIRST_PULL) || _instance->GetData(DATA_PORTALS_SHUT_DOWN) >= 3)
-            return false;
+        if (!_instance || _instance->GetData(DATA_ACTIVE_FOCUS) != Index())
+            return;
 
-        _used = true;
-        me->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
+        if (_check > diff)
+        {
+            _check -= diff;
+            return;
+        }
+        _check = 500;
+
+        // Check the home positions so pulling a guard away cannot unlock a focus.
+        _guarded = false;
+        for (auto const& [spawnId, guard] : me->GetMap()->GetCreatureBySpawnIdStore())
+        {
+            if ((guard->GetEntry() != NPC_CORRUPTED_ARCANIST && guard->GetEntry() != NPC_DREADLORD_DEFENDER)
+                || !guard->IsAlive() || guard->GetHomePosition().GetExactDist2d(me) > 18.0f)
+                continue;
+
+            _guarded = true;
+            if (guard->IsImmuneToPC())
+            {
+                guard->SetImmuneToPC(false);
+                if (guard->IsAIEnabled() && guard->SelectNearestPlayer(45.0f))
+                    guard->AI()->DoZoneInCombat();
+            }
+        }
+        if (!_guarded)
+            me->RemoveFlag(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED | GO_FLAG_NOT_SELECTABLE);
+    }
+
+    bool GossipHello(Player* player) override
+    {
+        if (!_instance || _guarded || !player->IsAlive() || _instance->GetData(DATA_ACTIVE_FOCUS) != Index()
+            || _instance->GetData(DATA_PORTALS_SHUT_DOWN) + 1 != Index())
+            return true;
+
+        me->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED | GO_FLAG_NOT_SELECTABLE);
         me->SendCustomAnim(0);
 
         // Shatter visual from the crystal stalker + shut down the feeding portal
@@ -580,13 +625,13 @@ struct go_woe_portal_energy_focus : public GameObjectAI
         if (Creature* portal = me->FindNearestCreature(NPC_LEGION_PORTAL, 60.0f))
             portal->CastSpell(portal, SPELL_PORTAL_SHUTTING_DOWN, true);
 
-        _instance->SetData(DATA_PORTALS_SHUT_DOWN, 1);
+        _instance->SetData(DATA_PORTALS_SHUT_DOWN, Index());
         if (Creature* illidan = _instance->GetCreature(DATA_GAUNTLET_ILLIDAN))
             if (illidan->IsAIEnabled())
                 illidan->AI()->DoAction(IllidanGauntlet::ACTION_ADVANCE_STAGE);
 
         // In Unending Numbers: one credit dummy per disabled portal
-        uint32 credit = NPC_CREDIT_PORTAL_1 + std::min<uint32>(_instance->GetData(DATA_PORTALS_SHUT_DOWN), 3) - 1;
+        uint32 credit = NPC_CREDIT_PORTAL_1 + Index() - 1;
         Map::PlayerList const& players = me->GetMap()->GetPlayers();
         for (auto const& ref : players)
             if (Player* mapPlayer = ref.GetSource())
@@ -597,7 +642,8 @@ struct go_woe_portal_energy_focus : public GameObjectAI
 
 private:
     InstanceScript* _instance;
-    bool _used;
+    uint32 _check = 0;
+    bool _guarded = true;
 };
 
 /*######
@@ -778,6 +824,7 @@ struct go_woe_time_transit_device : public GameObjectAI
         if (!_instance)
             return false;
 
+        InitGossipMenuFor(player, GOSSIP_MENU_ID_TRANSIT);
         for (TransitDestination const& dest : Destinations)
         {
             if (player->GetExactDist2d(dest.Pos.GetPositionX(), dest.Pos.GetPositionY()) < 50.0f)
@@ -800,7 +847,7 @@ struct go_woe_time_transit_device : public GameObjectAI
         uint32 gossipAction = player->PlayerTalkClass->GetGossipOptionAction(gossipListId);
         ClearGossipMenuFor(player);
 
-        if (player->IsInCombat() || gossipAction < GOSSIP_ACTION_INFO_DEF)
+        if (player->IsInCombat() || player->GetVehicle() || gossipAction < GOSSIP_ACTION_INFO_DEF)
             return true;
 
         uint32 index = gossipAction - GOSSIP_ACTION_INFO_DEF;
@@ -816,10 +863,43 @@ private:
 };
 }
 
+namespace WellOfEternity
+{
+struct npc_woe_chromie : public NullCreatureAI
+{
+    using NullCreatureAI::NullCreatureAI;
+
+    bool GossipHello(Player* player) override
+    {
+        InitGossipMenuFor(player, Menu);
+        player->PrepareQuestMenu(me->GetGUID());
+        if (me->GetInstanceScript()->GetBossState(BOSS_MANNOROTH_AND_VAROTHEN) == DONE)
+            AddGossipItemFor(player, Menu, 0, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF);
+        SendGossipMenuFor(player, player->GetGossipTextId(Menu, me), me->GetGUID());
+        return true;
+    }
+
+    bool GossipSelect(Player* player, uint32 menuId, uint32 index) override
+    {
+        if (menuId == Menu && GetGossipActionFor(player, index) == GOSSIP_ACTION_INFO_DEF
+            && !player->IsInCombat() && !player->GetVehicle() && me->GetInstanceScript()->GetBossState(BOSS_MANNOROTH_AND_VAROTHEN) == DONE)
+        {
+            CloseGossipMenuFor(player);
+            me->CastSpell(player, 110136, true); // Time Travel to Hour of Twilight
+        }
+        return true;
+    }
+
+private:
+    static constexpr uint32 Menu = 13362;
+};
+}
+
 void AddSC_well_of_eternity()
 {
     using namespace WellOfEternity;
     using IllidanGauntlet::npc_woe_illidan_gauntlet;
+    RegisterWellOfEternityCreatureAI(npc_woe_chromie);
     RegisterWellOfEternityCreatureAI(npc_woe_illidan_gauntlet);
     RegisterWellOfEternityCreatureAI(npc_woe_legion_demon_door_guard);
     RegisterWellOfEternityCreatureAI(npc_woe_legion_demon_marching);

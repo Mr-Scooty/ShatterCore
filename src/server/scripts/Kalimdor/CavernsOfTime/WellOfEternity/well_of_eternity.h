@@ -43,6 +43,7 @@ constexpr char const* DataHeader = "WOE";
         // Courtyard gauntlet progression
         DATA_LEGION_DEMON_FIRST_PULL,   // door-guard Legion Demon killed -> Illidan reveal (persisted)
         DATA_PORTALS_SHUT_DOWN,         // 0..3 Portal Energy Focus crystals destroyed (persisted)
+        DATA_ACTIVE_FOCUS,             // 1-3 while Illidan is at the corresponding ward
         DATA_GAUNTLET_ILLIDAN,          // GUID accessor for the active escort Illidan
 
         // Peroth'arn
@@ -178,6 +179,7 @@ constexpr char const* DataHeader = "WOE";
     {
         SPELL_NIGHT_ELF_ILLUSION            = 108424, // dungeon-wide disguise, dummy -> 108463 transform
         SPELL_NIGHT_ELF_TRANSFORM           = 108463,
+        SPELL_NIGHT_ELF_TRANSFORM_FEMALE    = 108464,
 
         // Illidan's stealth package (gauntlet + Peroth'arn hide phase)
         SPELL_SHADOWCLOAK                   = 103004, // player driver aura (proc + 500ms periodic)

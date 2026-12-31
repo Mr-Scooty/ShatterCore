@@ -62,7 +62,7 @@ enum GossipMenuIds
 
 enum NozdormuSpells
 {
-    SPELL_TELEPORT_PLAYERS_WELL_OF_ETERNITY = 107691
+    SPELL_TELEPORT_PLAYERS_WELL_OF_ETERNITY = 110135
 };
 
 Position const NozdormuEncounterTeleportPosition    = { 4033.37f, -294.457f, 181.613f, 5.8119464f };
