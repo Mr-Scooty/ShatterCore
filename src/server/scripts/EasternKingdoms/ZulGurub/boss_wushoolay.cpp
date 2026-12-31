@@ -16,83 +16,108 @@
  */
 
 #include "ScriptMgr.h"
-#include "ScriptedCreature.h"
-#include "zulgurub.h"
+#include "cache_of_madness.h"
+#include "MotionMaster.h"
+#include "SpellScript.h"
 
-namespace ZulGurub::Wuhsoolay
+namespace ZulGurub::Wushoolay
 {
-enum Yells
-{
-};
-
 enum Spells
 {
+    SPELL_LIGHTNING_RUSH   = 96697,
+    SPELL_LIGHTNING_ROD    = 96698,
+    SPELL_LIGHTNING_CLOUD  = 96710,
+    SPELL_FORKED_LIGHTNING = 96712
 };
 
 enum Events
 {
+    EVENT_CLOUD = 1,
+    EVENT_FORKED_LIGHTNING,
+    EVENT_RUSH,
+    EVENT_CHARGE,
+    EVENT_ROD,
+    EVENT_RESUME
 };
 
-class boss_wushoolay : public CreatureScript
+struct boss_wushoolay : public CacheOfMadnessAI
 {
-    public:
-        boss_wushoolay() : CreatureScript("boss_wushoolay") { }
+    boss_wushoolay(Creature* creature) : CacheOfMadnessAI(creature) { }
 
-        struct boss_wushoolayAI : public BossAI
+    void ScheduleTasks() override
+    {
+        events.ScheduleEvent(EVENT_FORKED_LIGHTNING, 3s);
+        events.ScheduleEvent(EVENT_CLOUD, 8s);
+        events.ScheduleEvent(EVENT_RUSH, 15500ms);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == EFFECT_MOTION_TYPE && id == EVENT_CHARGE && me->HasAura(SPELL_LIGHTNING_RUSH))
+            events.RescheduleEvent(EVENT_ROD, 1ms);
+    }
+
+    void ExecuteEvent(uint32 id) override
+    {
+        switch (id)
         {
-            boss_wushoolayAI(Creature* creature) : BossAI(creature, DATA_HAZZARAH)
-            {
-            }
-
-            void Reset() override
-            {
-            }
-
-            void JustEngagedWith(Unit* /*who*/) override
-            {
-            }
-
-            void JustDied(Unit* /*killer*/) override
-            {
-            }
-
-            void UpdateAI(uint32 diff) override
-            {
-                if (!UpdateVictim())
-                    return;
-
-                events.Update(diff);
-
-                if (me->HasUnitState(UNIT_STATE_CASTING))
-                    return;
-                /*
-                while (uint32 eventId = events.ExecuteEvent())
-                {
-                    switch (eventId)
-                    {
-                        default:
-                            break;
-                    }
-
-                    if (me->HasUnitState(UNIT_STATE_CASTING))
-                        return;
-                }
-                */
-
-                DoMeleeAttackIfReady();
-            }
-        };
-
-        CreatureAI* GetAI(Creature* creature) const override
-        {
-            return new boss_wushoolayAI(creature);
+            case EVENT_CLOUD:
+                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 0.0f, true))
+                    me->CastSpell(target->GetPosition(), SPELL_LIGHTNING_CLOUD, false);
+                events.Repeat(13s, 16s);
+                break;
+            case EVENT_FORKED_LIGHTNING:
+                DoCastAOE(SPELL_FORKED_LIGHTNING);
+                events.Repeat(6s, 8s);
+                break;
+            case EVENT_RUSH:
+                Talk(1);
+                me->SetReactState(REACT_PASSIVE);
+                me->AttackStop();
+                me->GetMotionMaster()->MoveIdle();
+                DoCastSelf(SPELL_LIGHTNING_RUSH);
+                events.DelayEvents(7s);
+                events.ScheduleEvent(EVENT_RUSH, 25s);
+                events.ScheduleEvent(EVENT_CHARGE, 2500ms);
+                break;
+            case EVENT_CHARGE:
+                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 0.0f, true))
+                    me->GetMotionMaster()->MoveCharge(target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(), 40.0f, EVENT_CHARGE);
+                events.ScheduleEvent(EVENT_ROD, 2s);
+                break;
+            case EVENT_ROD:
+                me->RemoveAurasDueToSpell(SPELL_LIGHTNING_RUSH);
+                DoCastAOE(SPELL_LIGHTNING_ROD);
+                events.ScheduleEvent(EVENT_RESUME, 3s);
+                break;
+            case EVENT_RESUME:
+                me->SetReactState(REACT_AGGRESSIVE);
+                break;
         }
+    }
+};
+
+// Client build 15595 references a missing trigger (96696). The encounter
+// performs the rush via MoveCharge once the transformation finishes.
+class spell_wushoolay_lightning_rush : public SpellScript
+{
+    void HandleTrigger(SpellEffIndex index)
+    {
+        PreventHitDefaultEffect(index);
+    }
+
+    void Register() override
+    {
+        OnEffectLaunch.Register(&spell_wushoolay_lightning_rush::HandleTrigger, EFFECT_2, SPELL_EFFECT_TRIGGER_SPELL);
+        OnEffectLaunchTarget.Register(&spell_wushoolay_lightning_rush::HandleTrigger, EFFECT_2, SPELL_EFFECT_TRIGGER_SPELL);
+    }
 };
 }
 
 void AddSC_boss_wushoolay()
 {
     using namespace ZulGurub;
-    using namespace ZulGurub::Wuhsoolay;
-    new boss_wushoolay();
+    using namespace ZulGurub::Wushoolay;
+    RegisterZulGurubCreatureAI(boss_wushoolay);
+    RegisterSpellScript(spell_wushoolay_lightning_rush);
 }

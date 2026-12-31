@@ -25,7 +25,7 @@ constexpr char const* DataHeader = "ZG";
 
 namespace ZulGurub
 {
-uint32 const EncounterCount = 5;
+uint32 const EncounterCount = 6;
 
 enum ZGDataTypes
 {
@@ -37,10 +37,9 @@ enum ZGDataTypes
     DATA_JINDO_THE_GODBREAKER               = 4,
 
     // Cache of Madness
-    DATA_HAZZARAH                           = 5,
-    DATA_RENATAKI                           = 6,
-    DATA_WUSHOOLAY                          = 7,
-    DATA_GRILEK                             = 8,
+    DATA_CACHE_OF_MADNESS                  = 5,
+    DATA_CACHE_ARTIFACTS                   = 6,
+    DATA_CACHE_BOSS                        = 7,
 
     // Bloodlord Mandokir
     DATA_OHGAN                              = 9,
@@ -72,6 +71,11 @@ enum ZGCreatureIds
     NPC_BLOODVENOM                  = 52525,
 
     // Cache of Madness
+    NPC_ANCIENT_DWARVEN_ARTIFACT    = 52446,
+    NPC_ANCIENT_ELVEN_ARTIFACT      = 52450,
+    NPC_ANCIENT_TROLL_ARTIFACT      = 52452,
+    NPC_ANCIENT_FOSSIL              = 52454,
+    NPC_NIGHTMARE_ILLUSION          = 52284,
     NPC_HAZZARAH                    = 52271,
     NPC_RENATAKI                    = 52269,
     NPC_WUSHOOLAY                   = 52286,
@@ -133,6 +137,10 @@ enum ZGGameObjectIds
     // Cache of Madness
     GO_THE_CACHE_OF_MADNESS_DOOR    = 208843
 };
+
+constexpr uint32 AllArtifacts = 0xF;
+constexpr uint32 CacheBosses[] = { NPC_GRILEK, NPC_HAZZARAH, NPC_RENATAKI, NPC_WUSHOOLAY };
+Position const CacheCenter = { -11880.5f, -1881.1f, 64.1f, 2.54f };
 
 enum ZGActions
 {

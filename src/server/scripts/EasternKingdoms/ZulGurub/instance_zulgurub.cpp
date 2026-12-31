@@ -22,6 +22,9 @@
 #include "InstanceScript.h"
 #include "CreatureAI.h"
 #include "Map.h"
+#include "Containers.h"
+#include "Player.h"
+#include "TemporarySummon.h"
 #include "zulgurub.h"
 
 namespace ZulGurub
@@ -33,6 +36,10 @@ ObjectData const creatureData[] =
     { BOSS_HIGH_PRIESTESS_KILNARA,      DATA_HIGH_PRIESTESS_KILNARA             },
     { BOSS_ZANZIL,                      DATA_ZANZIL                             },
     { BOSS_JINDO_THE_GODBREAKER,        DATA_JINDO_THE_GODBREAKER               },
+    { NPC_GRILEK,                       DATA_CACHE_OF_MADNESS                   },
+    { NPC_RENATAKI,                     DATA_CACHE_OF_MADNESS                   },
+    { NPC_HAZZARAH,                     DATA_CACHE_OF_MADNESS                   },
+    { NPC_WUSHOOLAY,                    DATA_CACHE_OF_MADNESS                   },
     { NPC_OHGAN,                        DATA_OHGAN                              },
     { NPC_SPIRIT_OF_HAKKAR,             DATA_SPIRIT_OF_HAKKAR                   },
     { NPC_SHADOW_OF_HAKKAR,             DATA_SHADOW_OF_HAKKAR                   },
@@ -46,7 +53,7 @@ DoorData const doorData[] =
     { GO_ARENA_DOOR_1,                  DATA_BLOODLORD_MANDOKIR,        DOOR_TYPE_ROOM },
     { GO_FORCEFIELD,                    DATA_HIGH_PRIESTESS_KILNARA,    DOOR_TYPE_ROOM },
     { GO_ZANZIL_DOOR,                   DATA_ZANZIL,                    DOOR_TYPE_ROOM },
-    //{ GO_THE_CACHE_OF_MADNESS_DOOR,     DATA_xxxxxxx,                     DOOR_TYPE_ROOM },
+    { GO_THE_CACHE_OF_MADNESS_DOOR,     DATA_CACHE_OF_MADNESS,          DOOR_TYPE_ROOM },
     { 0,                                0,                              DOOR_TYPE_ROOM }  // END
 };
 
@@ -69,8 +76,6 @@ class instance_zulgurub : public InstanceMapScript
                 LoadObjectData(creatureData, nullptr);
                 LoadDoorData(doorData);
                 LoadBossBoundaries(boundaries);
-                _defeatedBossesCount = 0;
-                _killedGurubashiSpiritWarriorMask = 0;
             }
 
             void OnCreatureCreate(Creature* creature) override
@@ -100,7 +105,7 @@ class instance_zulgurub : public InstanceMapScript
                     case BOSS_JINDO_THE_GODBREAKER:
                         creature->setActive(true);
 
-                        if (_defeatedBossesCount >= 2)
+                        if (JindoUnlocked())
                         {
                             creature->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
                             creature->RemoveAurasDueToSpell(SPELL_COSMETIC_ALPHA_STATE_25_PCT);
@@ -124,9 +129,36 @@ class instance_zulgurub : public InstanceMapScript
                 }
             }
 
-            void OnGameObjectCreate(GameObject* go) override
+            bool JindoUnlocked() const
             {
-                InstanceScript::OnGameObjectCreate(go);
+                uint32 defeated = 0;
+                for (uint32 i = DATA_HIGH_PRIEST_VENOXIS; i <= DATA_ZANZIL; ++i)
+                    if (GetBossState(i) == DONE)
+                        ++defeated;
+                return defeated >= 2;
+            }
+
+            void Update(uint32 diff) override
+            {
+                if (!_cacheTimer)
+                    return;
+                if (diff < _cacheTimer)
+                {
+                    _cacheTimer -= diff;
+                    return;
+                }
+
+                _cacheTimer = 0;
+                if (!_cacheBoss || GetBossState(DATA_CACHE_OF_MADNESS) == DONE || GetCreature(DATA_CACHE_OF_MADNESS))
+                    return;
+
+                if (TempSummon* boss = instance->SummonCreature(_cacheBoss, CacheCenter))
+                {
+                    boss->SetTempSummonType(TEMPSUMMON_DEAD_DESPAWN);
+                    boss->setActive(true);
+                }
+                else
+                    _cacheTimer = 5000;
             }
 
             void OnUnitDeath(Unit* unit) override
@@ -162,16 +194,9 @@ class instance_zulgurub : public InstanceMapScript
                         break;
                 }
 
-                if (state == DONE)
-                {
-                    _defeatedBossesCount++;
-
-                    if (_defeatedBossesCount >= 2)
-                        if (Creature* jindo = GetCreature(DATA_JINDO_THE_GODBREAKER))
-                            jindo->AI()->DoAction(ACTION_TRIGGER_JINDO_INTRO);
-
-                    SaveToDB();
-                }
+                if (state == DONE && type <= DATA_ZANZIL && JindoUnlocked())
+                    if (Creature* jindo = GetCreature(DATA_JINDO_THE_GODBREAKER))
+                        jindo->AI()->DoAction(ACTION_TRIGGER_JINDO_INTRO);
 
                 return true;
             }
@@ -180,6 +205,18 @@ class instance_zulgurub : public InstanceMapScript
             {
                 switch (type)
                 {
+                    case DATA_CACHE_ARTIFACTS:
+                        if (data >= 4 || (_artifacts & (1u << data)) || GetBossState(DATA_CACHE_OF_MADNESS) == DONE)
+                            return;
+
+                        _artifacts |= 1u << data;
+                        if (_artifacts == AllArtifacts)
+                        {
+                            _cacheBoss = Trinity::Containers::SelectRandomContainerElement(CacheBosses);
+                            _cacheTimer = 5000;
+                        }
+                        SaveToDB();
+                        break;
                     case DATA_CAST_CAVE_IN_VISUAL:
                         for (ObjectGuid guid : _caveInStalkerGUIDs)
                             if (Creature* stalker = instance->GetCreature(guid))
@@ -200,29 +237,73 @@ class instance_zulgurub : public InstanceMapScript
                 {
                     case DATA_KILLED_GURUBASHI_SPIRIT_WARRIORS:
                         return _killedGurubashiSpiritWarriorMask;
+                    case DATA_CACHE_ARTIFACTS:
+                        return _artifacts;
+                    case DATA_CACHE_BOSS:
+                        return _cacheBoss;
                     default:
                         return 0;
                 }
                 return 0;
             }
 
+            void Load(char const* data) override
+            {
+                // The previous five-encounter format appended two raw bytes.
+                // A zero byte could truncate the string after the five states.
+                if (data)
+                {
+                    std::istringstream input(data);
+                    char first, second;
+                    uint32 state;
+                    if (input >> first >> second >> state >> state >> state >> state >> state)
+                    {
+                        auto end = input.tellg();
+                        if (!(input >> state))
+                        {
+                            std::string converted(data);
+                            uint32 warriors = 0;
+                            if (end != std::streampos(-1))
+                            {
+                                size_t offset = size_t(end);
+                                if (converted.size() == offset + 4 && uint8(converted[offset + 3]) <= 15)
+                                    warriors = uint8(converted[offset + 3]);
+                                converted.resize(offset);
+                            }
+                            converted += " 0 " + std::to_string(warriors) + " 0 0";
+                            InstanceScript::Load(converted.c_str());
+                            return;
+                        }
+                    }
+                }
+                InstanceScript::Load(data);
+            }
+
             void WriteSaveDataMore(std::ostringstream& data) override
             {
-                data << _defeatedBossesCount << ' '
-                    << _killedGurubashiSpiritWarriorMask;
+                data << _killedGurubashiSpiritWarriorMask << ' ' << _artifacts << ' ' << _cacheBoss;
             }
 
             void ReadSaveDataMore(std::istringstream& data) override
             {
-                data >> _defeatedBossesCount;
-                data >> _killedGurubashiSpiritWarriorMask;
+                data >> _killedGurubashiSpiritWarriorMask >> _artifacts >> _cacheBoss;
+                if (_artifacts == AllArtifacts && std::find(std::begin(CacheBosses), std::end(CacheBosses), _cacheBoss) != std::end(CacheBosses))
+                    _cacheTimer = 1000;
+                else
+                {
+                    _cacheBoss = 0;
+                    if (_artifacts >= AllArtifacts)
+                        _artifacts = 0;
+                }
             }
 
         private:
             GuidVector _caveInStalkerGUIDs;
             GuidVector _poisonPlantGUIDs;
-            uint8 _defeatedBossesCount;
-            uint8 _killedGurubashiSpiritWarriorMask;
+            uint32 _killedGurubashiSpiritWarriorMask = 0;
+            uint32 _artifacts = 0;
+            uint32 _cacheBoss = 0;
+            uint32 _cacheTimer = 0;
         };
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override
