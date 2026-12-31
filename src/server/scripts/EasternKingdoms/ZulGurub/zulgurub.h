@@ -40,6 +40,7 @@ enum ZGDataTypes
     DATA_CACHE_OF_MADNESS                  = 5,
     DATA_CACHE_ARTIFACTS                   = 6,
     DATA_CACHE_BOSS                        = 7,
+    DATA_CALL_O_DA_RAPTOR                  = 8,
 
     // Bloodlord Mandokir
     DATA_OHGAN                              = 9,
@@ -151,7 +152,8 @@ enum ZGSpells
 {
     SPELL_CAVE_IN_VISUAL                = 96935,
     SPELL_POISON_CLOUD                  = 96729,
-    SPELL_COSMETIC_ALPHA_STATE_25_PCT   = 82978
+    SPELL_COSMETIC_ALPHA_STATE_25_PCT   = 82978,
+    SPELL_CALL_O_DA_RAPTOR              = 98280
 };
 
 template <class AI, class T>

@@ -78,6 +78,12 @@ class instance_zulgurub : public InstanceMapScript
                 LoadBossBoundaries(boundaries);
             }
 
+            void OnPlayerEnter(Player* player) override
+            {
+                if (_raptorBlessing && !player->HasAura(SPELL_CALL_O_DA_RAPTOR))
+                    player->CastSpell(player, SPELL_CALL_O_DA_RAPTOR, true);
+            }
+
             void OnCreatureCreate(Creature* creature) override
             {
                 InstanceScript::OnCreatureCreate(creature);
@@ -205,6 +211,14 @@ class instance_zulgurub : public InstanceMapScript
             {
                 switch (type)
                 {
+                    case DATA_CALL_O_DA_RAPTOR:
+                        if (!_raptorBlessing && data)
+                        {
+                            _raptorBlessing = true;
+                            DoCastSpellOnPlayers(SPELL_CALL_O_DA_RAPTOR);
+                            SaveToDB();
+                        }
+                        break;
                     case DATA_CACHE_ARTIFACTS:
                         if (data >= 4 || (_artifacts & (1u << data)) || GetBossState(DATA_CACHE_OF_MADNESS) == DONE)
                             return;
@@ -241,6 +255,8 @@ class instance_zulgurub : public InstanceMapScript
                         return _artifacts;
                     case DATA_CACHE_BOSS:
                         return _cacheBoss;
+                    case DATA_CALL_O_DA_RAPTOR:
+                        return _raptorBlessing;
                     default:
                         return 0;
                 }
@@ -281,12 +297,12 @@ class instance_zulgurub : public InstanceMapScript
 
             void WriteSaveDataMore(std::ostringstream& data) override
             {
-                data << _killedGurubashiSpiritWarriorMask << ' ' << _artifacts << ' ' << _cacheBoss;
+                data << _killedGurubashiSpiritWarriorMask << ' ' << _artifacts << ' ' << _cacheBoss << ' ' << _raptorBlessing;
             }
 
             void ReadSaveDataMore(std::istringstream& data) override
             {
-                data >> _killedGurubashiSpiritWarriorMask >> _artifacts >> _cacheBoss;
+                data >> _killedGurubashiSpiritWarriorMask >> _artifacts >> _cacheBoss >> _raptorBlessing;
                 if (_artifacts == AllArtifacts && std::find(std::begin(CacheBosses), std::end(CacheBosses), _cacheBoss) != std::end(CacheBosses))
                     _cacheTimer = 1000;
                 else
@@ -304,6 +320,7 @@ class instance_zulgurub : public InstanceMapScript
             uint32 _artifacts = 0;
             uint32 _cacheBoss = 0;
             uint32 _cacheTimer = 0;
+            bool _raptorBlessing = false;
         };
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override

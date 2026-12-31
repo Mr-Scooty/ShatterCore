@@ -18,10 +18,14 @@
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
 #include "zulgurub.h"
+#include "GameObject.h"
+#include "GameObjectAI.h"
 #include "GridNotifiers.h"
 #include "InstanceScript.h"
 #include "PassiveAI.h"
 #include "Player.h"
+#include "QuestDef.h"
+#include "TemporarySummon.h"
 #include "ScriptedGossip.h"
 #include "MotionMaster.h"
 #include "MoveSplineInit.h"
@@ -33,6 +37,53 @@
 
 namespace ZulGurub
 {
+struct go_zulgurub_voodoo_pile : public GameObjectAI
+{
+    go_zulgurub_voodoo_pile(GameObject* object) : GameObjectAI(object) { }
+
+    void QuestReward(Player*, Quest const* quest, uint32) override
+    {
+        if (quest->GetQuestId() == 29262) // Zul'Gurub Voodoo
+            if (InstanceScript* instance = me->GetInstanceScript())
+                instance->SetData(DATA_CALL_O_DA_RAPTOR, 1);
+    }
+};
+
+struct npc_zulgurub_young_gurubashi_raptor : public ScriptedAI
+{
+    npc_zulgurub_young_gurubashi_raptor(Creature* creature) : ScriptedAI(creature)
+    {
+        me->SetReactState(REACT_DEFENSIVE);
+    }
+
+    void IsSummonedBy(Unit* owner) override
+    {
+        if (owner)
+            if (Unit* target = owner->GetVictim())
+                if (me->IsValidAttackTarget(target))
+                    AttackStart(target);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        if (_rendTimer <= diff)
+        {
+            DoCastVictim(98282); // Tiny Rend
+            _rendTimer = 5000;
+        }
+        else
+            _rendTimer -= diff;
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    uint32 _rendTimer = 0;
+};
+
 struct npc_zulgurub_ancient_artifact : public PassiveAI
 {
     npc_zulgurub_ancient_artifact(Creature* creature) : PassiveAI(creature)
@@ -742,6 +793,8 @@ class spell_zulgurub_toad_explode : public SpellScript
 void AddSC_zulgurub()
 {
     using namespace ZulGurub;
+    RegisterGameObjectAI(go_zulgurub_voodoo_pile);
+    RegisterZulGurubCreatureAI(npc_zulgurub_young_gurubashi_raptor);
     RegisterZulGurubCreatureAI(npc_zulgurub_ancient_artifact);
     RegisterZulGurubCreatureAI(npc_zulgurub_berserking_boulder_roller);
     RegisterZulGurubCreatureAI(npc_zulgurub_venomguard_destroyer);
