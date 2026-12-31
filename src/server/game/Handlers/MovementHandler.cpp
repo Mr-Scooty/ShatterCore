@@ -469,12 +469,14 @@ void WorldSession::HandleMovementOpcode(uint16 opcode, MovementInfo& movementInf
         {
             if (!(plrMover->GetBattleground() && plrMover->GetBattleground()->HandlePlayerUnderMap(_player)))
             {
-                // NOTE: this is actually called many times while falling
-                // even after the player has been teleported away
-                /// @todo discard movement packets after the player is rooted
+                // The client disables Release Spirit during a fall unless we
+                // mark it out of bounds. A player can die before crossing the
+                // map floor, so this must also cover an unreleased body.
+                if (!plrMover->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST))
+                    plrMover->SetFlag(PLAYER_FLAGS, PLAYER_FLAGS_IS_OUT_OF_BOUNDS);
+
                 if (plrMover->IsAlive())
                 {
-                    plrMover->SetFlag(PLAYER_FLAGS, PLAYER_FLAGS_IS_OUT_OF_BOUNDS);
                     plrMover->EnvironmentalDamage(DAMAGE_FALL_TO_VOID, GetPlayer()->GetMaxHealth());
                     // player can be alive if GM/etc
                     // change the death state to CORPSE to prevent the death timer from
