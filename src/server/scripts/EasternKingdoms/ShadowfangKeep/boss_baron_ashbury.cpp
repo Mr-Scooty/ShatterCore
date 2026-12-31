@@ -16,6 +16,8 @@
 */
 
 #include "shadowfang_keep.h"
+#include "Containers.h"
+#include "GridNotifiersImpl.h"
 #include "ObjectMgr.h"
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
@@ -53,7 +55,23 @@ enum Texts
     SAY_ANNOUNCE_STAY_OF_EXECUTION  = 3,
     SAY_STAY_OF_EXECUTION           = 4,
     SAY_ARCHANGEL_FORM              = 5,
-    SAY_DEATH                       = 6
+    SAY_DEATH                       = 6,
+    SAY_TAUNT_MALEB                 = 7,
+    SAY_TAUNT_TROOPERS              = 8,
+    SAY_SLAY                        = 9,
+    SAY_ANNOUNCE_STAY_NORMAL        = 10,
+
+    // Prison cells
+    SAY_REPLY                       = 0,
+    SAY_CHEER                       = 1,
+    EMOTE_MASTIFF                   = 0
+};
+
+enum PrisonCreatures
+{
+    NPC_MAGISTRATE_HENRY_MALEB      = 47862,
+    NPC_FORSAKEN_TROOPER            = 47865,
+    NPC_RABID_MASTIFF               = 48124
 };
 
 enum Events
@@ -83,17 +101,64 @@ struct boss_baron_ashbury : public BossAI
     {
         _Reset();
         Initialize();
+
+        if (IsHeroic())
+            return;
+
+        scheduler.Schedule(3s, [this](TaskContext context)
+        {
+            if (me->SelectNearestPlayer(40.0f))
+            {
+                bool const maleb = context.GetRepeatCounter() % 2 == 0;
+                Talk(maleb ? SAY_TAUNT_MALEB : SAY_TAUNT_TROOPERS);
+                context.Schedule(maleb ? 4s : 7s, [this, maleb](TaskContext)
+                {
+                    PrisonTalk(maleb ? NPC_MAGISTRATE_HENRY_MALEB : NPC_FORSAKEN_TROOPER, SAY_REPLY);
+                });
+            }
+            context.Repeat(27s, 33s);
+        });
+
+        scheduler.Schedule(15s, [this](TaskContext context)
+        {
+            PrisonTalk(NPC_RABID_MASTIFF, EMOTE_MASTIFF);
+            context.Repeat(40s, 60s);
+        });
+    }
+
+    void PrisonTalk(uint32 entry, uint8 text)
+    {
+        // Resolve the speaker at the time of the line, including after a reset.
+        std::vector<Creature*> speakers;
+        me->GetCreatureListWithEntryInGrid(speakers, entry, 30.0f);
+        std::erase_if(speakers, [](Creature* speaker) { return !speaker->IsAlive() || !speaker->IsAIEnabled(); });
+        if (!speakers.empty())
+            Trinity::Containers::SelectRandomContainerElement(speakers)->AI()->Talk(text);
     }
 
     void JustEngagedWith(Unit* who) override
     {
+        // A pull can interrupt a conversation between the taunt and the reply.
+        scheduler.CancelAll();
         BossAI::JustEngagedWith(who);
         Talk(SAY_AGGRO);
+        if (!IsHeroic())
+        {
+            scheduler.Schedule(4s, [this](TaskContext) { PrisonTalk(NPC_MAGISTRATE_HENRY_MALEB, SAY_CHEER); });
+            scheduler.Schedule(10s, [this](TaskContext) { PrisonTalk(NPC_FORSAKEN_TROOPER, SAY_CHEER); });
+        }
+
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
         instance->DoUpdateWorldState(WORLD_STATE_ID_PARDON_DENIED, 0);
 
         events.ScheduleEvent(EVENT_ASPHYXIATE, IsHeroic() ? 18s : 15500ms);
         events.ScheduleEvent(EVENT_PAIN_AND_SUFFERING, 6s);
+    }
+
+    void KilledUnit(Unit* target) override
+    {
+        if (!IsHeroic() && target->IsPlayer())
+            Talk(SAY_SLAY);
     }
 
     void JustDied(Unit* /*killer*/) override
@@ -166,6 +231,8 @@ struct boss_baron_ashbury : public BossAI
 
     void UpdateAI(uint32 diff) override
     {
+        scheduler.Update(diff);
+
         if (!UpdateVictim())
             return;
 
@@ -203,7 +270,7 @@ struct boss_baron_ashbury : public BossAI
                         break;
                     }
                     Talk(SAY_STAY_OF_EXECUTION);
-                    Talk(SAY_ANNOUNCE_STAY_OF_EXECUTION);
+                    Talk(IsHeroic() ? SAY_ANNOUNCE_STAY_OF_EXECUTION : SAY_ANNOUNCE_STAY_NORMAL);
                     if (_phaseTwoTriggered)
                         events.ScheduleEvent(EVENT_DARK_ARCHANGEL_FORM, 1ms);
                     break;
