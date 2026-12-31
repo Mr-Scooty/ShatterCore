@@ -18,32 +18,16 @@
 /*
  * Archbishop Benedictus (54938) - final boss of Hour of Twilight.
  *
- * Choreography from retail sniffs + era DBM (timings observed twice):
- *  - He greets the party at the ramp ("Get inside, quickly!"), seals it behind
- *    them with Holy Wall on the Holy Shield stalker, walks back to the flooded
- *    platform, demands the Dragon Soul from Thrall and - 51.5s of dialogue later
- *    (DBM's TimerCombatStart matches to the decisecond) - turns hostile.
- *  - Phase 1 "the Light": Smite filler (104503, every 13.5s), Righteous Shear
- *    (46s), Purifying Light (3 orbs riding him as vehicle passengers, then
- *    hopping to players and detonating into persistent Purified pools), Wave of
- *    Virtue (a wave rider summoned at one of three sniffed west-edge lanes via
- *    the native spell_target_position spells, sweeping east at 10 yd/s).
- *    Thrall shears off orb volleys with Chain Lightning, dispels Righteous
- *    Shear, and shelters the party from waves with a Water Shell.
- *  - At 60%: Twilight Epiphany - the native 5s aura ends in a platform-wide
- *    blast (103755) and Engulfing Twilight (103762, retargeted onto Thrall),
- *    imprisoning him for the rest of the fight; Transform (103765) swaps
- *    Benedictus to his Twilight Father form (creature 54953 / model 38992).
- *  - Phase 2 mirrors the kit shadow-flavored with no Thrall support: orbs are
- *    attackable and must be shot down or all three leave pools; waves have no
- *    shell. The flooded floor's state controller (55445) drives the Seaping
- *    Light/Twilight ambience pulses throughout.
+ * The ramp meeting leads into a 51.5 second revelation. Thrall assists
+ * during the light phase. Twilight Epiphany at 60% imprisons him and
+ * makes the sparks visible for Eclipse.
  */
 
 #include "ScriptMgr.h"
 #include "Containers.h"
 #include "GameObject.h"
 #include "InstanceScript.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
@@ -78,6 +62,7 @@ enum Spells
     SPELL_WAVE_OF_VIRTUE_PULSE      = 103684,
 
     // Transition
+    SPELL_TWILIGHT_PHASE            = 103755,
     SPELL_TWILIGHT_EPIPHANY         = 103754, // 5s aura; end-tick fires 103755 + 103762
     SPELL_ENGULFING_TWILIGHT        = 103762, // Thrall's prison (retargeted by spell script)
     SPELL_TRANSFORM                 = 103765, // native transform into 54953 (Twilight Father)
@@ -229,6 +214,7 @@ struct boss_archbishop_benedictus : public BossAI
                 if (_metParty)
                     break;
                 _metParty = true;
+                me->setActive(true);
                 Talk(SAY_GET_INSIDE);
                 me->SetWalk(false);
                 me->GetMotionMaster()->MoveSmoothPath(POINT_RAMP_TOP, RampPathUp, std::size(RampPathUp), false);
@@ -246,6 +232,7 @@ struct boss_archbishop_benedictus : public BossAI
         if (_revealStarted || _turnedHostile)
             return;
         _revealStarted = true;
+        me->setActive(true);
         Talk(SAY_DEMAND_SOUL);
         events.ScheduleEvent(EVENT_REVEAL_THRALL_REFUSE, 5300ms);
         events.ScheduleEvent(EVENT_REVEAL_THIS_WAY, 12600ms);
@@ -265,6 +252,7 @@ struct boss_archbishop_benedictus : public BossAI
                 events.ScheduleEvent(EVENT_RAMP_RETURN, 12s);
                 break;
             case POINT_FIGHT_ANCHOR:
+                me->SetHomePosition(FightAnchor);
                 me->SetFacingTo(FightAnchor.GetOrientation());
                 // Seal the ramp behind the party.
                 if (Creature* shield = me->FindNearestCreature(NPC_HOLY_SHIELD, 200.0f))
@@ -329,7 +317,7 @@ struct boss_archbishop_benedictus : public BossAI
         events.ScheduleEvent(EVENT_SMITE, 6s, 0, PHASE_LIGHT);
         events.ScheduleEvent(EVENT_SHEAR, 8500ms, 0, PHASE_LIGHT);
         events.ScheduleEvent(EVENT_ORBS, 11s, 0, PHASE_LIGHT);
-        events.ScheduleEvent(EVENT_WAVE, 30500ms, 0, PHASE_LIGHT);
+        events.ScheduleEvent(EVENT_WAVE, 30s, 0, PHASE_LIGHT);
         if (Creature* thrall = instance->GetCreature(DATA_THRALL_EPILOGUE))
             if (thrall->IsAIEnabled())
                 thrall->AI()->DoAction(ACTION_BENEDICTUS_ENGAGED);
@@ -340,7 +328,7 @@ struct boss_archbishop_benedictus : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (_transformed || !me->HealthBelowPctDamaged(60, damage))
+        if (_transformed || damage >= me->GetHealth() || !me->HealthBelowPctDamaged(60, damage))
             return;
         _transformed = true;
         events.Reset();
@@ -390,6 +378,7 @@ struct boss_archbishop_benedictus : public BossAI
     void JustDied(Unit* /*killer*/) override
     {
         _JustDied();
+        ClearEncounter();
         Talk(SAY_DEATH);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         if (Creature* thrall = instance->GetCreature(DATA_THRALL_EPILOGUE))
@@ -403,17 +392,32 @@ struct boss_archbishop_benedictus : public BossAI
                 controller->AI()->DoAction(ACTION_CONTROLLER_RESET);
     }
 
+    void ClearEncounter()
+    {
+        for (uint32 spell : { SPELL_TWILIGHT_PHASE, SPELL_RIGHTEOUS_SHEAR, SPELL_TWILIGHT_SHEAR, SPELL_WATER_SHELL_BUFF })
+            instance->DoRemoveAurasDueToSpellOnPlayers(spell);
+        if (Creature* shield = me->FindNearestCreature(NPC_HOLY_SHIELD, 200.0f))
+            shield->RemoveAurasDueToSpell(SPELL_HOLY_WALL);
+        if (Creature* shell = me->FindNearestCreature(NPC_WATER_SHELL, 120.0f))
+            shell->DespawnOrUnsummon();
+    }
+
     void EnterEvadeMode(EvadeReason why) override
     {
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        ClearEncounter();
         if (Creature* thrall = instance->GetCreature(DATA_THRALL_EPILOGUE))
-            thrall->RemoveAurasDueToSpell(SPELL_ENGULFING_TWILIGHT);
+            thrall->AI()->DoAction(ACTION_RESET_SUPPORT);
         BossAI::EnterEvadeMode(why);
     }
 
     void UpdateAI(uint32 diff) override
     {
         events.Update(diff);
+
+        // Leave overdue events on the queue until Smite finishes.
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
 
         // Reveal RP runs outside of combat.
         while (uint32 eventId = events.ExecuteEvent())
@@ -444,6 +448,8 @@ struct boss_archbishop_benedictus : public BossAI
                     continue;
                 case EVENT_REVEAL_HOSTILE:
                     TurnHostile();
+                    if (me->SelectNearestPlayer(60.0f))
+                        DoZoneInCombat();
                     continue;
                 default:
                     break;
@@ -473,7 +479,7 @@ struct boss_archbishop_benedictus : public BossAI
                     break;
                 case EVENT_WAVE:
                     LaunchWave();
-                    events.Repeat(48500ms);
+                    events.Repeat(30s);
                     break;
                 case EVENT_PHASE_TWO:
                     events.SetPhase(PHASE_TWILIGHT);
@@ -485,7 +491,7 @@ struct boss_archbishop_benedictus : public BossAI
                         if (controller->IsAIEnabled())
                             controller->AI()->DoAction(ACTION_CONTROLLER_TWILIGHT);
                     events.ScheduleEvent(EVENT_ORBS, 1s);
-                    events.ScheduleEvent(EVENT_WAVE, 9600ms);
+                    events.ScheduleEvent(EVENT_WAVE, 30s);
                     events.ScheduleEvent(EVENT_SMITE, 10800ms);
                     events.ScheduleEvent(EVENT_SHEAR, 13200ms);
                     break;
@@ -513,7 +519,8 @@ struct npc_hot_thrall_epilogue : public ScriptedAI
 {
     npc_hot_thrall_epilogue(Creature* creature) : ScriptedAI(creature), _instance(creature->GetInstanceScript())
     {
-        me->SetImmuneToNPC(true);
+        // Engulfing Twilight must be able to hit Thrall.
+        me->SetImmuneToNPC(false);
         me->SetReactState(REACT_PASSIVE);
     }
 
@@ -522,18 +529,35 @@ struct npc_hot_thrall_epilogue : public ScriptedAI
         switch (action)
         {
             case ACTION_BENEDICTUS_ENGAGED:
+                _events.Reset();
                 DoCastSelf(SPELL_THRALL_PULL_BUFF, true);
                 _events.ScheduleEvent(EVENT_THRALL_WATER_BOLT, 3s);
                 _events.ScheduleEvent(EVENT_THRALL_CLEANSE_SCAN, 2s);
                 break;
-            case ACTION_THRALL_IMPRISONED:
             case ACTION_THRALL_RELEASED:
+                OpenPortal();
+                [[fallthrough]];
+            case ACTION_RESET_SUPPORT:
+            case ACTION_THRALL_IMPRISONED:
+                me->RemoveAurasDueToSpell(SPELL_THRALL_PULL_BUFF);
                 _events.Reset();
                 me->InterruptNonMeleeSpells(false);
                 break;
             default:
                 break;
         }
+    }
+
+    void JustAppeared() override
+    {
+        if (_instance->GetBossState(DATA_ARCHBISHOP_BENEDICTUS) == DONE)
+            OpenPortal();
+    }
+
+    void OpenPortal()
+    {
+        if (!me->FindNearestGameObject(GO_TELEPORTER, 25.0f))
+            me->SummonGameObject(GO_TELEPORTER, { 3564.0f, 266.0f, -115.97f, 2.9f }, QuaternionData::fromEulerAnglesZYX(2.9f, 0.0f, 0.0f), 0);
     }
 
     void SetData(uint32 type, uint32 /*value*/) override
@@ -546,7 +570,11 @@ struct npc_hot_thrall_epilogue : public ScriptedAI
             case DATA_WAVE_INCOMING:
                 // Raise the Water Shell shelter right next to himself.
                 if (Creature* shell = me->SummonCreature(NPC_WATER_SHELL, me->GetPositionX() + 3.0f, me->GetPositionY(), me->GetPositionZ(), 0.0f, TEMPSUMMON_TIMED_DESPAWN, 16000))
+                {
+                    shell->SetReactState(REACT_PASSIVE);
+                    shell->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
                     me->CastSpell(shell, SPELL_WATER_SHELL, true);
+                }
                 break;
             default:
                 break;
@@ -590,7 +618,10 @@ struct npc_hot_thrall_epilogue : public ScriptedAI
                     break;
                 case EVENT_THRALL_CHAIN_LIGHTNING:
                     if (Creature* orb = me->FindNearestCreature(NPC_PURIFYING_LIGHT, 100.0f, true))
+                    {
+                        me->InterruptNonMeleeSpells(false);
                         me->CastSpell(orb, SPELL_CHAIN_LIGHTNING, false);
+                    }
                     break;
                 default:
                     break;
@@ -624,7 +655,7 @@ struct npc_hot_benedictus_orb : public ScriptedAI
 
         // Rise above the boss like the sniffed vehicle-seat fan.
         if (Unit* boss = summoner->ToUnit())
-            me->GetMotionMaster()->MovePoint(0, boss->GetPositionX(), boss->GetPositionY() + frand(-4.0f, 4.0f), boss->GetPositionZ() + 9.0f);
+            me->GetMotionMaster()->MovePoint(0, boss->GetPositionX(), boss->GetPositionY() + frand(-4.0f, 4.0f), boss->GetPositionZ() + 9.0f, false);
 
         _events.ScheduleEvent(EVENT_ORB_DETONATE, 8s);
     }
@@ -645,9 +676,12 @@ struct npc_hot_benedictus_orb : public ScriptedAI
         if (Creature* benedictus = _instance->GetCreature(DATA_ARCHBISHOP_BENEDICTUS))
             if (benedictus->IsAIEnabled())
                 target = benedictus->AI()->SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true);
-        Position dest = target ? target->GetPosition() : me->GetPosition();
-        dest.m_positionZ = -115.97f;
-        me->GetMotionMaster()->MoveJump(dest, 20.0f, 15.0f, EVENT_JUMP);
+        if (!target)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+        me->GetMotionMaster()->MoveJump(target->GetPosition(), 20.0f, 15.0f, EVENT_JUMP);
     }
 
     void MovementInform(uint32 type, uint32 id) override
@@ -673,7 +707,10 @@ private:
 // Purified (55427) / Twilight (55468) pools - persistent void zones left by orb blasts.
 struct npc_hot_benedictus_pool : public NullCreatureAI
 {
-    npc_hot_benedictus_pool(Creature* creature) : NullCreatureAI(creature) { }
+    npc_hot_benedictus_pool(Creature* creature) : NullCreatureAI(creature)
+    {
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+    }
 
     void IsSummonedBy(Unit* /*summoner*/) override
     {
@@ -690,7 +727,10 @@ struct npc_hot_benedictus_pool : public NullCreatureAI
 // lane by the native locational spells, sweeps 100yd east at 10 yd/s.
 struct npc_hot_benedictus_wave : public NullCreatureAI
 {
-    npc_hot_benedictus_wave(Creature* creature) : NullCreatureAI(creature) { }
+    npc_hot_benedictus_wave(Creature* creature) : NullCreatureAI(creature)
+    {
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+    }
 
     void IsSummonedBy(Unit* /*summoner*/) override
     {
@@ -745,6 +785,26 @@ struct npc_hot_benedictus_controller : public NullCreatureAI
             default:
                 break;
         }
+    }
+};
+
+// The water surface is below the raised platform. The DBC pulses have
+// instance-wide radii, so restrict both the vulnerability and damage to
+// players down in the water around the platform.
+class spell_benedictus_seaping : public SpellScript
+{
+    void FilterWater(std::list<WorldObject*>& targets)
+    {
+        targets.remove_if([this](WorldObject* target)
+        {
+            return !target->IsPlayer() || target->GetPositionZ() > -118.0f || target->GetExactDist2d(GetCaster()) > 70.0f;
+        });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_benedictus_seaping::FilterWater, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
+        OnObjectAreaTargetSelect.Register(&spell_benedictus_seaping::FilterWater, EFFECT_1, TARGET_UNIT_SRC_AREA_ENEMY);
     }
 };
 
@@ -814,6 +874,7 @@ void AddSC_boss_archbishop_benedictus()
     RegisterHourOfTwilightCreatureAI(npc_hot_benedictus_pool);
     RegisterHourOfTwilightCreatureAI(npc_hot_benedictus_wave);
     RegisterHourOfTwilightCreatureAI(npc_hot_benedictus_controller);
+    RegisterSpellScript(spell_benedictus_seaping);
     RegisterSpellScript(spell_benedictus_wave_pulse);
     RegisterSpellScript(spell_benedictus_chain_lightning);
 }

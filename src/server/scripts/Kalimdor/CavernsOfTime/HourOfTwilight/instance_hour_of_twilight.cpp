@@ -22,19 +22,22 @@
 #include "GameObject.h"
 #include "InstanceScript.h"
 #include "Map.h"
+#include "Player.h"
 #include "hour_of_twilight.h"
 
 namespace HourOfTwilight
 {
 enum HOTInstanceSpells
 {
+    SPELL_TWILIGHT_PHASE = 103755,
     SPELL_CANCEL_ECLIPSE = 110260 // Serverside - fail event for criteria 18669 (Eclipse spark counter)
 };
 
 enum HOTInstanceEvents
 {
     EVENT_OPEN_ICEWALLS = 1,        // both walls open 10s after Arcurion dies (sniffed)
-    EVENT_REVEAL_GALAKROND_THRALL   // fallback in case the frozen Thrall's wolf-run RP is interrupted
+    EVENT_CALL_WARDENS,
+    EVENT_REVEAL_GALAKROND_THRALL,  // fallback in case the frozen Thrall's wolf-run RP is interrupted
 };
 
 ObjectData const creatureData[] =
@@ -55,7 +58,6 @@ ObjectData const gameobjectData[] =
 {
     { GO_ICEWALL_ARENA,           DATA_ICEWALL_ARENA          },
     { GO_ICEWALL_EXIT,            DATA_ICEWALL_EXIT           },
-    { GO_EXIT_PORTAL,             DATA_EXIT_PORTAL            },
     { 0,                          0                           } // END
 };
 
@@ -68,6 +70,12 @@ class instance_hour_of_twilight : public InstanceMapScript
 {
 public:
     instance_hour_of_twilight() : InstanceMapScript(HOTScriptName, 940) { }
+
+    void OnPlayerLeave(InstanceMap* /*map*/, Player* player) override
+    {
+        player->RemoveAurasDueToSpell(SPELL_TWILIGHT_PHASE);
+        player->FailAchievementCriteria(AchievementCriteriaFailEvent::BeSpellTarget, SPELL_CANCEL_ECLIPSE);
+    }
 
     struct instance_hour_of_twilight_InstanceMapScript : public InstanceScript
     {
@@ -103,6 +111,21 @@ public:
                     // 54971 is both the Benedictus fight ally and the epilogue quest ender.
                     creature->SetVisible(_escortStage >= STAGE_BENEDICTUS_READY);
                     break;
+                case NPC_TWILIGHT_SPARK:
+                    creature->SetReactState(REACT_PASSIVE);
+                    break;
+                case NPC_TWILIGHT_ASSASSIN:
+                case NPC_TWILIGHT_RANGER:
+                case NPC_TWILIGHT_SHADOW_WALKER:
+                case NPC_TWILIGHT_THUG:
+                case NPC_TWILIGHT_BRUISER:
+                case NPC_FACELESS_BRUTE:
+                case NPC_FACELESS_SHADOW_WEAVER:
+                case NPC_SHADOW_BORER:
+                    // The camps charge the road in waves. Keep them off Thrall until called.
+                    creature->SetReactState(REACT_PASSIVE);
+                    creature->SetImmuneToAll(true);
+                    break;
                 case NPC_ARCURION:
                     // Revealed by the frozen-leg Thrall's ready check on a live run; a grid
                     // reload at that stage skips the materialize RP.
@@ -115,7 +138,7 @@ public:
                     creature->SetVisible(_escortStage >= STAGE_ASIRA_READY && _escortStage < STAGE_ASIRA_DONE);
                     break;
                 case NPC_LIFE_WARDEN_TAXI:
-                    creature->SetVisible(_escortStage >= STAGE_ASIRA_DONE);
+                    creature->SetVisible(false);
                     break;
                 // Canyon ambushers reveal at their scripted beats during leg 1.
                 case NPC_FROZEN_SERVITOR:
@@ -142,9 +165,14 @@ public:
                 case GO_ICEWALL_EXIT:
                     go->SetGoState(_escortStage >= STAGE_ARCURION_DONE ? GO_STATE_ACTIVE : GO_STATE_READY);
                     break;
-                case GO_EXIT_PORTAL:
-                    if (_escortStage < STAGE_BENEDICTUS_DONE)
-                        go->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
+                case GO_TELEPORTER:
+                    // Only the permanent portal at the entrance is a checkpoint.
+                    if (go->GetSpawnId())
+                    {
+                        _checkpoint = go->GetGUID();
+                        if (_escortStage < STAGE_ARCURION_DONE)
+                            go->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
+                    }
                     break;
                 default:
                     break;
@@ -179,6 +207,16 @@ public:
             if (stage <= _escortStage)
                 return; // monotonic - never regress a checkpoint
 
+            // The actors are outside the escort's visibility range. Load them
+            // before publishing the stage so they take the live arrival path.
+            if (stage == STAGE_ASIRA_READY)
+            {
+                instance->LoadGrid(4222.2f, 562.3f);
+                instance->LoadGrid(4114.7f, 563.0f);
+            }
+            else if (stage == STAGE_BENEDICTUS_READY)
+                instance->LoadGrid(3550.0f, 273.4f);
+
             _escortStage = stage;
 
             switch (stage)
@@ -190,6 +228,8 @@ public:
                         frozen->SetVisible(true);
                     break;
                 case STAGE_ARCURION_DONE:
+                    if (GameObject* portal = instance->GetGameObject(_checkpoint))
+                        portal->RemoveFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
                     _events.ScheduleEvent(EVENT_OPEN_ICEWALLS, 10s);
                     _events.ScheduleEvent(EVENT_REVEAL_GALAKROND_THRALL, 90s);
                     break;
@@ -205,19 +245,13 @@ public:
                 {
                     if (Creature* thrall = GetCreature(DATA_THRALL_TITANS))
                         thrall->SetVisible(true);
-                    for (auto const& [spawnId, creature] : instance->GetCreatureBySpawnIdStore())
-                        if (creature->GetEntry() == NPC_LIFE_WARDEN_TAXI)
-                            creature->SetVisible(true);
+                    _events.ScheduleEvent(EVENT_CALL_WARDENS, 27s);
                     break;
                 }
                 case STAGE_BENEDICTUS_READY:
                     if (Creature* benedictus = GetCreature(DATA_ARCHBISHOP_BENEDICTUS))
                         if (benedictus->IsAIEnabled())
                             benedictus->AI()->DoAction(ACTION_BENEDICTUS_MEET_PARTY);
-                    break;
-                case STAGE_BENEDICTUS_DONE:
-                    if (GameObject* portal = GetGameObject(DATA_EXIT_PORTAL))
-                        portal->RemoveFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
                     break;
                 default:
                     break;
@@ -228,8 +262,23 @@ public:
 
         bool SetBossState(uint32 type, EncounterState state) override
         {
+            EncounterState previous = GetBossState(type);
             if (!InstanceScript::SetBossState(type, state))
                 return false;
+
+            if (type == DATA_ARCHBISHOP_BENEDICTUS && (state == IN_PROGRESS || previous == IN_PROGRESS))
+            {
+                // 18669 is scoped to a single attempt. Boss kill credit has already
+                // been distributed when JustDied calls SetBossState(DONE).
+                for (auto const& ref : instance->GetPlayers())
+                    if (Player* player = ref.GetSource())
+                        player->FailAchievementCriteria(AchievementCriteriaFailEvent::BeSpellTarget, SPELL_CANCEL_ECLIPSE);
+
+                if (previous == IN_PROGRESS && state != DONE)
+                    for (auto const& [spawnId, creature] : instance->GetCreatureBySpawnIdStore())
+                        if (creature->GetEntry() == NPC_TWILIGHT_SPARK && !creature->IsAlive())
+                            creature->Respawn();
+            }
 
             if (state == DONE)
             {
@@ -242,9 +291,6 @@ public:
                         SetEscortStage(STAGE_ASIRA_DONE);
                         break;
                     case DATA_ARCHBISHOP_BENEDICTUS:
-                        // Reset every player's Eclipse spark counter (fail event for criteria
-                        // 18669) so spark kills after the boss died never roll into a later run.
-                        DoCastSpellOnPlayers(SPELL_CANCEL_ECLIPSE);
                         SetEscortStage(STAGE_BENEDICTUS_DONE);
                         break;
                     default:
@@ -262,6 +308,12 @@ public:
             {
                 switch (eventId)
                 {
+                    case EVENT_CALL_WARDENS:
+                        instance->LoadGrid(4114.7f, 563.0f);
+                        for (auto const& [spawnId, creature] : instance->GetCreatureBySpawnIdStore())
+                            if (creature->GetEntry() == NPC_LIFE_WARDEN_TAXI && creature->IsAIEnabled())
+                                creature->AI()->DoAction(ACTION_PREPARE_TAXI);
+                        break;
                     case EVENT_OPEN_ICEWALLS:
                         if (GameObject* wall = GetGameObject(DATA_ICEWALL_ARENA))
                             wall->SetGoState(GO_STATE_ACTIVE);
@@ -313,6 +365,7 @@ public:
 
     private:
         EventMap _events;
+        ObjectGuid _checkpoint;
         EscortStage _escortStage;
     };
 

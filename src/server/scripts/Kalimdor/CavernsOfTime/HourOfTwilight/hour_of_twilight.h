@@ -43,7 +43,6 @@ enum HOTDataTypes
     DATA_THRALL_EPILOGUE            = 7,   // 54971 - Benedictus ally + quest ender
     DATA_ICEWALL_ARENA              = 8,   // GO 210049 - open by default, closes at Arcurion's reveal
     DATA_ICEWALL_EXIT               = 9,   // GO 210048 - closed until Arcurion dies
-    DATA_EXIT_PORTAL                = 10,  // GO 210026
     DATA_LIFE_WARDEN_THRALLS        = 11,  // 55415 - the crashed drake
 
     // SetData / GetData channels
@@ -125,7 +124,7 @@ enum HOTGameObjectIds
 {
     GO_ICEWALL_ARENA                = 210049,
     GO_ICEWALL_EXIT                 = 210048,
-    GO_EXIT_PORTAL                  = 210026
+    GO_TELEPORTER                   = 210026
 };
 
 enum HOTActions
@@ -146,7 +145,9 @@ enum HOTActions
     ACTION_CONTROLLER_TWILIGHT      = 13, // Earthen Shell Target: P2 water state
     ACTION_CONTROLLER_RESET         = 14,
     ACTION_THRALL_ENTER_CHAMBER     = 15, // Benedictus returned to his anchor - gauntlet Thrall walks in
-    ACTION_BENEDICTUS_REVEAL        = 16  // fight-Thrall in position - the betrayal dialogue begins
+    ACTION_BENEDICTUS_REVEAL        = 16, // fight-Thrall in position - the betrayal dialogue begins
+    ACTION_PREPARE_TAXI             = 17,
+    ACTION_RESET_SUPPORT            = 18
 };
 
 template<class AI>
