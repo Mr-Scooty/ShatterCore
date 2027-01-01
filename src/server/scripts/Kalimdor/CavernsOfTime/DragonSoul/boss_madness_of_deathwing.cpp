@@ -535,10 +535,9 @@ void ApplyLFRHealth(Creature* creature, InstanceScript const* instance)
     }
 }
 
-// CreatureTemplate health modifiers are stored as float32 and cannot produce
-// all four retail values exactly. Keep both health-linked Deathwing units on
-// the explicit values supplied for this realm; Raid Finder retains its
-// separate 25-player donor profile.
+// Keep the exact normal-mode values for the two linked units. Heroic
+// templates already share the same base pool. The instance applies the
+// optional Power of the Aspects reduction on top of that pool.
 void ApplyDeathwingHealth(Creature* creature, InstanceScript const* instance)
 {
     if (!instance)
@@ -558,12 +557,6 @@ void ApplyDeathwingHealth(Creature* creature, InstanceScript const* instance)
             break;
         case RAID_DIFFICULTY_25MAN_NORMAL:
             maxHealth = 381360480;
-            break;
-        case RAID_DIFFICULTY_10MAN_HEROIC:
-            maxHealth = 106901181;
-            break;
-        case RAID_DIFFICULTY_25MAN_HEROIC:
-            maxHealth = 320763669;
             break;
         default:
             return;
@@ -1010,14 +1003,20 @@ struct boss_madness_of_deathwing : public BossAI
                     events.Repeat(1s);
                     break;
                 case EVENT_CONGEALING_BLOOD_PING:
-                    // 109089's summon missile lands at the explicit target -
-                    // fire it at a random Congealing Blood Target stalker
+                    // Choose the edge of the platform once per wave. The entire
+                    // stream can then be slowed and cleaved together.
                     if (Creature* deathwing = GetPhaseTwoDeathwing())
                     {
-                        std::list<Creature*> stalkers;
-                        deathwing->GetCreatureListWithEntryInGrid(stalkers, NPC_CONGEALING_BLOOD_TARGET, 200.f);
-                        if (!stalkers.empty())
-                            deathwing->CastSpell(Trinity::Containers::SelectRandomContainerElement(stalkers), SPELL_CONGEALING_BLOOD_PING, true);
+                        if (_congealingPingsLeft % BloodsPerWave == 0)
+                        {
+                            std::list<Creature*> stalkers;
+                            deathwing->GetCreatureListWithEntryInGrid(stalkers, NPC_CONGEALING_BLOOD_TARGET, 200.f);
+                            _congealingTarget = stalkers.empty() ? ObjectGuid::Empty
+                                : Trinity::Containers::SelectRandomContainerElement(stalkers)->GetGUID();
+                        }
+
+                        if (Creature* target = ObjectAccessor::GetCreature(*deathwing, _congealingTarget))
+                            deathwing->CastSpell(target, SPELL_CONGEALING_BLOOD_PING, true);
                     }
                     if (_congealingPingsLeft && --_congealingPingsLeft > 0)
                         events.Repeat(500ms);
@@ -1050,7 +1049,9 @@ private:
     bool _firstAssaultRecorded;
     uint8 _assaultedDragonAspect;
     uint8 _aspectForKilledTentacle;
-    uint8 _congealingPingsLeft = 0;
+    static constexpr uint8 BloodsPerWave = 10;
+    ObjectGuid _congealingTarget;
+    uint32 _congealingPingsLeft = 0;
     uint8 _nextCongealingTimeoutStage;
     LimbTentacleData _limbData;
     std::array<uint8, MAX_DRAGON_ASPECTS> _playersAtAspects;
@@ -1122,7 +1123,7 @@ private:
         // per wave on both heroic raid sizes. Nearby threshold crossings
         // queue rather than discarding an in-progress wave.
         bool const burstActive = _congealingPingsLeft > 0;
-        _congealingPingsLeft += 10;
+        _congealingPingsLeft += BloodsPerWave;
         if (!burstActive)
             events.ScheduleEvent(EVENT_CONGEALING_BLOOD_PING, 1ms, 0, PHASE_TWO);
     }

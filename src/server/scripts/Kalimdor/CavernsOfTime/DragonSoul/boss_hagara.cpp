@@ -168,9 +168,8 @@ constexpr uint32 SchedulerGroupLightning = 4;
 Position const PlatformCenter = { 13587.29f, 13611.83f, 122.503f, 0.0f };
 Position const GroundHome     = { 13579.00f, 13612.00f, 122.55f,  0.0f };
 
-// The four permanent Crystal Conductors sit on the platform cardinals; on
-// heroic, four extra conductors are summoned on the intercardinals (the
-// Binding Crystal spots) for the lightning phase
+// Four permanent Crystal Conductors sit on the platform cardinals.
+// On 10-player heroic the Binding Crystal spots house four more.
 Position const ExtraConductorPositions[4] =
 {
     { 13557.42f, 13643.13f, 123.567f, 5.480f }, // NW
@@ -234,7 +233,7 @@ HagaraTuning const& GetTuning(InstanceScript const* instance, Map const* map)
     static HagaraTuning const lfr    = { 5,  976374, 5, 4, 60000, false };
     static HagaraTuning const n10    = { 2,  542430, 3, 4, 60000, false };
     static HagaraTuning const n25    = { 5, 1394820, 5, 4, 60000, false };
-    static HagaraTuning const h10    = { 2,  488187, 3, 8, 85000, true  };
+    static HagaraTuning const h10    = { 2,  697410, 3, 8, 85000, true  };
     static HagaraTuning const h25    = { 6, 1937250, 5, 4, 85000, true  };
 
     if (IsLFR(instance))
