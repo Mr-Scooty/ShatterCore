@@ -765,7 +765,7 @@ class spell_baleroc_tormented_AuraScript : public AuraScript
     void HandleProc(ProcEventInfo& eventInfo)
     {
         Unit* healer = eventInfo.GetActor();
-        uint32 const gained = GetStackAmount() / 3;
+        uint32 const gained = GetStackAmount() / (healer->GetMap()->GetDifficulty() == RAID_DIFFICULTY_25MAN_HEROIC ? 5 : 3);
         if (!gained)
             return;
 

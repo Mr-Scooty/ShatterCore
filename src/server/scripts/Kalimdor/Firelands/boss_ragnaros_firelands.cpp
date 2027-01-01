@@ -76,6 +76,8 @@ enum Spells
     SPELL_LEGS_HEAL                             = 100346,
     SPELL_TRANSFORM                             = 100420,
     SPELL_SUPERHEATED                           = 100593,
+    SPELL_MAGMA_GEYSER_SUMMON                   = 100820,
+    SPELL_MAGMA_GEYSER                          = 100858,
     SPELL_DREADFLAME_SUMMON_CONTROLLER          = 100679,
     SPELL_DREADFLAME_PERIODIC                   = 100691,
     SPELL_DREADFLAME_MISSILE                    = 100675,
@@ -87,6 +89,8 @@ enum Spells
     SPELL_MAGMA_TRAP_VISUAL                     = 98179,
     SPELL_MAGMA_TRAP_PERIODIC_AURA              = 98172,
     SPELL_MAGMA_TRAP_ERUPTION                   = 98175,
+    SPELL_MAGMA_TRAP_VULNERABILITY              = 100238,
+    SPELL_MAGMA_TRAP_VULNERABILITY_25           = 100239,
 
     // Sulfuras Smash
     SPELL_LAVA_WAVE_N                           = 98874,
@@ -115,6 +119,7 @@ enum Spells
     SPELL_INVIS_PRE_VISUAL_2                    = 100153,
     SPELL_MOLTEN_SEED_AOE                       = 98497,
     SPELL_MOLTEN_SEED_VISUAL                    = 98520,
+    SPELL_MOLTEN_POWER_PERIODIC                 = 100157,
     SPELL_MOLTEN_POWER                          = 100158,
     SPELL_MOLTEN_INFERNO                        = 100253,
     SPELL_AGGRO_DEMON_CREATOR                   = 100142,
@@ -165,6 +170,9 @@ enum Spells
     // Cloudburst
     SPELL_CLOUDBURST_VISUAL                     = 100758,
     SPELL_DELUGE                                = 100713,
+    SPELL_DELUGE_25                             = 101015,
+    SPELL_SUPERHEATED_DAMAGE                    = 100594,
+    SPELL_SUPERHEATED_DAMAGE_25                 = 100915,
 
     // Magma
     SPELL_KNOCKBACK_PERIODIC                    = 99908
@@ -238,6 +246,7 @@ enum Events
     EVENT_TALK_EMERGE_HEROIC,
     EVENT_BREAK_FREE,
     EVENT_SUPERHEATED,
+    EVENT_MAGMA_GEYSER,
     EVENT_ENTRAPPING_ROOTS,
     EVENT_EMPOWER_SULFURAS,
     EVENT_DREADFLAME,
@@ -398,7 +407,7 @@ static std::array<EngulfingFlamesSpellIds, 3> EngulfingFlamesData =
 struct boss_ragnaros_firelands : public BossAI
 {
     boss_ragnaros_firelands(Creature* creature) : BossAI(creature, DATA_RAGNAROS),
-        _defeatedSonsOfFlame(0), _defeated(IsHeroic()), _canBeKilled(false)
+        _defeatedSonsOfFlame(0), _defeated(false)
     {
         me->setActive(true); // ensure that the AI is being updated while Ragnaros is doing his arrival events
     }
@@ -406,6 +415,7 @@ struct boss_ragnaros_firelands : public BossAI
     void InitializeAI() override
     {
         BossAI::InitializeAI();
+        me->SetUnkillable(true);
         me->SetDisableGravity(true);
         me->SetControlled(true, UNIT_STATE_ROOT);
     }
@@ -544,7 +554,17 @@ struct boss_ragnaros_firelands : public BossAI
                 for (uint32 spellId : { SPELL_DREADFLAME_CONTROL_AURA_1, SPELL_DREADFLAME_CONTROL_AURA_2, SPELL_DREADFLAME_CONTROL_AURA_3, SPELL_DREADFLAME_CONTROL_AURA_4 })
                     summon->CastSpell(nullptr, spellId, true);
                 break;
+            case NPC_MAGMA_GEYSER:
+            {
+                summon->CastSpell(summon, SPELL_MAGMA_GEYSER, true);
+                std::list<Creature*> patches;
+                summon->GetCreatureListWithEntryInGrid(patches, NPC_BREADTH_OF_FROST, 5.0f);
+                for (Creature* patch : patches)
+                    patch->DespawnOrUnsummon();
+                break;
+            }
             case NPC_BREADTH_OF_FROST:
+                summon->DespawnOrUnsummon(90s);
                 if (Creature* cenarius = instance->GetCreature(DATA_CENARIUS))
                     cenarius->CastSpell(summon, SPELL_BREADTH_OF_FROST_CAST);
                 break;
@@ -607,9 +627,6 @@ struct boss_ragnaros_firelands : public BossAI
             events.SetPhase(PHASE_FOUR);
             me->SummonCreatureGroup(SUMMON_GROUP_ID_ARCHDRUIDS);
         }
-
-        if (damage >= me->GetHealth() && !_canBeKilled)
-            damage = me->GetHealth() - 1;
     }
 
     ObjectGuid GetGUID(int32 type /*= 0*/) const override
@@ -798,6 +815,8 @@ struct boss_ragnaros_firelands : public BossAI
                     break;
                 case EVENT_LEGS_HEAL:
                 {
+                    // Legs Heal adds 40%. The last hit can overshoot 10%.
+                    me->SetHealth(me->CountPctFromMaxHealth(10));
                     DoCastSelf(SPELL_LEGS_HEAL);
                     DoCastSelf(SPELL_TRANSFORM);
                     me->AddUnitState(UNIT_STATE_IGNORE_PATHFINDING); // @todo: remove this once mmaps for gameobjects are supported
@@ -843,15 +862,38 @@ struct boss_ragnaros_firelands : public BossAI
                     me->SendSetPlayHoverAnim(false);
                     me->SetAnimationTier(AnimationTier::Ground, false);
                     me->SetDisableGravity(false);
-                    _canBeKilled = true;
+                    // The creature template also clamps lethal damage at one health.
+                    me->SetUnkillable(false);
                     events.ScheduleEvent(EVENT_SET_AGGRESSIVE_REACT_STATE, 5s, 0, PHASE_FOUR);
                     events.ScheduleEvent(EVENT_SUPERHEATED, 5s, 0, PHASE_FOUR);
+                    events.ScheduleEvent(EVENT_MAGMA_GEYSER, 6s, 0, PHASE_FOUR);
                     // DBM 4.3.4 anchors these to the "Too soon!" yell, which happened 10 seconds ago:
                     // Breadth of Frost 33s, Dreadflame 48s, Entrapping Roots 67s, Empower Sulfuras ~83s
                     events.ScheduleEvent(EVENT_ENTRAPPING_ROOTS, 57s, 0, PHASE_FOUR);
                     events.ScheduleEvent(EVENT_DREADFLAME, 38s, 0, PHASE_FOUR);
                     events.ScheduleEvent(EVENT_BREADTH_OF_FROST, 23s, 0, PHASE_FOUR);
                     break;
+                case EVENT_MAGMA_GEYSER:
+                {
+                    // The client spells 100777/100822 describe a five-yard
+                    // cluster. Their destination selector is server-side.
+                    uint32 threshold = Is25ManRaid() ? 10 : 4;
+                    std::list<Player*> players;
+                    me->GetPlayerListInGrid(players, 150.0f);
+                    players.remove_if([](Player* player) { return !player->IsAlive() || player->IsGameMaster(); });
+                    auto cluster = std::find_if(players.begin(), players.end(), [&](Player* center)
+                    {
+                        return std::count_if(players.begin(), players.end(), [center](Player* player)
+                        {
+                            return center->GetExactDistSq(player) <= 25.0f;
+                        }) >= threshold;
+                    });
+                    if (cluster != players.end())
+                        me->CastSpell((*cluster)->GetPosition(), SPELL_MAGMA_GEYSER_SUMMON, true);
+
+                    events.Repeat(cluster == players.end() ? 1s : 10s);
+                    break;
+                }
                 case EVENT_SUPERHEATED:
                     DoCastSelf(SPELL_SUPERHEATED);
                     break;
@@ -892,7 +934,6 @@ private:
     ObjectGuid _splittingBlowTargetGUID;
     uint8 _defeatedSonsOfFlame;
     bool _defeated;
-    bool _canBeKilled;
 
     void FinishIntermissionPhase()
     {
@@ -943,7 +984,9 @@ private:
         instance->instance->SpawnGroupDespawn(SPAWN_GROUP_ID_RAGNAROS_STALKERS);
         events.Reset();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DELUGE);
+        for (uint32 spellId : { SPELL_DELUGE, SPELL_DELUGE_25, SPELL_SUPERHEATED_DAMAGE, SPELL_SUPERHEATED_DAMAGE_25,
+            SPELL_BREADTH_OF_FROST_AURA, SPELL_MAGMA_TRAP_VULNERABILITY, SPELL_MAGMA_TRAP_VULNERABILITY_25 })
+            instance->DoRemoveAurasDueToSpellOnPlayers(spellId);
 
         if (!IsHeroic())
         {
@@ -1385,7 +1428,6 @@ struct npc_ragnaros_archdruid : public NullCreatureAI
                     break;
                 case EVENT_CLOUDBURST:
                     DoCastAOE(SPELL_CLOUDBURST, CastSpellExtraArgs().AddSpellMod(SPELLVALUE_MAX_TARGETS, 1));
-                    _events.Repeat(50s);
                     break;
                 case EVENT_OUTRO_1:
                     if (me->GetEntry() == NPC_MALFURION_STORMRAGE)
@@ -1540,12 +1582,19 @@ struct npc_ragnaros_cloudburst : public NullCreatureAI
 
     void OnSpellClick(Unit* clicker, bool& result) override
     {
-        if (!_allowedSpellClicks)
+        if (!_allowedSpellClicks || !clicker->IsPlayer() || !clicker->IsAlive() ||
+            clicker->HasAura(SPELL_DELUGE) || clicker->HasAura(SPELL_DELUGE_25))
             result = false;
         else
         {
+            clicker->CastSpell(clicker, SPELL_DELUGE, true);
+            result = clicker->HasAura(SPELL_DELUGE) || clicker->HasAura(SPELL_DELUGE_25);
+            if (!result)
+                return;
+
+            clicker->RemoveAurasDueToSpell(SPELL_SUPERHEATED_DAMAGE);
+            clicker->RemoveAurasDueToSpell(SPELL_SUPERHEATED_DAMAGE_25);
             --_allowedSpellClicks;
-            clicker->CastSpell(nullptr, SPELL_DELUGE);
 
             if (!_allowedSpellClicks)
                 me->DespawnOrUnsummon();
@@ -1611,7 +1660,9 @@ class spell_ragnaros_magma_trap_periodic : public SpellScript
         if (!caster)
             return;
 
-        caster->CastSpell(nullptr, SPELL_MAGMA_TRAP_ERUPTION);
+        caster->CastSpell(nullptr, SPELL_MAGMA_TRAP_ERUPTION, true);
+        if (caster->GetMap()->IsHeroic())
+            caster->CastSpell(nullptr, SPELL_MAGMA_TRAP_VULNERABILITY, true);
 
         caster->RemoveAllAuras();
 
@@ -1880,7 +1931,7 @@ class spell_ragnaros_molten_seed_visual : public AuraScript
     {
         return ValidateSpellInfo(
         {
-            SPELL_MOLTEN_POWER,
+            SPELL_MOLTEN_POWER_PERIODIC,
             SPELL_MOLTEN_INFERNO,
             SPELL_AGGRO_DEMON_CREATOR,
             SPELL_REDUCE_CRITICAL_STRIKE_CHANCE_100_PCT,
@@ -1890,8 +1941,8 @@ class spell_ragnaros_molten_seed_visual : public AuraScript
 
     void HandlePeriodic(AuraEffect const* aurEff)
     {
-        if (aurEff->GetTickNumber() == uint32(aurEff->GetTotalTicks()))
-            GetTarget()->CastSpell(nullptr, SPELL_MOLTEN_POWER);
+        if (GetTarget()->GetMap()->IsHeroic() && aurEff->GetTickNumber() == uint32(aurEff->GetTotalTicks()))
+            GetTarget()->CastSpell(GetTarget(), SPELL_MOLTEN_POWER_PERIODIC, true);
     }
 
     void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
@@ -1915,6 +1966,45 @@ class spell_ragnaros_molten_seed_visual : public AuraScript
     {
         OnEffectPeriodic.Register(&spell_ragnaros_molten_seed_visual::HandlePeriodic, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
         AfterEffectRemove.Register(&spell_ragnaros_molten_seed_visual::HandleRemove, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// Molten Power is recalculated every 500 ms. Each other active
+// elemental within six yards contributes one stack, even when stationary.
+class spell_ragnaros_molten_power : public AuraScript
+{
+    void UpdatePower(AuraEffect const* /*aurEff*/)
+    {
+        PreventDefaultAction();
+        Unit* target = GetTarget();
+        std::list<Creature*> nearby;
+        target->GetCreatureListWithEntryInGrid(nearby, NPC_MOLTEN_ELEMENTAL, 6.0f);
+        nearby.remove_if([target](Creature* add)
+        {
+            return add == target || !add->IsAlive() || !add->HasAura(SPELL_MOLTEN_POWER_PERIODIC);
+        });
+
+        uint32 id = sSpellMgr->GetSpellIdForDifficulty(SPELL_MOLTEN_POWER, target);
+        if (nearby.empty())
+        {
+            target->RemoveAurasDueToSpell(id);
+            return;
+        }
+
+        Aura* power = target->GetAura(id);
+        if (!power)
+            power = target->AddAura(id, target);
+        if (power)
+        {
+            if (power->GetStackAmount() != nearby.size())
+                power->SetStackAmount(uint8(nearby.size()));
+            power->RefreshDuration();
+        }
+    }
+
+    void Register() override
+    {
+        OnEffectPeriodic.Register(&spell_ragnaros_molten_power::UpdatePower, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
     }
 };
 
@@ -2375,7 +2465,8 @@ class spell_ragnaros_dreadflame_control_aura_damage : public SpellScript
         targets.remove_if([](WorldObject const* target)
         {
             Unit const* unitTarget = target->ToUnit();
-            return (!unitTarget || !unitTarget->HasAura(SPELL_DREADFLAME_AREA_DUMMY_AURA));
+            return !unitTarget || !unitTarget->HasAura(SPELL_DREADFLAME_AREA_DUMMY_AURA)
+                || unitTarget->HasAura(SPELL_DELUGE) || unitTarget->HasAura(SPELL_DELUGE_25);
         });
     }
 
@@ -2449,6 +2540,9 @@ class spell_ragnaros_dreadflame_control_aura_deluge : public SpellScript
         if (!caster)
             return;
 
+        if (!GetHitUnit()->HasAura(SPELL_DELUGE) && !GetHitUnit()->HasAura(SPELL_DELUGE_25))
+            return;
+
         if (Aura const* aura = GetHitUnit()->GetAura(SPELL_DREADFLAME_AREA_DUMMY_AURA))
         {
             if (DynamicObject* dynObject = aura->GetDynobjOwner())
@@ -2502,6 +2596,31 @@ class spell_ragnaros_breadth_of_frost: public SpellScript
     }
 };
 
+// A Living Meteor consumes the ice. Its 99% damage reduction must
+// stay off for the entire ten-second freeze.
+class spell_ragnaros_frozen_meteor : public AuraScript
+{
+    void Freeze(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        GetTarget()->RemoveAurasDueToSpell(SPELL_LIVING_METEOR_DAMAGE_REDUCTION);
+        if (Creature* frost = GetCaster() ? GetCaster()->ToCreature() : nullptr)
+            if (frost->GetEntry() == NPC_BREADTH_OF_FROST)
+                frost->DespawnOrUnsummon(100ms);
+    }
+
+    void Thaw(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (GetTarget()->IsAlive())
+            GetTarget()->CastSpell(GetTarget(), SPELL_LIVING_METEOR_DAMAGE_REDUCTION, true);
+    }
+
+    void Register() override
+    {
+        AfterEffectApply.Register(&spell_ragnaros_frozen_meteor::Freeze, EFFECT_0, SPELL_AURA_MOD_STUN, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove.Register(&spell_ragnaros_frozen_meteor::Thaw, EFFECT_0, SPELL_AURA_MOD_STUN, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
 class spell_ragnaros_superheated : public SpellScript
 {
     bool Validate(SpellInfo const* /*spellInfo*/) override
@@ -2513,7 +2632,8 @@ class spell_ragnaros_superheated : public SpellScript
     {
         targets.remove_if([](WorldObject const* target)
         {
-            return (!target->IsUnit() || target->ToUnit()->HasAura(SPELL_BREADTH_OF_FROST_AURA));
+            return !target->IsPlayer() || target->ToUnit()->HasAura(SPELL_BREADTH_OF_FROST_AURA)
+                || target->ToUnit()->HasAura(SPELL_DELUGE) || target->ToUnit()->HasAura(SPELL_DELUGE_25);
         });
     }
 
@@ -2575,5 +2695,7 @@ void AddSC_boss_ragnaros_firelands()
     RegisterSpellScript(spell_ragnaros_dreadflame_control_aura_deluge);
     RegisterSpellScript(spell_ragnaros_breadth_of_frost_trigger);
     RegisterSpellScript(spell_ragnaros_breadth_of_frost);
+    RegisterSpellScript(spell_ragnaros_molten_power);
+    RegisterSpellScript(spell_ragnaros_frozen_meteor);
     RegisterSpellScript(spell_ragnaros_superheated);
 }
