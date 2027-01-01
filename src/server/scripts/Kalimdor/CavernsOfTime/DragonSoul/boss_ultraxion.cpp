@@ -91,10 +91,13 @@ enum Spells
     // Hour of Twilight
     SPELL_HOUR_OF_TWILIGHT          = 106371, // 5s cast; forks 109415/109416/109417
     SPELL_HOUR_OF_TWILIGHT_DAMAGE   = 103327, // triggered blast on twilight realm players
-    SPELL_LOOMING_DARKNESS_MISSILE  = 109231, // triggered by 103327; LFR forgiveness path
-    SPELL_LOOMING_DARKNESS          = 106498, // 120s LFR debuff
+    SPELL_LOOMING_DARKNESS_MISSILE  = 109231, // triggered by 103327 on heroic and Raid Finder
+    SPELL_LOOMING_DARKNESS          = 106498, // 120s lockout
 
     // Fading Light
+    SPELL_FADED_INTO_TWILIGHT       = 105927,
+    SPELL_HEROIC_WILL_ROOT          = 106175,
+    SPELL_HEROIC_WILL_VISUAL        = 105929,
     SPELL_FADING_LIGHT              = 105925, // tank; forks 110070/110069/110068
     SPELL_FADING_LIGHT_RAID         = 109075, // non-tanks; forks 110080/110079/110078
     SPELL_FADING_LIGHT_KILL         = 105926, // forks 110075/110074/110073
@@ -121,12 +124,9 @@ enum Spells
     SPELL_TIMELOOP                  = 105984, // cheat death
     SPELL_TIMELOOP_HEAL             = 105992,
     SPELL_GIFT_OF_LIFE              = 105896, // crystal buffs (goober Data10)
-    SPELL_GIFT_OF_LIFE_HEROIC       = 109340,
     SPELL_ESSENCE_OF_DREAMS         = 105900,
-    SPELL_ESSENCE_OF_DREAMS_HEROIC  = 109342,
     SPELL_ESSENCE_OF_DREAMS_HEAL    = 105996,
     SPELL_SOURCE_OF_MAGIC           = 105903,
-    SPELL_SOURCE_OF_MAGIC_HEROIC    = 109346,
 
     // Gauntlet
     SPELL_WARD_OF_EARTH             = 108161, // Thrall
@@ -195,7 +195,6 @@ Position const CrystalPositions[3] =
 
 constexpr uint32 CrystalGameObjects[3] = { GO_GIFT_OF_LIFE, GO_ESSENCE_OF_DREAMS, GO_SOURCE_OF_MAGIC };
 constexpr uint32 CrystalBuffs[3]       = { SPELL_GIFT_OF_LIFE, SPELL_ESSENCE_OF_DREAMS, SPELL_SOURCE_OF_MAGIC };
-constexpr uint32 CrystalBuffsHeroic[3] = { SPELL_GIFT_OF_LIFE_HEROIC, SPELL_ESSENCE_OF_DREAMS_HEROIC, SPELL_SOURCE_OF_MAGIC_HEROIC };
 
 uint32 const MonstrositySteps[6] =
 {
@@ -236,8 +235,8 @@ UltraxionTuning const& GetTuning(InstanceScript const* instance, Map const* map)
     static UltraxionTuning const lfr = { 0, 2, 15, 12 };
     static UltraxionTuning const n10 = { 1, 0, 15, 8 };
     static UltraxionTuning const n25 = { 3, 0, 15, 12 };
-    static UltraxionTuning const h10 = { 1, 2, 15, 8  };
-    static UltraxionTuning const h25 = { 3, 2, 15, 12 };
+    static UltraxionTuning const h10 = { 2, 0, 15, 8  };
+    static UltraxionTuning const h25 = { 6, 0, 15, 12 };
 
     if (IsLFR(instance))
         return lfr;
@@ -612,9 +611,8 @@ private:
         for (uint32 spellId : { SPELL_TWILIGHT_SHIFT, SPELL_HEROIC_WILL_GRANT, SPELL_HEROIC_WILL,
             SPELL_TIMELOOP, SPELL_LOOMING_DARKNESS,
             SPELL_LAST_DEFENDER_WARRIOR, SPELL_LAST_DEFENDER_DRUID, SPELL_LAST_DEFENDER_PALADIN, SPELL_LAST_DEFENDER_DEATH_KNIGHT,
-            SPELL_GIFT_OF_LIFE, SPELL_GIFT_OF_LIFE_HEROIC,
-            SPELL_ESSENCE_OF_DREAMS, SPELL_ESSENCE_OF_DREAMS_HEROIC,
-            SPELL_SOURCE_OF_MAGIC, SPELL_SOURCE_OF_MAGIC_HEROIC })
+            SPELL_GIFT_OF_LIFE, SPELL_ESSENCE_OF_DREAMS, SPELL_SOURCE_OF_MAGIC,
+            SPELL_FADED_INTO_TWILIGHT, SPELL_HEROIC_WILL_ROOT, SPELL_HEROIC_WILL_VISUAL })
             instance->DoRemoveAurasDueToSpellOnPlayers(spellId);
 
         for (uint32 spellId : FadingLightAll)
@@ -700,7 +698,7 @@ struct npc_ultraxion_gauntlet : public ScriptedAI
                     Reset();
                     return;
                 }
-                else if (!_running && (IsLFR(_instance) || IsHeroicUltraxion(me->GetMap())) && IsAnyPlayerNearby(60.0f))
+                else if (!_running && IsLFR(_instance) && IsAnyPlayerNearby(60.0f))
                     StartGauntlet();
             }
             context.Repeat(2s);
@@ -1072,6 +1070,8 @@ class spell_ultraxion_heroic_will_AuraScript : public AuraScript
         // Five seconds of respite are over: back into the twilight realm
         Unit* target = GetTarget();
         InstanceScript const* instance = target->GetInstanceScript();
+        target->RemoveAurasDueToSpell(SPELL_HEROIC_WILL_ROOT);
+        target->RemoveAurasDueToSpell(SPELL_HEROIC_WILL_VISUAL);
         if (instance && instance->GetBossState(DATA_ULTRAXION) == IN_PROGRESS && target->IsAlive())
             target->CastSpell(target, SPELL_TWILIGHT_SHIFT, true);
     }
@@ -1088,8 +1088,7 @@ class spell_ultraxion_hour_of_twilight : public SpellScript
     void PreventShiftback(SpellEffIndex effIndex)
     {
         // The native EFFECT_0 trigger (106174) strips Heroic Will from the
-        // whole raid at impact; if the blast missile resolved later, dodgers
-        // would be pulled back in and killed. Rely on the 5s expiry instead.
+        // whole raid at impact. Defer the return until after the blast.
         PreventHitDefaultEffect(effIndex);
     }
 
@@ -1190,17 +1189,23 @@ class spell_ultraxion_hour_of_twilight_damage : public SpellScript
 
     void SuppressLoomingDarkness(SpellEffIndex effIndex)
     {
-        // The Looming Darkness chain (force-cast 109231) is Raid Finder
-        // forgiveness only
-        InstanceScript const* instance = GetCaster()->GetInstanceScript();
-        if (!IsLFR(instance))
+        // On heroic a second soak within two minutes is lethal.
+        if (!IsHeroicUltraxion(GetCaster()->GetMap()) && !IsLFR(GetCaster()->GetInstanceScript()))
             PreventHitDefaultEffect(effIndex);
     }
 
     void AfterCastHandler()
     {
-        uint32 required = GetCaster()->GetMap()->Is25ManRaid() && !IsHeroicUltraxion(GetCaster()->GetMap())
-            && !IsLFR(GetCaster()->GetInstanceScript()) ? 3 : 1;
+        Map* map = GetCaster()->GetMap();
+        uint32 required = IsHeroicUltraxion(map) ? (map->Is25ManRaid() ? 5 : 2)
+            : (map->Is25ManRaid() && !IsLFR(GetCaster()->GetInstanceScript()) ? 3 : 1);
+
+        // Return the players who used Heroic Will only after the blast
+        // has resolved its targets.
+        for (MapReference const& ref : map->GetPlayers())
+            if (Player* player = ref.GetSource())
+                player->RemoveAurasDueToSpell(SPELL_HEROIC_WILL);
+
         if (_hitCount >= required)
             return;
 
@@ -1214,6 +1219,8 @@ class spell_ultraxion_hour_of_twilight_damage : public SpellScript
     {
         OnObjectAreaTargetSelect.Register(&spell_ultraxion_hour_of_twilight_damage::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
         OnObjectAreaTargetSelect.Register(&spell_ultraxion_hour_of_twilight_damage::FilterMissileTargets, EFFECT_1, TARGET_UNIT_SRC_AREA_ENTRY);
+        // The heroic version of the achievement tracker also applies Looming Darkness.
+        OnObjectAreaTargetSelect.Register(&spell_ultraxion_hour_of_twilight_damage::FilterMissileTargets, EFFECT_2, TARGET_UNIT_SRC_AREA_ENTRY);
         OnEffectHitTarget.Register(&spell_ultraxion_hour_of_twilight_damage::HandleDamage, EFFECT_0, SPELL_EFFECT_SCHOOL_DAMAGE);
         OnEffectHitTarget.Register(&spell_ultraxion_hour_of_twilight_damage::SuppressLoomingDarkness, EFFECT_1, SPELL_EFFECT_FORCE_CAST);
         AfterCast.Register(&spell_ultraxion_hour_of_twilight_damage::AfterCastHandler);
@@ -1222,7 +1229,7 @@ class spell_ultraxion_hour_of_twilight_damage : public SpellScript
     size_t _hitCount = 0;
 };
 
-// 109231 - Looming Darkness (Raid Finder: the first offense is forgiven)
+// 109231 - Looming Darkness (heroic and Raid Finder)
 class spell_ultraxion_looming_darkness_missile : public SpellScript
 {
     void HandleKill(SpellEffIndex effIndex)
@@ -1268,12 +1275,17 @@ class spell_ultraxion_fading_light : public AuraScript
 
         // Sheltered outside the realm: survives. Caught inside: consumed.
         if (!IsInTwilightRealm(target))
+        {
+            target->RemoveAurasDueToSpell(SPELL_HEROIC_WILL);
+            target->CastSpell(target, SPELL_FADED_INTO_TWILIGHT, true);
             return;
+        }
 
         if (IsLFR(target->GetInstanceScript()))
             caster->CastSpell(target, SPELL_LOOMING_DARKNESS, true);
         else
-            caster->CastSpell(target, SPELL_FADING_LIGHT_KILL, true);
+            // 105926 and all of its variants kill the caster.
+            target->CastSpell(target, SPELL_FADING_LIGHT_KILL, true);
     }
 
     void Register() override
@@ -1479,14 +1491,7 @@ private:
         Unit* caster = GetCaster();
         for (uint8 index = 0; index < 3; ++index)
             if (index != _crystalIndex)
-            {
                 caster->RemoveAurasDueToSpell(CrystalBuffs[index]);
-                caster->RemoveAurasDueToSpell(CrystalBuffsHeroic[index]);
-            }
-
-        // On heroic the gift carries the empowered component as well
-        if (IsHeroicUltraxion(caster->GetMap()))
-            caster->CastSpell(caster, CrystalBuffsHeroic[_crystalIndex], true);
     }
 
     void Register() override

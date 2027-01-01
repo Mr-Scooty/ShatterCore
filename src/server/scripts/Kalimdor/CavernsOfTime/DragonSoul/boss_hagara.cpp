@@ -71,7 +71,7 @@ enum Spells
     SPELL_ICE_LANCE_MISSILE             = 105313, // missile -> 105316 impact
     SPELL_ICE_LANCE_IMPACT              = 105316, // forks: 107061 / 107062 / 107063 (damage + stacking debuff)
     SPELL_FROSTFLAKE                    = 109325, // heroic: stacking snare, drops a patch when removed
-    SPELL_FROSTFLAKE_SNARE_SLOW         = 123457, // serverside: the patch's -50% snare (109337 is an areatrigger)
+    SPELL_FROSTFLAKE_SNARE_SLOW         = 110316, // serverside: the patch's -50% snare (109337 is an areatrigger)
     SPELL_SNOWDRIFT_VISUAL              = 62463,  // ground frost visual for the snare patch
 
     // Ice phase
@@ -128,7 +128,6 @@ enum Events
     EVENT_SHATTERED_ICE,
     EVENT_ICE_TOMB,
     EVENT_ICE_LANCE,
-    EVENT_FROSTFLAKE,
     EVENT_SPECIAL_PHASE,
     // Shared
     EVENT_FEEDBACK_END,
@@ -236,7 +235,7 @@ HagaraTuning const& GetTuning(InstanceScript const* instance, Map const* map)
     static HagaraTuning const n10    = { 2,  542430, 3, 4, 60000, false };
     static HagaraTuning const n25    = { 5, 1394820, 5, 4, 60000, false };
     static HagaraTuning const h10    = { 2,  488187, 3, 8, 85000, true  };
-    static HagaraTuning const h25    = { 6, 1937250, 5, 8, 85000, true  };
+    static HagaraTuning const h25    = { 6, 1937250, 5, 4, 85000, true  };
 
     if (IsLFR(instance))
         return lfr;
@@ -525,20 +524,6 @@ struct boss_hagara : public BossAI
                     SummonIceLances();
                     events.Repeat(30s);
                     break;
-                case EVENT_FROSTFLAKE:
-                {
-                    // Prefers ranged: anyone outside melee range of the boss
-                    Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, [this](Unit* unit)
-                    {
-                        return unit->GetTypeId() == TYPEID_PLAYER && !me->IsWithinMeleeRange(unit) && !unit->HasAura(SPELL_FROSTFLAKE);
-                    });
-                    if (!target)
-                        target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true);
-                    if (target)
-                        DoCast(target, SPELL_FROSTFLAKE, true);
-                    events.Repeat(5s);
-                    break;
-                }
                 case EVENT_SPECIAL_PHASE:
                     BeginSpecialPhase(_nextSpecial);
                     _nextSpecial = (_nextSpecial == PHASE_ICE) ? PHASE_LIGHTNING : PHASE_ICE;
@@ -711,8 +696,6 @@ private:
         events.ScheduleEvent(EVENT_ICE_LANCE, first ? 10s : 12s, 0, PHASE_ASSAULT);
         if (!first)
             events.ScheduleEvent(EVENT_ICE_TOMB, 20s, 0, PHASE_ASSAULT);
-        if (GetTuning(instance, me->GetMap()).HeroicAbilities)
-            events.ScheduleEvent(EVENT_FROSTFLAKE, 5s, 0, PHASE_ASSAULT);
 
         // The special phase cycle runs 62s shield-break to shield-break;
         // Feedback eats 15s of that after the first special
@@ -799,6 +782,16 @@ private:
             }
             context.Repeat(1s);
         });
+
+        // Frostflake belongs to Frozen Tempest. Hagara is channeling and
+        // passive, so use the phase scheduler and apply to one player only.
+        if (IsHeroicHagara(me->GetMap()))
+            _scheduler.Schedule(5s, SchedulerGroupIce, [this](TaskContext context)
+            {
+                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true, true, -SPELL_FROSTFLAKE))
+                    me->AddAura(SPELL_FROSTFLAKE, target);
+                context.Repeat(5s);
+            });
 
         // Four Frozen Binding Crystals on the intercardinals
         for (uint8 i = 0; i < 4; ++i)
@@ -954,7 +947,7 @@ private:
         _chargedCount = 0;
         DoCastSelf(SPELL_WATER_SHIELD);
 
-        // Heroic: four extra conductors join the four permanent ones
+        // Only 10H has intercardinal conductors in addition to the permanent four.
         if (GetTuning(instance, me->GetMap()).ConductorCharges > 4)
             for (Position const& pos : ExtraConductorPositions)
                 me->SummonCreature(NPC_CRYSTAL_CONDUCTOR, pos, TEMPSUMMON_MANUAL_DESPAWN);
@@ -1189,6 +1182,9 @@ private:
 
         summons.DespawnEntry(NPC_ICE_WAVE);
         summons.DespawnEntry(NPC_COLLAPSING_ICICLE);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_FROSTFLAKE);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_FROSTFLAKE_SNARE_SLOW);
+        summons.DespawnEntry(NPC_WORLD_TRIGGER);
         summons.DespawnEntry(NPC_FROZEN_BINDING_CRYSTAL);
         summons.DespawnEntry(NPC_BOUND_LIGHTNING_ELEMENTAL);
         summons.DespawnEntry(NPC_CRYSTAL_CONDUCTOR); // heroic extras only - the permanent four are world spawns
@@ -1649,14 +1645,15 @@ class spell_hagara_focused_assault : public AuraScript
 {
     void OnApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
-        // She strikes from where she stands - the tank outranging the strikes
-        // is the intended counterplay
-        GetTarget()->SetControlled(true, UNIT_STATE_ROOT);
+        // Heroic Hagara follows her victim throughout Focused Assault.
+        if (!IsHeroicHagara(GetTarget()->GetMap()))
+            GetTarget()->SetControlled(true, UNIT_STATE_ROOT);
     }
 
     void OnRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
-        GetTarget()->SetControlled(false, UNIT_STATE_ROOT);
+        if (!IsHeroicHagara(GetTarget()->GetMap()))
+            GetTarget()->SetControlled(false, UNIT_STATE_ROOT);
     }
 
     void HandlePeriodic(AuraEffect const* /*aurEff*/)
@@ -1808,16 +1805,19 @@ class spell_hagara_frostflake_AuraScript : public AuraScript
         // The chill deepens every second until it is dispelled
         PreventDefaultAction();
         if (Aura* aura = GetAura())
-            if (aura->GetStackAmount() < 20)
-                aura->ModStackAmount(1);
+            if (aura->GetStackAmount() < 8)
+                aura->SetStackAmount(aura->GetStackAmount() + 1);
     }
 
     void OnRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
-        if (GetTargetApplication()->GetRemoveMode() == AuraRemoveFlags::ByDeath)
+        // Dispel inside Watery Entrenchment avoids leaving a patch.
+        // Encounter cleanup and deaths must not create new snares.
+        AuraRemoveFlags mode = GetTargetApplication()->GetRemoveMode();
+        if ((mode != AuraRemoveFlags::ByEnemySpell && mode != AuraRemoveFlags::Expired)
+            || GetTarget()->HasAura(SPELL_WATERY_ENTRENCHMENT))
             return;
 
-        // Dispelling (or expiry) freezes the ground under the victim
         Unit* caster = GetCaster();
         Unit* target = GetTarget();
         if (!caster)
