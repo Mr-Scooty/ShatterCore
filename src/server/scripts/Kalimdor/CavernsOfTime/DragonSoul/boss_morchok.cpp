@@ -1053,7 +1053,7 @@ class spell_morchok_earthen_vortex : public SpellScript
         OnObjectAreaTargetSelect.Register(&spell_morchok_earthen_vortex::FilterTargets, EFFECT_1, TARGET_UNIT_DEST_AREA_ENEMY);
         OnObjectAreaTargetSelect.Register(&spell_morchok_earthen_vortex::FilterTargets, EFFECT_2, TARGET_UNIT_DEST_AREA_ENEMY);
         OnEffectHitTarget.Register(&spell_morchok_earthen_vortex::HandleForceCast, EFFECT_0, SPELL_EFFECT_FORCE_CAST);
-        OnEffectHitTarget.Register(&spell_morchok_earthen_vortex::HandleTeleport, EFFECT_1, SPELL_EFFECT_TELEPORT_UNITS);
+        OnEffectHitTarget.Register(&spell_morchok_earthen_vortex::HandleTeleport, EFFECT_1, SPELL_EFFECT_TELEPORT_UNITS_FACE_CASTER);
     }
 };
 
