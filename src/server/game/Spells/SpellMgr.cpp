@@ -4904,6 +4904,13 @@ void SpellMgr::LoadSpellInfoCorrections()
     //
 
     // Conclave of Wind
+    // The heroic Permafrost channel passes its tank to each cone tick.
+    // The damage spells have a self-only range despite the 90 yd cone.
+    ApplySpellFix({ 93127, 93128 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->RangeEntry = sSpellRangeStore.LookupEntry(135); // 100 yd
+    });
+
     // Teleport to Center
     ApplySpellFix({
         89844, // West
@@ -4966,7 +4973,7 @@ void SpellMgr::LoadSpellInfoCorrections()
         87770,
         93261,
         93262,
-        93261
+        93263
     }, [](SpellInfo* spellInfo)
     {
         spellInfo->AttributesEx2 |= SPELL_ATTR2_IGNORE_LINE_OF_SIGHT;
@@ -5002,7 +5009,7 @@ void SpellMgr::LoadSpellInfoCorrections()
     });
 
     // Lightning Strike (Heroic Chain-Caster Summon)
-    ApplySpellFix({ 93247 }, [](SpellInfo* spellInfo)
+    ApplySpellFix({ 93250 }, [](SpellInfo* spellInfo)
     {
         spellInfo->DurationEntry = sSpellDurationStore.LookupEntry(467); // 22 seconds
     });
