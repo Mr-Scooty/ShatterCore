@@ -133,7 +133,8 @@ enum SpineActions
 {
     // controller
     ACTION_START_ENCOUNTER = ACTION_START_SPINE_ENCOUNTER, // Skyfire captain gossip
-    ACTION_PLATE_LIFT,          // 105846 found a Burning Tendons in range
+    ACTION_PLATE_LIFT_LEFT,     // 105846 found the nearest tendon to the blast
+    ACTION_PLATE_LIFT_RIGHT,
     ACTION_PLATE_SEALED,        // a Seal Armor Breach cast completed
     ACTION_AMALGAMATION_BLAST_MISSED,
 
@@ -369,9 +370,10 @@ struct boss_spine_of_deathwing : public ScriptedAI
                     && _instance->GetBossState(DATA_SPINE_OF_DEATHWING) != IN_PROGRESS)
                     StartEncounter();
                 break;
-            case ACTION_PLATE_LIFT:
+            case ACTION_PLATE_LIFT_LEFT:
+            case ACTION_PLATE_LIFT_RIGHT:
                 if (_stage == STAGE_ACTIVE && !_plateLifted && _plateIndex < 3)
-                    LiftPlate();
+                    LiftPlate(action == ACTION_PLATE_LIFT_LEFT);
                 break;
             case ACTION_PLATE_SEALED:
                 if (_stage == STAGE_ACTIVE && _plateLifted)
@@ -699,12 +701,11 @@ private:
         return plate < 3 ? _instance->GetGameObject(PlateDataIds[plate]) : nullptr;
     }
 
-    void LiftPlate()
+    void LiftPlate(bool left)
     {
         _plateLifted = true;
-        for (bool left : { true, false })
-            if (Creature* tendon = GetTendon(left))
-                tendon->AI()->DoAction(ACTION_ACTIVATE_TENDONS);
+        if (Creature* tendon = GetTendon(left))
+            tendon->AI()->DoAction(ACTION_ACTIVATE_TENDONS);
 
         if (GameObject* plate = GetPlate(_plateIndex))
             plate->SetGoState(GO_STATE_ACTIVE);
@@ -1583,7 +1584,8 @@ class spell_ds_spine_nuclear_blast_check : public SpellScript
     {
         if (InstanceScript* instance = GetCaster()->GetInstanceScript())
             if (Creature* deathwing = instance->GetCreature(DATA_SPINE_OF_DEATHWING))
-                deathwing->AI()->DoAction(ACTION_PLATE_LIFT);
+                if (Creature* tendon = GetHitCreature())
+                    deathwing->AI()->DoAction(tendon->GetEntry() == NPC_BURNING_TENDONS_LEFT ? ACTION_PLATE_LIFT_LEFT : ACTION_PLATE_LIFT_RIGHT);
     }
 
     void HandleAfterCast()

@@ -336,7 +336,7 @@ BlackhornTuning const& GetTuning(InstanceScript const* instance, Map const* map)
 {
     static BlackhornTuning const lfr = { 1, 0, 25000, false, false, false, false, false };
     static BlackhornTuning const n10 = { 1, 1, 25000, false, false, false, false, true  };
-    static BlackhornTuning const n25 = { 2, 1, 25000, false, false, false, false, true  };
+    static BlackhornTuning const n25 = { 1, 1, 25000, false, false, false, false, true  };
     static BlackhornTuning const h10 = { 1, 1, 20000, true,  true,  true,  true,  true  };
     static BlackhornTuning const h25 = { 2, 1, 20000, true,  true,  true,  true,  true  };
 
@@ -416,21 +416,34 @@ struct npc_ds_skyfire_captain : public ScriptedAI
             controller->AI()->JustSummoned(me);
     }
 
-    bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 gossipListId) override
+    bool GossipHello(Player* player) override
     {
-        CloseGossipMenuFor(player);
-
-        if (!_instance)
+        if (_instance->IsEncounterInProgress() || _instance->GetBossState(DATA_ULTRAXION) != DONE
+            || _instance->GetBossState(DATA_SPINE_OF_DEATHWING) == DONE)
             return true;
 
-        // second menu entry: leap onto Deathwing's back (Spine of Deathwing)
-        if (gossipListId == 1)
+        uint32 option = _instance->GetBossState(DATA_WARMASTER_BLACKHORN) == DONE ? 1 : 0;
+        InitGossipMenuFor(player, 13252);
+        AddGossipItemFor(player, 13252, option, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + option);
+        SendGossipMenuFor(player, 18698, me);
+        return true;
+    }
+
+    bool GossipSelect(Player* player, uint32 menuId, uint32 gossipListId) override
+    {
+        uint32 action = GetGossipActionFor(player, gossipListId);
+        CloseGossipMenuFor(player);
+
+        if (menuId != 13252 || !player->IsAlive() || player->IsInCombat() || _instance->IsEncounterInProgress())
+            return true;
+
+        if (action == GOSSIP_ACTION_INFO_DEF + 1)
         {
             StartSpineLaunch(player);
             return true;
         }
 
-        if (_instance->GetBossState(DATA_ULTRAXION) != DONE
+        if (action != GOSSIP_ACTION_INFO_DEF || _instance->GetBossState(DATA_ULTRAXION) != DONE
             || _instance->GetBossState(DATA_WARMASTER_BLACKHORN) == IN_PROGRESS
             || _instance->GetBossState(DATA_WARMASTER_BLACKHORN) == DONE)
             return true;
@@ -928,6 +941,12 @@ private:
     void FinishEncounter()
     {
         _stage = STAGE_DONE;
+        // A surviving boarding party must not hold the raid in combat
+        // or prevent the post-kill conversation with the captain.
+        for (uint32 entry : { NPC_TWILIGHT_ELITE_DREADBLADE, NPC_TWILIGHT_ELITE_SLAYER,
+            NPC_TWILIGHT_INFILTRATOR, NPC_TWILIGHT_SAPPER, NPC_TWILIGHT_FLAMES_PATCH, NPC_DECK_FIRE })
+            _summons.DespawnEntry(entry);
+
         _scheduler.CancelGroup(TASK_GROUP_PHASE_ONE);
         _scheduler.CancelGroup(TASK_GROUP_CHECKS);
 
@@ -939,6 +958,10 @@ private:
         _scheduler.Schedule(4s, [this](TaskContext /*context*/)
         {
             TalkCaptain(SAY_CAPTAIN_OUTRO);
+            // The arena captain was created during the pull with gossip
+            // disabled. Reopen it on the same deck for the Spine launch.
+            if (Creature* captain = ObjectAccessor::GetCreature(*me, _arenaCaptain))
+                captain->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
         });
     }
 
@@ -1696,11 +1719,12 @@ private:
             land.m_positionY += frand(-2.0f, 2.0f);
             rider->GetMotionMaster()->MoveJump(land, 18.0f, 12.0f, POINT_RIDER_LAND);
 
-            // controller cross-links the wave's elites into one health pool
+            // The Slayer and Dreadblade on normal have separate health pools.
             if (Creature* controller = _instance->GetCreature(DATA_GUNSHIP_PURSUIT_CONTROLLER))
             {
                 controller->AI()->JustSummoned(rider);
-                controller->AI()->SetGUID(rider->GetGUID(), _wave);
+                if (IsLFR(_instance) || me->GetMap()->IsHeroic())
+                    controller->AI()->SetGUID(rider->GetGUID(), _wave);
             }
         }
     }
@@ -2106,6 +2130,13 @@ struct npc_ds_twilight_flames : public ScriptedAI
 
     void IsSummonedBy(Unit* /*summoner*/) override
     {
+        // A missile already in flight can land after the controller despawns the patches.
+        if (_instance->GetBossState(DATA_WARMASTER_BLACKHORN) != IN_PROGRESS)
+        {
+            me->DespawnOrUnsummon(1ms);
+            return;
+        }
+
         me->SetReactState(REACT_PASSIVE);
         DoCastSelf(SPELL_TWILIGHT_FLAMES_PERIODIC, true);
         me->DespawnOrUnsummon(30s);

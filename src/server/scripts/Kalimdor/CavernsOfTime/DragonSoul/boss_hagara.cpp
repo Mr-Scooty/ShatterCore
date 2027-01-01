@@ -341,8 +341,6 @@ struct boss_hagara : public BossAI
         _nextSpecial = PHASE_ICE;
         _crystalsDead = 0;
         _chargedCount = 0;
-        _chainIntact = true;
-        _chainWindow = false;
         _conductorCharged.clear();
         _waveStalkers.clear();
         _waveGrace.clear();
@@ -954,8 +952,6 @@ private:
     void StartLightningPhase()
     {
         _chargedCount = 0;
-        _chainIntact = true;
-        _chainWindow = false;
         DoCastSelf(SPELL_WATER_SHIELD);
 
         // Heroic: four extra conductors join the four permanent ones
@@ -1063,7 +1059,7 @@ private:
             ChargeConductor(nearest);
     }
 
-    void ChargeConductor(Creature* conductor)
+    void ChargeConductor(Creature* conductor, bool entireRaidConnected = false)
     {
         if (_conductorCharged[conductor->GetGUID()])
             return;
@@ -1071,7 +1067,6 @@ private:
         _conductorCharged[conductor->GetGUID()] = true;
         conductor->AI()->DoAction(ACTION_CONDUCTOR_CHARGE);
         ++_chargedCount;
-        _chainWindow = true;
         Talk(SAY_CONDUCTOR_CHARGED);
 
         if (_chargedCount >= GetTuning(instance, me->GetMap()).ConductorCharges)
@@ -1082,7 +1077,7 @@ private:
                 if (Creature* charged = ObjectAccessor::GetCreature(*me, guid))
                     charged->CastSpell(charged, SPELL_CONDUCTOR_OVERLOAD, true);
 
-            if (_chainIntact && !IsLFR(instance))
+            if (entireRaidConnected && !IsLFR(instance))
             {
                 std::list<Player*> players;
                 me->GetPlayerListInGrid(players, 100.0f);
@@ -1152,10 +1147,13 @@ private:
                         visit(other);
         }
 
-        // Holding Hands: once the first conductor is charged, the chain must
-        // stay connected until the last one closes the circuit
-        if (_chainWindow && _chargedCount < GetTuning(instance, me->GetMap()).ConductorCharges && connected.empty())
-            _chainIntact = false;
+        // Holding Hands checks participation when the last conductor
+        // overloads. A broken connection on an earlier pulse is harmless.
+        bool entireRaidConnected = !connected.empty();
+        for (MapReference const& ref : me->GetMap()->GetPlayers())
+            if (Player* player = ref.GetSource())
+                if (!player->IsGameMaster() && !visited.count(player->GetGUID()))
+                    entireRaidConnected = false;
 
         uint32 const conduitSpellId = sSpellMgr->GetSpellIdForDifficulty(SPELL_LIGHTNING_CONDUIT, me);
         for (Player* player : connected)
@@ -1166,7 +1164,7 @@ private:
             for (Player* player : connected)
                 if (player->GetExactDist2d(conductor) <= ConduitChainRange)
                 {
-                    ChargeConductor(conductor);
+                    ChargeConductor(conductor, entireRaidConnected);
                     break;
                 }
     }
@@ -1243,8 +1241,6 @@ private:
 
     // Lightning phase
     uint8 _chargedCount = 0;
-    bool _chainIntact = true;
-    bool _chainWindow = false;
     std::vector<ObjectGuid> _conductors;
     std::unordered_map<ObjectGuid, bool> _conductorCharged;
 
