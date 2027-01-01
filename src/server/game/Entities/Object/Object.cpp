@@ -2396,7 +2396,12 @@ Player* WorldObject::GetSpellModOwner() const
     if (GetTypeId() == TYPEID_UNIT)
     {
         Creature const* creature = ToCreature();
-        if (creature->HasUnitTypeMask(UNIT_MASK_PET | UNIT_MASK_TOTEM | UNIT_MASK_GUARDIAN | UNIT_MASK_HUNTER_PET | UNIT_MASK_MINION))
+        // Minion::InitStats deliberately leaves UNIT_FIELD_SUMMONEDBY empty
+        // for totems. Use their summoner for talents such as Totemic Reach.
+        if (Totem const* totem = creature->ToTotem())
+            return totem->GetOwner()->ToPlayer();
+
+        if (creature->HasUnitTypeMask(UNIT_MASK_PET | UNIT_MASK_GUARDIAN | UNIT_MASK_HUNTER_PET | UNIT_MASK_MINION))
         {
             if (Unit* owner = creature->GetOwner())
                 return owner->ToPlayer();
