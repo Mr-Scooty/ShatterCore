@@ -152,8 +152,7 @@ enum SpineMiscData
 {
     DATA_HOLE_OPEN_FIRST        = 100, // +holeIndex: controller hole state
     DATA_ROLL_SIDE              = 110, // 1 = left (+X), 2 = right (-X)
-    DATA_ABSORBED_STACKS        = 111,
-    DATA_BLOOD_CORRUPTION_JUMPS = 112
+    DATA_ABSORBED_STACKS        = 111
 };
 
 enum SpinePoints
@@ -388,15 +387,7 @@ struct boss_spine_of_deathwing : public ScriptedAI
     {
         if (type >= DATA_HOLE_OPEN_FIRST && type < DATA_HOLE_OPEN_FIRST + NumHoles)
             return _holeOpen[type - DATA_HOLE_OPEN_FIRST] ? 1 : 0;
-        if (type == DATA_BLOOD_CORRUPTION_JUMPS)
-            return _bloodCorruptionJumps;
         return 0;
-    }
-
-    void SetData(uint32 type, uint32 value) override
-    {
-        if (type == DATA_BLOOD_CORRUPTION_JUMPS)
-            _bloodCorruptionJumps = value;
     }
 
     void SummonedCreatureDies(Creature* summon, Unit* /*killer*/) override
@@ -415,7 +406,10 @@ struct boss_spine_of_deathwing : public ScriptedAI
                 // rolled-off Amalgamations despawn without dying, so every
                 // death seen here is a real kill (heroic: Degradation)
                 if (GetTuning(_instance, me->GetMap()).Heroic)
-                    DoCastAOE(SPELL_DEGRADATION, true);
+                    for (MapReference const& ref : me->GetMap()->GetPlayers())
+                        if (Player* player = ref.GetSource())
+                            if (player->IsAlive() && !player->IsGameMaster() && IsOnSpine(player))
+                                me->AddAura(SPELL_DEGRADATION, player);
                 break;
             case NPC_BURNING_TENDONS_LEFT:
             case NPC_BURNING_TENDONS_RIGHT:
@@ -437,7 +431,6 @@ private:
         _streakSide = 0;
         _elapsed = 0ms;
         _corruptionsAlive = 0;
-        _bloodCorruptionJumps = 0;
         _plugRespawnPending = false;
         _holePlug.clear();
         for (bool& open : _holeOpen)
@@ -861,7 +854,6 @@ private:
     int8 _streakSide = 0;
 
     Milliseconds _elapsed = 0ms;
-    uint32 _bloodCorruptionJumps = 0;
 };
 
 // 53888 - Spawner: invisible anchor trigger on every breach hole. While its
@@ -1317,7 +1309,7 @@ private:
         }
 
         if (!candidates.empty())
-            me->CastSpell(Trinity::Containers::SelectRandomContainerElement(candidates), SPELL_BLOOD_CORRUPTION_DEATH, true);
+            me->AddAura(SPELL_BLOOD_CORRUPTION_DEATH, Trinity::Containers::SelectRandomContainerElement(candidates));
     }
 
     void BeginDetonation()
@@ -1631,6 +1623,8 @@ class spell_ds_spine_seal_armor_breach : public SpellScript
 // Deathwing), Earth pays out the stacking Blood of Neltharion mitigation.
 class spell_ds_spine_blood_corruption : public AuraScript
 {
+    uint8 _jumps = 0;
+
     void OnRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         Unit* owner = GetTarget();
@@ -1672,20 +1666,15 @@ class spell_ds_spine_blood_corruption : public AuraScript
             return;
 
         Player* next = Trinity::Containers::SelectRandomContainerElement(candidates);
-        uint32 spellId = SPELL_BLOOD_CORRUPTION_EARTH;
-        if (GetId() == SPELL_BLOOD_CORRUPTION_DEATH)
+        // Each Amalgamation starts an independent chain. Keep the remaining
+        // timer across dispels. After the 4.3 hotfix Earth cannot revert.
+        bool const death = GetId() == SPELL_BLOOD_CORRUPTION_DEATH && !roll_chance_f(BloodCorruptionMutateBase * (_jumps + 1));
+        if (Aura* aura = deathwing->AddAura(death ? SPELL_BLOOD_CORRUPTION_DEATH : SPELL_BLOOD_CORRUPTION_EARTH, next))
         {
-            uint32 jumps = deathwing->AI()->GetData(DATA_BLOOD_CORRUPTION_JUMPS);
-            if (roll_chance_f(BloodCorruptionMutateBase + BloodCorruptionMutateBase * jumps))
-                deathwing->AI()->SetData(DATA_BLOOD_CORRUPTION_JUMPS, 0);
-            else
-            {
-                spellId = SPELL_BLOOD_CORRUPTION_DEATH;
-                deathwing->AI()->SetData(DATA_BLOOD_CORRUPTION_JUMPS, jumps + 1);
-            }
+            aura->SetDuration(GetDuration());
+            if (auto* script = aura->GetScript<spell_ds_spine_blood_corruption>("spell_ds_spine_blood_corruption"))
+                script->_jumps = _jumps + 1;
         }
-
-        deathwing->CastSpell(next, spellId, true);
     }
 
     void Register() override
