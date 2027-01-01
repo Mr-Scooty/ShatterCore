@@ -175,11 +175,8 @@ uint32 const UltraxionPersistentAuras[] =
     106108, // Heroic Will (button aura)
     105984, // Timeloop
     105896, // Gift of Life
-    109340, // Gift of Life (heroic)
     105900, // Essence of Dreams
-    109342, // Essence of Dreams (heroic)
     105903, // Source of Magic
-    109346, // Source of Magic (heroic)
     106498  // Looming Darkness
 };
 
@@ -263,8 +260,14 @@ public:
             if (type == DATA_WARMASTER_BLACKHORN && state == IN_PROGRESS)
                 _blackhornShipHit = false;
 
-            if (type == DATA_SPINE_OF_DEATHWING && state == IN_PROGRESS)
-                _spineRollCount = 0;
+            if (type == DATA_SPINE_OF_DEATHWING)
+            {
+                if (state == IN_PROGRESS)
+                    _spineRollCount = 0;
+                else
+                    for (uint32 spellId : SpinePersistentAuras)
+                        DoRemoveAurasDueToSpellOnPlayers(spellId);
+            }
 
             if (state == DONE)
                 for (ObjectGuid guid : _travel)
