@@ -73,11 +73,11 @@ enum Spells
     // Cinderweb Spinner
     SPELL_BURNING_ACID              = 98471,  // Also used by the drone. Difficulty chained.
     SPELL_FIERY_WEB_SPIN            = 97202,  // HEROIC: channeled stun on a ground player while hanging
-    SPELL_WEB_CHANNEL_VISUAL        = 84283,  // Web strand beam up to the ceiling while hanging
+    SPELL_WEB_CHANNEL_VISUAL        = 97196,  // Spiderweb Filament (self)
 
     // Cinderweb Drone
     SPELL_BOILING_SPATTER           = 99463,  // Frontal cone. Difficulty chained.
-    SPELL_CONSUME_DRONE             = 99304,  // Eats a Spiderling (heal handled in script, see ConsumeSpiderling)
+    SPELL_CONSUME_DRONE             = 99304,  // Triggers the heal and damage buff (100634)
     SPELL_LEECH_VENOM               = 99411,  // On Beth'tilac while an empty drone is attached: doubles her drain
     SPELL_FIXATE_DRONE              = 99526,  // HEROIC: threat lock (aura script below)
     SPELL_FIXATE_DRONE_SELF         = 99559,  // Companion self-aura (eff0 of 99526 is an unhandled script effect)
@@ -91,7 +91,7 @@ enum Spells
     SPELL_VOLATILE_POISON           = 99276,  // Puddle aura, carried by an Invisible Man (54295): ticks 99278 (damage + 50% slow)
 
     // Spiderweb Filament
-    SPELL_FILAMENT_VISUAL           = 97182,  // Web strand visual on the filament
+    SPELL_FILAMENT_VISUAL           = 98149,  // Spiderweb Filament (self)
 };
 
 enum Events
@@ -512,7 +512,7 @@ private:
         {
             events.CancelEvent(EVENT_EMBER_FLARE);
             // Nobody up here with her: soak the ground instead.
-            DoCastAOE(SPELL_VENOM_RAIN);
+            DoCastAOE(SPELL_VENOM_RAIN, true);
         }
     }
 
@@ -593,10 +593,12 @@ private:
         if (alive.size() >= cap)
             return;
 
+        std::vector<Position> positions(std::begin(SpinnerHangPositions), std::end(SpinnerHangPositions));
+        Trinity::Containers::RandomShuffle(positions);
         uint8 toSpawn = cap - uint8(alive.size());
         for (uint8 i = 0; i < toSpawn; ++i)
         {
-            Position const& pos = SpinnerHangPositions[urand(0, std::size(SpinnerHangPositions) - 1)];
+            Position const& pos = positions[i];
             me->SummonCreature(NPC_CINDERWEB_SPINNER, pos, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 5000);
         }
     }
@@ -715,7 +717,8 @@ private:
     void Drop(Unit* attacker)
     {
         _hanging = false;
-        me->InterruptNonMeleeSpells(false); // ends Fiery Web Spin and the web beam
+        me->InterruptNonMeleeSpells(false);
+        me->RemoveAurasDueToSpell(SPELL_WEB_CHANNEL_VISUAL);
         _events.CancelEvent(EVENT_FIERY_WEB_SPIN);
         LeaveFilament();
 
@@ -735,7 +738,9 @@ private:
         // The filament reaches the floor so the ground team can click it.
         Position pos = me->GetPosition();
         pos.m_positionZ = me->GetMap()->GetHeight(me->GetPhaseShift(), pos);
-        me->SummonCreature(NPC_WEB_FILAMENT, pos, TEMPSUMMON_TIMED_DESPAWN, 60000);
+        if (InstanceScript* instance = me->GetInstanceScript())
+            if (Creature* beth = instance->GetCreature(DATA_BETHTILAC))
+                beth->SummonCreature(NPC_WEB_FILAMENT, pos, TEMPSUMMON_TIMED_DESPAWN, 60000);
     }
 };
 
@@ -919,8 +924,6 @@ private:
             if (!spiderling->IsAlive())
                 continue;
             DoCast(spiderling, SPELL_CONSUME_DRONE, true);
-            // 100634 (triggered) carries the buff side; the 20% heal is guaranteed here.
-            me->ModifyHealth(int64(me->CountPctFromMaxHealth(20)));
             spiderling->DespawnOrUnsummon(500ms);
         }
     }

@@ -15,6 +15,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "Containers.h"
 #include "firelands.h"
 #include "InstanceScript.h"
 #include "Map.h"
@@ -264,10 +265,18 @@ struct boss_majordomo_staghelm : public BossAI
                 return;
             }
 
+            if (_currentForm == Forms::Druid && events.GetNextEventTime(EVENT_HUMAN_PHASE_ABILITY))
+                return;
+
             bool useScorpionForm = _clusteredPlayersTicks > _splitPlayersTicks;
             Talk(useScorpionForm ? SAY_SCORPION_FORM : SAY_CAT_FORM);
             Talk(useScorpionForm ? SAY_ANNOUNCE_SCORPION_FORM : SAY_ANNOUNCE_CAT_FORM);
             DoCastSelf(useScorpionForm ? SPELL_SCORPION_FORM : SPELL_CAT_FORM);
+
+            // The form following Fiery Cyclone completes the third change.
+            // Counting it again repeats Seeds forever on a Scorpion opener.
+            if (_currentForm != Forms::Druid || _firstTransformation)
+                ++_formSwitchCount;
 
             if (!_firstTransformation)
                 DoCastSelf(SPELL_FURY);
@@ -278,7 +287,6 @@ struct boss_majordomo_staghelm : public BossAI
             me->SetPower(POWER_ENERGY, 0);
             events.RescheduleEvent(EVENT_FORM_ABILITY, 400ms, 0, PHASE_COMBAT);
             _currentForm = useScorpionForm ? Forms::Scorpion : Forms::Cat;
-            ++_formSwitchCount;
         }
     }
 
@@ -389,21 +397,28 @@ class spell_majordomo_staghelm_clump_check : public SpellScript
         return GetCaster()->IsCreature();
     }
 
-    void CountClumpedTargets(std::list<WorldObject*>& targets)
+    void CountClumpedTargets(std::list<WorldObject*>& /*targets*/)
     {
+        // 98399's eight yards describe a cluster, not the distance from the
+        // boss. A ranged stack can form anywhere in the arena.
+        Creature* caster = GetCaster()->ToCreature();
+        std::vector<Player*> players;
+        for (auto const& ref : caster->GetMap()->GetPlayers())
+            if (Player* player = ref.GetSource())
+                if (player->IsAlive() && !player->IsGameMaster() && caster->IsWithinDistInMap(player, 100.0f))
+                    players.push_back(player);
+
         bool hasClumpedPlayers = false;
-        for (WorldObject const* target : targets)
+        for (Player const* center : players)
         {
-            std::vector<Player*> nearbyTargetsList;
-            target->GetPlayerListInGrid(nearbyTargetsList, _radius);
-            if (nearbyTargetsList.size() >= _targetThreshold)
+            if (std::count_if(players.begin(), players.end(), [this, center](Player const* player)
+                { return center->GetExactDist(player) <= _radius; }) >= _targetThreshold)
             {
                 hasClumpedPlayers = true;
                 break;
             }
         }
 
-        Creature* caster = GetCaster()->ToCreature();
         if (caster->IsAIEnabled())
             caster->AI()->DoAction(hasClumpedPlayers ? ACTION_PLAYERS_CLUSTERED : ACTION_PLAYERS_SPLIT);
     }
@@ -504,7 +519,13 @@ class spell_majordomo_staghelm_searing_seeds : public SpellScript
         uint32 offsetValue = (GetCaster()->GetMap()->Is25ManRaid() ? 2 : 5) * IN_MILLISECONDS;
         uint8 targetCount = 0;
 
-        for (WorldObject* target : targets)
+        targets.remove_if([this](WorldObject const* target)
+        {
+            return !target->IsPlayer() || target == GetCaster()->GetVictim();
+        });
+        std::vector<WorldObject*> order(targets.begin(), targets.end());
+        Trinity::Containers::RandomShuffle(order);
+        for (WorldObject* target : order)
         {
             ++targetCount;
             _durationForTarget[target->GetGUID()] = baseValue + offsetValue * targetCount;
@@ -539,7 +560,7 @@ class spell_majordomo_staghelm_searing_seeds_AuraScript : public AuraScript
 
     void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
-        if (GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired))
+        if (GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired | AuraRemoveFlags::ByEnemySpell))
             GetTarget()->CastSpell(nullptr, SPELL_SEARING_SEED, true);
     }
 
