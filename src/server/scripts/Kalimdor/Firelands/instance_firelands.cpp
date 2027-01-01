@@ -29,6 +29,16 @@
 
 namespace Firelands
 {
+HeartOfFlameProgress GetHeartOfFlameProgress(Player const* player)
+{
+    for (uint32 quest : { QUEST_HEART_OF_FLAME_ALLIANCE, QUEST_HEART_OF_FLAME_HORDE })
+        if (player->GetQuestStatus(quest) == QUEST_STATUS_INCOMPLETE)
+            return player->GetReqKillOrCastCurrentCount(quest, NPC_SMOULDERING_ESSENCE) < REQUIRED_ESSENCES
+                ? HeartOfFlameProgress::CollectingEssences : HeartOfFlameProgress::ReadyForRagnaros;
+
+    return HeartOfFlameProgress::Inactive;
+}
+
 enum Progression
 {
     NPC_PORTAL_AT_ENTRANCE      = 54348,
@@ -358,6 +368,26 @@ class instance_firelands : public InstanceMapScript
 
                 switch (unit->GetEntry())
                 {
+                    case BOSS_BETHTILAC:
+                    case NPC_LORD_RHYOLITH_PHASE_TWO:
+                    case BOSS_SHANNOX:
+                    case BOSS_ALYSRAZOR:
+                    case BOSS_BALEROC:
+                    case BOSS_MAJORDOMO_STAGHELM:
+                        // The Runestaff requires this aura on the corpse itself.
+                        if (instance->IsHeroic())
+                            break;
+
+                        for (auto const& ref : instance->GetPlayers())
+                        {
+                            Player* player = ref.GetSource();
+                            if (player && GetHeartOfFlameProgress(player) == HeartOfFlameProgress::CollectingEssences)
+                            {
+                                unit->AddAura(SPELL_SMOULDERING_ESSENCE, unit);
+                                break;
+                            }
+                        }
+                        break;
                     case NPC_DRUID_OF_THE_FLAME:
                         if (Creature* majordomo = GetCreature(DATA_MAJORDOMO_STAGHELM))
                             if (majordomo->IsAIEnabled())

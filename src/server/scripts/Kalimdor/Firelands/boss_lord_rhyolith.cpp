@@ -307,8 +307,11 @@ struct boss_lord_rhyolith : public BossAI
     void JustDied(Unit* killer) override
     {
         Talk(SAY_DEATH);
-        DoCastSelf(SPELL_SMOULDERING_1, true);
-        DoCastSelf(SPELL_SMOULDERING_2, true);
+        if (IsHeroic())
+        {
+            DoCastSelf(SPELL_SMOULDERING_1, true);
+            DoCastSelf(SPELL_SMOULDERING_2, true);
+        }
         CleanupEncounter();
         BossAI::JustDied(killer);
     }

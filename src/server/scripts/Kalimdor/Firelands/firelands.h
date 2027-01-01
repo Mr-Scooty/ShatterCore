@@ -22,12 +22,33 @@
 #include "Position.h"
 #include <array>
 
+class Player;
+
 namespace Firelands
 {
 constexpr char const* DataHeader = "FL";
 #define FirelandsScriptName "instance_firelands"
 
 uint32 const EncounterCount = 7;
+
+enum HeartOfFlame
+{
+    QUEST_HEART_OF_FLAME_ALLIANCE = 29307,
+    QUEST_HEART_OF_FLAME_HORDE    = 29308,
+    NPC_SMOULDERING_ESSENCE       = 54198,
+    NPC_HEART_OF_RAGNAROS         = 54293,
+    SPELL_SMOULDERING_ESSENCE     = 101093,
+    REQUIRED_ESSENCES             = 250
+};
+
+enum class HeartOfFlameProgress
+{
+    Inactive,
+    CollectingEssences,
+    ReadyForRagnaros
+};
+
+HeartOfFlameProgress GetHeartOfFlameProgress(Player const* player);
 
 enum FLDataTypes
 {
