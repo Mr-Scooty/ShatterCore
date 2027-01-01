@@ -17,6 +17,7 @@
 
 #include "AreaBoundary.h"
 #include "Creature.h"
+#include "DBCEnums.h"
 #include "GameObject.h"
 #include "Group.h"
 #include "InstanceScript.h"
@@ -225,8 +226,24 @@ public:
 
         bool SetBossState(uint32 type, EncounterState state) override
         {
+            // Loading a saved instance must never re-award a defeated encounter.
+            bool const normalKill = type < EncounterCount && state == DONE && GetBossState(type) == IN_PROGRESS
+                && !IsLFR() && !instance->IsHeroic();
             if (!InstanceScript::SetBossState(type, state))
                 return false;
+
+            if (normalKill)
+            {
+                constexpr uint32 MoteOfDarkness = 614;
+                constexpr uint32 EssenceOfCorruptedDeathwing = 615;
+                for (MapReference const& ref : instance->GetPlayers())
+                    if (Player* player = ref.GetSource())
+                        if (!player->IsGameMaster())
+                        {
+                            player->ModifyCurrency(CURRENCY_TYPE_VALOR_POINTS, 100 * CURRENCY_PRECISION);
+                            player->ModifyCurrency(type == DATA_MADNESS_OF_DEATHWING ? EssenceOfCorruptedDeathwing : MoteOfDarkness, 1);
+                        }
+            }
 
             if (type == DATA_MORCHOK && state == IN_PROGRESS)
                 _morchokAchievementFailed = false;
