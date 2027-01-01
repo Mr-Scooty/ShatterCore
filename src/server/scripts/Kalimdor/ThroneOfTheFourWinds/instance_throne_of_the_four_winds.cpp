@@ -98,8 +98,13 @@ class instance_throne_of_the_four_winds : public InstanceMapScript
                             creature->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
                         break;
                     case NPC_RAVENOUS_CREEPER:
-                        if (Creature* anshal = GetCreature(DATA_ANSHAL))
-                            anshal->AI()->JustSummoned(creature);
+                    case NPC_SOOTHING_BREEZE:
+                        // Creepers cast Breeze themselves. Register those
+                        // indirect summons for cleanup alongside Anshal's own.
+                        if (TempSummon* summon = creature->ToTempSummon())
+                            if (Creature* anshal = GetCreature(DATA_ANSHAL))
+                                if (summon->GetSummonerGUID() != anshal->GetGUID())
+                                    anshal->AI()->JustSummoned(summon);
                         break;
                     case NPC_WORLD_TRIGGER:
                         if (creature->GetExactDist2d(EnergizeWorldTriggerPos) < 0.1f)

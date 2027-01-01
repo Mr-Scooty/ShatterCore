@@ -211,7 +211,7 @@ class spell_totfw_jet_stream_jump : public SpellScript
     void HandleJump(SpellEffIndex effIndex)
     {
         Player* player = GetHitPlayer();
-        if (!player || player->GetMapId() != 754 || player->GetMap()->IsHeroic())
+        if (!player || player->GetMapId() != 754)
             return;
 
         // Each adjacent pair is a two-way connection in AreaTrigger.dbc.
