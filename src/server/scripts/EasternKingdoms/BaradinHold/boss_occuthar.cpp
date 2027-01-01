@@ -19,8 +19,10 @@
 #include "baradin_hold.h"
 #include "InstanceScript.h"
 #include "ObjectAccessor.h"
+#include "Player.h"
 #include "ScriptedCreature.h"
 #include "SpellAuraEffects.h"
+#include "SpellMgr.h"
 #include "SpellScript.h"
 #include "TemporarySummon.h"
 #include "Vehicle.h"
@@ -35,8 +37,9 @@ enum Spells
     SPELL_FOCUSED_FIRE_VISUAL           = 96886,
     SPELL_FOCUSED_FIRE                  = 96884,
     SPELL_EYES_OF_OCCUTHAR              = 96920,
+    SPELL_EYES_OF_OCCUTHAR_VEHICLE      = 96932,
     SPELL_GAZE_OF_OCCUTHAR              = 96942,
-    SPELL_OCCUTHARS_DESTUCTION          = 96968,
+    SPELL_OCCUTHARS_DESTRUCTION         = 96968,
     SPELL_BERSERK                       = 47008
 };
 
@@ -62,31 +65,30 @@ class boss_occuthar : public CreatureScript
 
         struct boss_occutharAI : public BossAI
         {
-            boss_occutharAI(Creature* creature) : BossAI(creature, DATA_OCCUTHAR),
-                _vehicle(me->GetVehicleKit())
-            {
-                ASSERT(_vehicle);
-            }
+            boss_occutharAI(Creature* creature) : BossAI(creature, DATA_OCCUTHAR) { }
 
             void JustEngagedWith(Unit* who) override
             {
                 BossAI::JustEngagedWith(who);
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
-                events.ScheduleEvent(EVENT_SEARING_SHADOWS, 8 * IN_MILLISECONDS);
-                events.ScheduleEvent(EVENT_FOCUSED_FIRE, 15 * IN_MILLISECONDS);
-                events.ScheduleEvent(EVENT_EYES_OF_OCCUTHAR, 30 * IN_MILLISECONDS);
-                events.ScheduleEvent(EVENT_BERSERK, 5 * MINUTE * IN_MILLISECONDS);
+                events.ScheduleEvent(EVENT_SEARING_SHADOWS, 6s + 500ms);
+                events.ScheduleEvent(EVENT_FOCUSED_FIRE, 13s + 100ms);
+                events.ScheduleEvent(EVENT_EYES_OF_OCCUTHAR, 23s);
+                events.ScheduleEvent(EVENT_BERSERK, 5min);
             }
 
-            void EnterEvadeMode(EvadeReason why) override
+            void EnterEvadeMode(EvadeReason /*why*/) override
             {
-                BossAI::EnterEvadeMode(why);
+                _EnterEvadeMode();
+                RemovePlayerAuras();
+                summons.DespawnAll();
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
                 _DespawnAtEvade();
             }
 
             void JustDied(Unit* /*killer*/) override
             {
+                RemovePlayerAuras();
                 _JustDied();
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
             }
@@ -99,11 +101,10 @@ class boss_occuthar : public CreatureScript
                 {
                     DoCast(summon, SPELL_FOCUSED_FIRE);
 
-                    for (uint8 i = 0; i < MAX_OCCUTHAR_VEHICLE_SEATS; ++i)
-                    {
-                        if (Unit* vehicle = _vehicle->GetPassenger(i))
-                            vehicle->CastSpell(summon, SPELL_FOCUSED_FIRE_VISUAL);
-                    }
+                    if (Vehicle* vehicle = me->GetVehicleKit())
+                        for (uint8 i = 0; i < MAX_OCCUTHAR_VEHICLE_SEATS; ++i)
+                            if (Unit* eye = vehicle->GetPassenger(i))
+                                eye->CastSpell(summon, SPELL_FOCUSED_FIRE_VISUAL);
                 }
             }
 
@@ -123,16 +124,16 @@ class boss_occuthar : public CreatureScript
                     {
                         case EVENT_SEARING_SHADOWS:
                             DoCastAOE(SPELL_SEARING_SHADOWS);
-                            events.ScheduleEvent(EVENT_SEARING_SHADOWS, 25 * IN_MILLISECONDS);
+                            events.Repeat(24s);
                             break;
                         case EVENT_FOCUSED_FIRE:
                             DoCastAOE(SPELL_FOCUSED_FIRE_TRIGGER, true);
-                            events.ScheduleEvent(EVENT_FOCUSED_FIRE, 15 * IN_MILLISECONDS);
+                            events.Repeat(15s + 700ms);
                             break;
                         case EVENT_EYES_OF_OCCUTHAR:
                             DoCastAOE(SPELL_EYES_OF_OCCUTHAR);
-                            events.RescheduleEvent(EVENT_FOCUSED_FIRE, 15 * IN_MILLISECONDS);
-                            events.ScheduleEvent(EVENT_EYES_OF_OCCUTHAR, 60 * IN_MILLISECONDS);
+                            events.RescheduleEvent(EVENT_FOCUSED_FIRE, 18s + 500ms);
+                            events.Repeat(58s);
                             break;
                         case EVENT_BERSERK:
                             DoCast(me, SPELL_BERSERK, true);
@@ -140,13 +141,20 @@ class boss_occuthar : public CreatureScript
                         default:
                             break;
                     }
+
+                    if (me->HasUnitState(UNIT_STATE_CASTING))
+                        return;
                 }
 
                 DoMeleeAttackIfReady();
             }
 
         private:
-            Vehicle* _vehicle;
+            void RemovePlayerAuras()
+            {
+                for (uint32 spellId : { SPELL_SEARING_SHADOWS, SPELL_GAZE_OF_OCCUTHAR, SPELL_EYES_OF_OCCUTHAR_VEHICLE })
+                    instance->DoRemoveAurasDueToSpellOnPlayers(sSpellMgr->GetSpellIdForDifficulty(spellId, me));
+            }
         };
 
         CreatureAI* GetAI(Creature* creature) const override
@@ -207,26 +215,6 @@ class npc_eyestalk : public CreatureScript
         }
 };
 
-class FocusedFireTargetSelector
-{
-    public:
-        FocusedFireTargetSelector(Creature* me, const Unit* victim) : _me(me), _victim(victim) { }
-
-        bool operator() (WorldObject* target)
-        {
-            if (target == _victim && !_me->GetThreatManager().IsThreatListEmpty())
-                return true;
-
-            if (target->GetTypeId() != TYPEID_PLAYER)
-                return true;
-
-            return false;
-        }
-
-        Creature* _me;
-        Unit const* _victim;
-};
-
 // 96872 - Focused Fire
 class spell_occuthar_focused_fire : public SpellScriptLoader
 {
@@ -237,16 +225,10 @@ class spell_occuthar_focused_fire : public SpellScriptLoader
         {
             void FilterTargets(std::list<WorldObject*>& targets)
             {
-                if (targets.size() < 2)
-                    return;
-
-                targets.remove_if([&](WorldObject const* target)
-                {
-                    return GetCaster()->GetVictim() == target;
-                });
-
-                if (targets.size() >= 2)
-                    Trinity::Containers::RandomResize(targets, 1);
+                targets.remove_if([](WorldObject const* target) { return !target->IsPlayer(); });
+                if (targets.size() > 1)
+                    targets.remove(GetCaster()->GetVictim());
+                Trinity::Containers::RandomResize(targets, 1);
             }
 
             void Register() override
@@ -320,13 +302,17 @@ class spell_occuthar_eyes_of_occuthar_vehicle : public SpellScriptLoader
 
             void HandleScript()
             {
-                Position pos = GetHitUnit()->GetPosition();
+                Player* host = GetHitPlayer();
+                if (!host || !host->HasAura(SPELL_EYES_OF_OCCUTHAR_VEHICLE))
+                    return;
 
-                if (Creature* occuthar = ObjectAccessor::GetCreature(*GetCaster(), GetCaster()->GetInstanceScript()->GetGuidData(DATA_OCCUTHAR)))
-                {
-                    if (Creature* creature = occuthar->SummonCreature(NPC_EYE_OF_OCCUTHAR, pos))
-                        creature->CastSpell(GetHitUnit(), SPELL_GAZE_OF_OCCUTHAR, false);
-                }
+                if (Creature* occuthar = GetCaster()->GetInstanceScript()->GetCreature(DATA_OCCUTHAR))
+                    if (Creature* eye = occuthar->SummonCreature(NPC_EYE_OF_OCCUTHAR, host->GetPosition()))
+                    {
+                        eye->SetReactState(REACT_PASSIVE);
+                        if (eye->CastSpell(host, SPELL_GAZE_OF_OCCUTHAR) != SPELL_CAST_OK)
+                            eye->DespawnOrUnsummon();
+                    }
             }
 
             void Register() override
@@ -358,8 +344,8 @@ class spell_occuthar_occuthars_destruction : public SpellScriptLoader
             {
                 if (Unit* caster = GetCaster())
                 {
-                    if (IsExpired())
-                        caster->CastSpell(nullptr, SPELL_OCCUTHARS_DESTUCTION, aurEff);
+                    if (caster->IsAlive() && IsExpired())
+                        caster->CastSpell(nullptr, SPELL_OCCUTHARS_DESTRUCTION, aurEff);
 
                     caster->ToCreature()->DespawnOrUnsummon(500);
                 }

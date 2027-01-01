@@ -5101,6 +5101,12 @@ void SpellMgr::LoadSpellInfoCorrections()
 
     // ENDOF THRONE OF THE FOUR WINDS SPELLS
 
+    // Baradin Hold - Searing Shadows (the client journal specifies a 60 degree cone)
+    ApplySpellFix({ 96913, 101007 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->ConeAngle = 60.0f;
+    });
+
     // DRAGON SOUL SPELLS
 
     ApplySpellFix({
