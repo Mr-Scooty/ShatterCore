@@ -105,6 +105,7 @@ enum Spells
     SPELL_DISPERSE                      = 83087,
     SPELL_TELEPORT_AIR                  = 82330,
     SPELL_STATIC_OVERLOAD               = 92067,
+    SPELL_STATIC_OVERLOAD_TRIGGERED     = 92068,
 
     // Terrastra
     SPELL_TELEPORT_RIGHT_FLOOR          = 81798,
@@ -119,6 +120,7 @@ enum Spells
     SPELL_ELEMENTAL_STASIS              = 82285,
     SPELL_TELEPORT_EARTH                = 82329,
     SPELL_GRAVITY_CORE                  = 92075,
+    SPELL_GRAVITY_CORE_TRIGGERED        = 92076,
 
     // Elementium Monstrosity
     SPELL_TWILIGHT_EXPLOSION_DND        = 95789,
@@ -288,7 +290,10 @@ enum Actions
     ACTION_CAST_INFERNO_RUSH,
 
     // Arion
-    ACTION_CAST_LIGHTNING_BLAST
+    ACTION_CAST_LIGHTNING_BLAST,
+
+    // Frozen Orb
+    ACTION_EXTINGUISH_ORB
 };
 
 enum MovePoints
@@ -526,6 +531,7 @@ private:
         for (uint32 spell : { SPELL_STATIC_OVERLOAD, SPELL_GRAVITY_CORE, SPELL_SWIRLING_WINDS, SPELL_GROUNDED,
                               SPELL_WATERLOGGED, SPELL_FROZEN, SPELL_HEART_OF_ICE, SPELL_BURNING_BLOOD,
                               SPELL_FROST_IMBUED, SPELL_FLAME_IMBUED, SPELL_LIGHTNING_ROD, SPELL_MAGNETIC_PULL_SLOW,
+                              SPELL_STATIC_OVERLOAD_TRIGGERED, SPELL_GRAVITY_CORE_TRIGGERED, SPELL_FROST_BEACON,
                               SPELL_ELEMENTAL_STASIS, SPELL_GRAVITY_CRUSH })
             instance->DoRemoveAurasDueToSpellOnPlayers(sSpellMgr->GetSpellIdForDifficulty(spell, me));
     }
@@ -1658,8 +1664,7 @@ struct npc_ascendant_council_frozen_orb final : public ScriptedAI
             case SPELL_FROZEN_ORB_DUMMY:
                 if (target->GetGUID() == _targetGUID)
                 {
-                    me->GetMotionMaster()->Clear();
-                    me->RemoveAllAuras();
+                    DoAction(ACTION_EXTINGUISH_ORB);
                     DoCastAOE(SPELL_GLACIATE_FROST_ORB);
                     me->DespawnOrUnsummon(1s + 900ms);
                 }
@@ -1667,6 +1672,18 @@ struct npc_ascendant_council_frozen_orb final : public ScriptedAI
             default:
                 break;
         }
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action != ACTION_EXTINGUISH_ORB)
+            return;
+
+        _events.Reset();
+        me->GetMotionMaster()->Clear();
+        me->RemoveAllAuras();
+        if (Unit* target = ObjectAccessor::GetUnit(*me, _targetGUID))
+            target->RemoveAurasDueToSpell(SPELL_FROST_BEACON, me->GetGUID());
     }
 
     void UpdateAI(uint32 diff) override
@@ -1730,8 +1747,7 @@ struct npc_ascendant_council_flame_strike final : public ScriptedAI
 
         if (creatureTarget->GetEntry() == NPC_FROZEN_ORB)
         {
-            creatureTarget->GetMotionMaster()->Clear();
-            creatureTarget->RemoveAllAuras();
+            creatureTarget->AI()->DoAction(ACTION_EXTINGUISH_ORB);
             creatureTarget->DespawnOrUnsummon(2s + 300ms);
             me->RemoveAllAuras();
             me->DespawnOrUnsummon(2s + 300ms);
@@ -2249,6 +2265,32 @@ class spell_arion_lightning_blast_dummy final : public SpellScript
     }
 };
 
+// The two balcony casters must choose different players, excluding the active tanks.
+static void SelectCouncilDebuffTarget(Unit* caster, std::list<WorldObject*>& targets)
+{
+    InstanceScript* instance = caster->GetInstanceScript();
+    Creature* ignacious = instance->GetCreature(DATA_IGNACIOUS);
+    Creature* feludius = instance->GetCreature(DATA_FELUDIUS);
+    targets.remove_if([ignacious, feludius](WorldObject* target)
+    {
+        Player* player = target->ToPlayer();
+        return !player || (ignacious && ignacious->GetVictim() == player) || (feludius && feludius->GetVictim() == player)
+            || player->HasAura(SPELL_STATIC_OVERLOAD) || player->HasAura(SPELL_GRAVITY_CORE);
+    });
+    Trinity::Containers::RandomResize(targets, 1);
+}
+
+// The secondary effects spread over ten yards. Only contact between the two
+// primary targets cancels the charges.
+static void ResolveCouncilCharges(Unit* caster, Unit* target, uint32 own, uint32 opposite)
+{
+    if (!caster->HasAura(own) || !target->HasAura(opposite) || caster->GetExactDist2d(target) > 2.0f)
+        return;
+
+    caster->RemoveAurasDueToSpell(own);
+    target->RemoveAurasDueToSpell(opposite);
+}
+
 class spell_arion_static_overload final : public SpellScript
 {
     bool Validate(SpellInfo const* /*spellInfo*/) override
@@ -2258,15 +2300,7 @@ class spell_arion_static_overload final : public SpellScript
 
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (targets.empty())
-            return;
-
-        targets.remove_if(Trinity::UnitAuraCheck(true, SPELL_GRAVITY_CORE));
-
-        if (targets.empty())
-            return;
-
-        Trinity::Containers::RandomResize(targets, 1);
+        SelectCouncilDebuffTarget(GetCaster(), targets);
     }
 
     void Register() override
@@ -2288,10 +2322,7 @@ class spell_arion_static_overload_triggered final : public SpellScript
 
     void HandleHit(SpellEffIndex /*effIndex*/)
     {
-        if (Unit* caster = GetCaster())
-            caster->RemoveAurasDueToSpell(SPELL_STATIC_OVERLOAD);
-
-        GetHitUnit()->RemoveAurasDueToSpell(SPELL_GRAVITY_CORE);
+        ResolveCouncilCharges(GetCaster(), GetHitUnit(), SPELL_STATIC_OVERLOAD, SPELL_GRAVITY_CORE);
     }
 
     void Register() override
@@ -2418,15 +2449,7 @@ class spell_terrastra_gravity_core final : public SpellScript
 
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (targets.empty())
-            return;
-
-        targets.remove_if(Trinity::UnitAuraCheck(true, SPELL_STATIC_OVERLOAD));
-
-        if (targets.empty())
-            return;
-
-        Trinity::Containers::RandomResize(targets, 1);
+        SelectCouncilDebuffTarget(GetCaster(), targets);
     }
 
     void Register() override
@@ -2448,10 +2471,7 @@ class spell_terrastra_gravity_core_triggered final : public SpellScript
 
     void HandleHit(SpellEffIndex /*effIndex*/)
     {
-        if (Unit* caster = GetCaster())
-            caster->RemoveAurasDueToSpell(SPELL_GRAVITY_CORE);
-
-        GetHitUnit()->RemoveAurasDueToSpell(SPELL_STATIC_OVERLOAD);
+        ResolveCouncilCharges(GetCaster(), GetHitUnit(), SPELL_GRAVITY_CORE, SPELL_STATIC_OVERLOAD);
     }
 
     void Register() override

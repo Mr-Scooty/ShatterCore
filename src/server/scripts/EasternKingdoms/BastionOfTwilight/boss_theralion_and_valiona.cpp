@@ -82,6 +82,7 @@ enum Spells
     SPELL_INSTAKILL_THERALION                       = 95742,
 
     // Theralion and Valiona
+    SPELL_TWILIGHT_SHIFT_STACK                      = 93051,
     SPELL_TWILIGHT_SHIFT                            = 93053,
     SPELL_TWILIGHT_PROTECTION_BUFF                  = 86415,
     SPELL_SHIFTING_REALITY                          = 93055,
@@ -781,7 +782,7 @@ private:
 
     void CleanupTwilightRealm()
     {
-        for (uint32 spell : { SPELL_TWILIGHT_SHIFT_DAZZLING, SPELL_TWILIGHT_SHIFT_BREATH, SPELL_TWILIGHT_SHIFT_ALLY,
+        for (uint32 spell : { SPELL_TWILIGHT_SHIFT_STACK, SPELL_TWILIGHT_SHIFT_DAZZLING, SPELL_TWILIGHT_SHIFT_BREATH, SPELL_TWILIGHT_SHIFT_ALLY,
                               SPELL_TWILIGHT_ZONE_DAMAGE, SPELL_TWILIGHT_PROTECTION_BUFF })
             instance->DoRemoveAurasDueToSpellOnPlayers(sSpellMgr->GetSpellIdForDifficulty(spell, me));
     }
@@ -1526,7 +1527,7 @@ class spell_theralion_and_valiona_twilight_shift final : public SpellScript
     {
         if (Unit* target = GetHitUnit())
         {
-            if (target->GetAura(GetSpellInfo()->Id)->GetStackAmount() == 5)
+            if (target->GetAuraCount(GetSpellInfo()->Id) >= 5)
             {
                 target->CastSpell(target, SPELL_TWILIGHT_PROTECTION_BUFF, true);
                 target->CastSpell(target, SPELL_SHIFTING_REALITY, true);
@@ -1602,20 +1603,15 @@ class spell_theralion_and_valiona_shifting_reality final : public SpellScript
 {
     bool Validate(SpellInfo const* /*spellInfo*/) override
     {
-        return ValidateSpellInfo(
-            {
-                SPELL_TWILIGHT_PROTECTION_BUFF,
-                SPELL_TWILIGHT_SHIFT_ALLY
-            });
+        return ValidateSpellInfo({ SPELL_TWILIGHT_PROTECTION_BUFF });
     }
 
     void HandleEffect(SpellEffIndex /*effIndex*/)
     {
+        // Only the player reaching five stacks casts the eight-yard phase shift.
+        // Recasting from each splash target also pulls in the next ring of players.
         if (Unit* target = GetHitUnit())
-        {
             target->CastSpell(target, SPELL_TWILIGHT_PROTECTION_BUFF, true);
-            target->CastSpell(target, SPELL_TWILIGHT_SHIFT_ALLY, true);
-        }
     }
 
     void Register() override
