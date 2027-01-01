@@ -83,7 +83,9 @@ enum Spells
     SPELL_WORSHIPPING_LINKED                        = 92314,
     SPELL_CONSUME_BLOOD_OF_THE_OLD_GODS             = 82630,
     SPELL_CORRUPTED_CHOGALL                         = 95821,
-    SPELL_CORRUPTED_BLOOD_DAMAGE_INCREASE           = 93187,
+    SPELL_CORRUPTED_BLOOD_BAR                       = 93103,
+    SPELL_CORRUPTED_BLOOD_DAMAGE_INCREASE           = 81701,
+    SPELL_CORRUPTION_SICKNESS_WARNING               = 82235,
     SPELL_CORRUPTION_ACCELERATED                    = 81836,
     SPELL_CORRUPTION_SICKNESS                       = 81829,
     SPELL_CORRUPTION_MALFORMATION                   = 82125,
@@ -196,46 +198,36 @@ enum Seats
 
 namespace CorruptionHandler
 {
-    uint32 GetSpellIdForCorruptionLevel(uint8 power, uint8 additionalPower)
-    {
-        for (uint8 i = power; i <= (power + additionalPower); i++)
-        {
-            switch (i)
-            {
-                case CORRUPTION_LEVEL_ACCELERATED:
-                    return SPELL_CORRUPTION_ACCELERATED;
-                case CORRUPTION_LEVEL_SICKNESS:
-                    return SPELL_CORRUPTION_SICKNESS;
-                case CORRUPTION_LEVEL_MALFORMATION:
-                    return SPELL_CORRUPTION_MALFORMATION;
-                case CORRUPTION_LEVEL_ABSOLUTE:
-                    return SPELL_CORRUPTION_ABSOLUTE_1;
-            }
-        }
-
-        return 0;
-    }
-
     void AddCorruption(Unit* target, uint8 corruptionAmount)
     {
-        uint8 power = target->GetPower(POWER_ALTERNATE_POWER);
-
-        if (power == MAX_CORRUPTION)
+        if (!target || !target->IsPlayer() || !target->HasAura(SPELL_CORRUPTED_BLOOD_BAR))
             return;
 
-        // Checking for a corruption spell for current corruption stage and cast it
-        if (uint32 spellId = GetSpellIdForCorruptionLevel(power, corruptionAmount))
-        {
-            target->CastSpell(target, spellId, true);
+        uint32 const previous = target->GetPower(POWER_ALTERNATE_POWER);
+        if (previous >= MAX_CORRUPTION)
+            return;
 
-            if (spellId == SPELL_CORRUPTION_ABSOLUTE_1)
-                target->CastSpell(target, SPELL_CORRUPTION_ABSOLUTE_2, true);
+        // Only apply each stage on crossing it. Gaining another point at exactly
+        // 25 must not reapply a dispelled Accelerated Corruption.
+        uint32 const power = std::min<uint32>(MAX_CORRUPTION, previous + corruptionAmount);
+        target->SetPower(POWER_ALTERNATE_POWER, power);
+        if (previous < CORRUPTION_LEVEL_ACCELERATED && power >= CORRUPTION_LEVEL_ACCELERATED)
+            target->CastSpell(target, SPELL_CORRUPTION_ACCELERATED, true);
+        if (previous < CORRUPTION_LEVEL_SICKNESS && power >= CORRUPTION_LEVEL_SICKNESS)
+            target->CastSpell(target, SPELL_CORRUPTION_SICKNESS, true);
+        if (previous < CORRUPTION_LEVEL_MALFORMATION && power >= CORRUPTION_LEVEL_MALFORMATION)
+            target->CastSpell(target, SPELL_CORRUPTION_MALFORMATION, true);
+        if (power == CORRUPTION_LEVEL_ABSOLUTE)
+        {
+            target->CastSpell(target, SPELL_CORRUPTION_ABSOLUTE_1, true);
+            target->CastSpell(target, SPELL_CORRUPTION_ABSOLUTE_2, true);
         }
 
-        // Add power to target
-        power += corruptionAmount;
-        target->SetPower(POWER_ALTERNATE_POWER, std::min(power, uint8(MAX_CORRUPTION)));
-        target->CastSpell(target, SPELL_CORRUPTED_BLOOD_DAMAGE_INCREASE, CastSpellExtraArgs(true).AddSpellMod(SPELLVALUE_AURA_STACK, corruptionAmount));
+        uint32 const damageSpell = sSpellMgr->GetSpellIdForDifficulty(SPELL_CORRUPTED_BLOOD_DAMAGE_INCREASE, target);
+        if (Aura* aura = target->GetAura(damageSpell))
+            aura->SetStackAmount(power);
+        else
+            target->CastSpell(target, damageSpell, CastSpellExtraArgs(true).AddSpellMod(SPELLVALUE_AURA_STACK, power));
 
         // Achievement check
         if (power > CORRUPTION_ACHIEVEMENT_CAP)
@@ -336,8 +328,7 @@ struct boss_chogall final : public BossAI
         summons.DespawnAll();
         Talk(SAY_EVADE);
 
-        if (Creature* corruption = instance->GetCreature(DATA_CORRUPTION))
-            corruption->RemoveAllAuras();
+        CleanupCorruption();
 
         _DespawnAtEvade();
     }
@@ -346,8 +337,7 @@ struct boss_chogall final : public BossAI
     {
         _JustDied();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-        if (Creature* corruption = instance->GetCreature(DATA_CORRUPTION))
-            corruption->RemoveAllAuras();
+        CleanupCorruption();
 
         if (!instance->GetData(DATA_FULL_HEROIC_ID) || !IsHeroic())
             Talk(SAY_DEATH_NORMAL);
@@ -424,7 +414,7 @@ struct boss_chogall final : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (me->HealthBelowPctDamaged(25, damage) && !events.IsInPhase(PHASE_2) && !events.IsInPhase(PHASE_HEROIC_DEATH))
+        if (events.IsInPhase(PHASE_1) && int64(me->GetHealth()) - damage <= me->CountPctFromMaxHealth(25))
         {
             events.SetPhase(PHASE_2);
             events.ScheduleEvent(EVENT_CONSUME_BLOOD_OF_THE_OLD_GOD, 1ms, 0, PHASE_2);
@@ -493,7 +483,7 @@ struct boss_chogall final : public BossAI
                     Talk(SAY_SUMMON_CORRUPTING_ADHERENT);
                     DoCastAOE(SPELL_SUMMON_CORRUPTING_ADHERENT);
                     events.Repeat(1min + 32s + 300ms);
-                    events.ScheduleEvent(EVENT_FESTER_BLOOD, 39s, 0, PHASE_1);
+                    events.ScheduleEvent(EVENT_FESTER_BLOOD, IsHeroic() ? 39s : 40s, 0, PHASE_1);
                     break;
                 case EVENT_FESTER_BLOOD:
                     Talk(SAY_ANNOUNCE_FESTER_BLOOD);
@@ -541,10 +531,27 @@ struct boss_chogall final : public BossAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
         DoMeleeAttackIfReady();
     }
 private:
+    void CleanupCorruption()
+    {
+        if (Creature* corruption = instance->GetCreature(DATA_CORRUPTION))
+            corruption->RemoveAllAuras();
+
+        // The players cast the stages and Worshipping on themselves. They can
+        // outlast the boss, including the passenger and root on the last tick.
+        for (uint32 spell : { SPELL_WORSHIPPING, SPELL_WORSHIPPING_LINKED, SPELL_CORRUPTION_ACCELERATED,
+                              SPELL_CORRUPTION_SICKNESS, SPELL_CORRUPTION_SICKNESS_WARNING, SPELL_CORRUPTION_MALFORMATION,
+                              SPELL_CORRUPTION_ABSOLUTE_1, SPELL_CORRUPTION_ABSOLUTE_2,
+                              SPELL_CORRUPTED_BLOOD_DAMAGE_INCREASE, SPELL_CORRUPTED_BLOOD_BAR })
+            instance->DoRemoveAurasDueToSpellOnPlayers(sSpellMgr->GetSpellIdForDifficulty(spell, me));
+    }
+
     uint8 _elementalPowerStacks;
     bool _firstDarkenedCreations;
     bool _allowDeath;
@@ -821,7 +828,7 @@ struct npc_chogall_malformation final : public ScriptedAI
             switch (eventId)
             {
                 case EVENT_SHADOW_BOLT:
-                    DoCastAOE(EVENT_SHADOW_BOLT);
+                    DoCastAOE(SPELL_SHADOW_BOLT);
                     _events.Repeat(2s);
                     break;
                 default:
@@ -1172,6 +1179,10 @@ class spell_chogall_conversion final : public SpellScript
         if (targets.empty())
             return;
 
+        targets.remove_if([victim = GetCaster()->GetVictim()](WorldObject const* target)
+        {
+            return !target->IsPlayer() || target == victim;
+        });
         Trinity::Containers::RandomResize(targets, GetCaster()->GetMap()->Is25ManRaid() ? 4 : 2);
     }
 
@@ -1283,12 +1294,12 @@ class spell_chogall_consume_blood_of_the_old_god_triggered final : public SpellS
 class spell_chogall_corruption_script_effect final : public SpellScript
 {
 public:
-    spell_chogall_corruption_script_effect(uint8 corruptionAmount, uint8 spellEffectIndex) :
-        _corruptionAmount(corruptionAmount), _spellEffectIndex(spellEffectIndex) { }
+    spell_chogall_corruption_script_effect(uint8 corruptionAmount, uint8 spellEffectIndex, uint8 heroicAmount = 0) :
+        _corruptionAmount(corruptionAmount), _spellEffectIndex(spellEffectIndex), _heroicAmount(heroicAmount) { }
 
     void HandleScriptEffect(SpellEffIndex /*effIndex*/)
     {
-        CorruptionHandler::AddCorruption(GetHitUnit(), _corruptionAmount);
+        CorruptionHandler::AddCorruption(GetHitUnit(), _heroicAmount && GetCaster()->GetMap()->IsHeroic() ? _heroicAmount : _corruptionAmount);
     }
 
     void Register() override
@@ -1298,6 +1309,7 @@ public:
 private:
     uint8 _corruptionAmount;
     uint8 _spellEffectIndex;
+    uint8 _heroicAmount;
 };
 
 class spell_chogall_corruption_sickness final : public AuraScript
@@ -1410,8 +1422,8 @@ void AddSC_boss_chogall()
     RegisterSpellScript(spell_chogall_worshipping);
     RegisterSpellScript(spell_chogall_consume_blood_of_the_old_god);
     RegisterSpellScript(spell_chogall_consume_blood_of_the_old_god_triggered);
-    RegisterSpellScriptWithArgs(spell_chogall_corruption_script_effect, "spell_chogall_corrupting_crash", 10, EFFECT_1);
-    RegisterSpellScriptWithArgs(spell_chogall_corruption_script_effect, "spell_chogall_depravity", 10, EFFECT_1);
+    RegisterSpellScriptWithArgs(spell_chogall_corruption_script_effect, "spell_chogall_corrupting_crash", 5, EFFECT_1, 10);
+    RegisterSpellScriptWithArgs(spell_chogall_corruption_script_effect, "spell_chogall_depravity", 5, EFFECT_1, 10);
     RegisterSpellScriptWithArgs(spell_chogall_corruption_script_effect, "spell_chogall_spilled_blood_of_the_old_god", 5, EFFECT_1);
     RegisterSpellScriptWithArgs(spell_chogall_corruption_script_effect, "spell_chogall_corruption_sickness_script_effect", 5, EFFECT_1); // @todo: validate
     RegisterSpellScriptWithArgs(spell_chogall_corruption_script_effect, "spell_chogall_sprayed_corruption", 5, EFFECT_1);
