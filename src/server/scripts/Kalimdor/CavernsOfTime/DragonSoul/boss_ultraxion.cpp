@@ -18,6 +18,10 @@
 #include "dragon_soul.h"
 #include "Containers.h"
 #include "GameObject.h"
+#include "GameObjectAI.h"
+#include "Group.h"
+#include "LFGMgr.h"
+#include "ScriptedGossip.h"
 #include "InstanceScript.h"
 #include "Map.h"
 #include "MotionMaster.h"
@@ -92,7 +96,7 @@ enum Spells
 
     // Fading Light
     SPELL_FADING_LIGHT              = 105925, // tank; forks 110070/110069/110068
-    SPELL_FADING_LIGHT_RAID         = 109075, // heroic non-tanks; forks 110080/110079/110078
+    SPELL_FADING_LIGHT_RAID         = 109075, // non-tanks; forks 110080/110079/110078
     SPELL_FADING_LIGHT_KILL         = 105926, // forks 110075/110074/110073
 
     // Unstable Monstrosity (all difficulties, 6s -> 1s over six minutes)
@@ -153,17 +157,12 @@ enum Actions
     ACTION_START_INTRO           = 1, // gauntlet controller -> boss: fly-in RP
     ACTION_HOUR_NOT_SOAKED       = 2, // spell script -> boss: nobody took the blast
     ACTION_GAUNTLET_END          = 3, // controller -> drakes: escape
-    ACTION_CRYSTAL_CLAIMED_BASE  = 10 // + crystal index, spell script -> boss
+    ACTION_START_GAUNTLET = 4
 };
 
 enum GuidDataIds
 {
     GUID_HOUR_OF_TWILIGHT_HIT = 1 // spell script -> boss: achievement tracking
-};
-
-enum DataIds
-{
-    DATA_CRYSTAL_CLAIMED_BASE = 1 // + crystal index (0..2)
 };
 
 enum Points
@@ -215,7 +214,7 @@ constexpr uint32 GauntletFailsafeMs = 253000; // DBM event timer
 
 struct UltraxionTuning
 {
-    uint8  FadingLightExtraTargets; // heroic: extra non-tank Fading Lights per application
+    uint8  FadingLightExtraTargets; // extra non-tank Fading Lights per application
     uint8  UnsoakedTolerance;       // unsoaked Hours of Twilight before the aspects fall
     uint8  DrakeKillTarget;         // gauntlet drake kills to end the pre-event
     uint8  DrakeMaxAirborne;        // simultaneous gauntlet drakes
@@ -235,8 +234,8 @@ bool IsLFR(InstanceScript const* instance)
 UltraxionTuning const& GetTuning(InstanceScript const* instance, Map const* map)
 {
     static UltraxionTuning const lfr = { 0, 2, 15, 12 };
-    static UltraxionTuning const n10 = { 0, 2, 15, 8  };
-    static UltraxionTuning const n25 = { 0, 2, 15, 12 };
+    static UltraxionTuning const n10 = { 1, 0, 15, 8 };
+    static UltraxionTuning const n25 = { 3, 0, 15, 12 };
     static UltraxionTuning const h10 = { 1, 2, 15, 8  };
     static UltraxionTuning const h25 = { 3, 2, 15, 12 };
 
@@ -279,6 +278,33 @@ bool IsInTwilightRealm(Unit const* unit)
     return unit->HasAura(SPELL_TWILIGHT_SHIFT);
 }
 
+uint8 GetRaidRole(Player const* player)
+{
+    if (Group const* group = player->GetGroup())
+        for (Group::MemberSlot const& member : group->GetMemberSlots())
+            if (member.guid == player->GetGUID() && (member.roles & (lfg::PLAYER_ROLE_TANK | lfg::PLAYER_ROLE_HEALER | lfg::PLAYER_ROLE_DAMAGE)))
+                return member.roles;
+
+    switch (player->GetPrimaryTalentTree(player->GetActiveSpec()))
+    {
+        case TALENT_TREE_PALADIN_HOLY:
+        case TALENT_TREE_PRIEST_DISCIPLINE:
+        case TALENT_TREE_PRIEST_HOLY:
+        case TALENT_TREE_SHAMAN_RESTORATION:
+        case TALENT_TREE_DRUID_RESTORATION:
+            return lfg::PLAYER_ROLE_HEALER;
+        case TALENT_TREE_WARRIOR_PROTECTION:
+        case TALENT_TREE_PALADIN_PROTECTION:
+        case TALENT_TREE_DEATH_KNIGHT_BLOOD:
+            return lfg::PLAYER_ROLE_TANK;
+        case TALENT_TREE_DRUID_FERAL_COMBAT:
+            if (player->GetShapeshiftForm() == FORM_BEAR)
+                return lfg::PLAYER_ROLE_TANK;
+            break;
+    }
+    return lfg::PLAYER_ROLE_DAMAGE;
+}
+
 // Alive, non-GM players currently inside the twilight realm
 std::vector<Player*> GetTwilightRealmPlayers(Map* map)
 {
@@ -306,7 +332,6 @@ struct boss_ultraxion : public BossAI
         _monstrosityStep = 0;
         _unsoakedHits = 0;
         _hourOfTwilightHits.clear();
-        _crystalClaimed = { };
         _crystalGuids = { };
 
         me->SetDisableGravity(true);
@@ -364,19 +389,6 @@ struct boss_ultraxion : public BossAI
             else
                 Talk(EMOTE_SHIELD_DESTROYED);
         }
-        else if (action >= ACTION_CRYSTAL_CLAIMED_BASE && action < ACTION_CRYSTAL_CLAIMED_BASE + 3)
-        {
-            uint8 index = uint8(action - ACTION_CRYSTAL_CLAIMED_BASE);
-            _crystalClaimed[index] = true;
-            DespawnCrystal(index);
-        }
-    }
-
-    uint32 GetData(uint32 type) const override
-    {
-        if (type >= DATA_CRYSTAL_CLAIMED_BASE && type < DATA_CRYSTAL_CLAIMED_BASE + 3)
-            return _crystalClaimed[type - DATA_CRYSTAL_CLAIMED_BASE] ? 1 : 0;
-        return 0;
     }
 
     void SetGUID(ObjectGuid const& guid, int32 id) override
@@ -583,22 +595,23 @@ private:
             aspect->AI()->Talk(EMOTE_ASPECT_GIFT);
         }
 
-        // Summoned by the boss: the crystal inherits the twilight phase
-        if (GameObject* crystal = me->SummonGameObject(CrystalGameObjects[index], CrystalPositions[index], QuaternionData::fromEulerAnglesZYX(CrystalPositions[index].GetOrientation(), 0.0f, 0.0f), 0))
-            _crystalGuids[index] = crystal->GetGUID();
-    }
-
-    void DespawnCrystal(uint8 index)
-    {
-        if (GameObject* crystal = ObjectAccessor::GetGameObject(*me, _crystalGuids[index]))
-            crystal->Delete();
-        _crystalGuids[index].Clear();
+        // Each object can be claimed independently by one healer.
+        uint8 count = me->GetMap()->Is25ManRaid() && !IsLFR(instance) ? 2 : 1;
+        for (uint8 i = 0; i < count; ++i)
+        {
+            Position pos = CrystalPositions[index];
+            if (i)
+                pos.m_positionX += 3.5f;
+            if (GameObject* crystal = me->SummonGameObject(CrystalGameObjects[index], pos, QuaternionData::fromEulerAnglesZYX(pos.GetOrientation(), 0.0f, 0.0f), 0))
+                _crystalGuids.push_back(crystal->GetGUID());
+        }
     }
 
     void CleanupEncounter()
     {
         for (uint32 spellId : { SPELL_TWILIGHT_SHIFT, SPELL_HEROIC_WILL_GRANT, SPELL_HEROIC_WILL,
             SPELL_TIMELOOP, SPELL_LOOMING_DARKNESS,
+            SPELL_LAST_DEFENDER_WARRIOR, SPELL_LAST_DEFENDER_DRUID, SPELL_LAST_DEFENDER_PALADIN, SPELL_LAST_DEFENDER_DEATH_KNIGHT,
             SPELL_GIFT_OF_LIFE, SPELL_GIFT_OF_LIFE_HEROIC,
             SPELL_ESSENCE_OF_DREAMS, SPELL_ESSENCE_OF_DREAMS_HEROIC,
             SPELL_SOURCE_OF_MAGIC, SPELL_SOURCE_OF_MAGIC_HEROIC })
@@ -607,8 +620,10 @@ private:
         for (uint32 spellId : FadingLightAll)
             instance->DoRemoveAurasDueToSpellOnPlayers(spellId);
 
-        for (uint8 i = 0; i < 3; ++i)
-            DespawnCrystal(i);
+        for (ObjectGuid guid : _crystalGuids)
+            if (GameObject* crystal = ObjectAccessor::GetGameObject(*me, guid))
+                crystal->Delete();
+        _crystalGuids.clear();
 
         PhasingHandler::ResetPhaseShift(me);
     }
@@ -617,8 +632,30 @@ private:
     uint8 _monstrosityStep = 0;
     uint8 _unsoakedHits = 0;
     std::unordered_map<ObjectGuid, uint8> _hourOfTwilightHits;
-    std::array<bool, 3> _crystalClaimed = { };
-    std::array<ObjectGuid, 3> _crystalGuids = { };
+    std::vector<ObjectGuid> _crystalGuids;
+};
+
+struct npc_ds_thrall_summit : public ScriptedAI
+{
+    explicit npc_ds_thrall_summit(Creature* creature) : ScriptedAI(creature) { }
+
+    bool GossipHello(Player* /*player*/) override
+    {
+        InstanceScript* instance = me->GetInstanceScript();
+        return instance->GetBossState(DATA_HAGARA_THE_STORMBINDER) != DONE
+            || instance->GetBossState(DATA_ULTRAXION) == DONE || instance->GetData(DATA_ULTRAXION_GAUNTLET_DONE);
+    }
+
+    bool GossipSelect(Player* player, uint32 menuId, uint32 gossipListId) override
+    {
+        CloseGossipMenuFor(player);
+        InstanceScript* instance = me->GetInstanceScript();
+        if (menuId == 13355 && !gossipListId && player->IsAlive() && !player->IsInCombat()
+            && !instance->IsEncounterInProgress() && instance->CheckRequiredBosses(DATA_ULTRAXION, player))
+            if (Creature* controller = instance->GetCreature(DATA_ULTRAXION_GAUNTLET_CONTROLLER))
+                controller->AI()->DoAction(ACTION_START_GAUNTLET);
+        return true;
+    }
 };
 
 // 56305 - Ultraxion Gauntlet: runs the Deathwing RP, the Twilight Assaulter
@@ -639,6 +676,11 @@ struct npc_ultraxion_gauntlet : public ScriptedAI
         _drakeKills = 0;
         _drakesSpawned = 0;
 
+        _arrivalPending = false;
+        if (Creature* thrall = _instance->GetCreature(DATA_THRALL_ULTRAXION))
+            if (!_instance->GetData(DATA_ULTRAXION_GAUNTLET_DONE))
+                thrall->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+
         // Watch for arriving players (gauntlet) or a missing boss (rebuild
         // after a wipe or server restart once the gauntlet was cleared)
         _scheduler.Schedule(2s, [this](TaskContext context)
@@ -649,10 +691,16 @@ struct npc_ultraxion_gauntlet : public ScriptedAI
             {
                 if (_instance->GetData(DATA_ULTRAXION_GAUNTLET_DONE))
                 {
-                    if (IsAnyPlayerNearby(120.0f))
+                    if (!_arrivalPending && IsAnyPlayerNearby(120.0f))
                         SummonUltraxion(false);
                 }
-                else if (!_running && IsAnyPlayerNearby(60.0f))
+                else if (_running && !IsAnyPlayerNearby(120.0f))
+                {
+                    _summons.DespawnAll();
+                    Reset();
+                    return;
+                }
+                else if (!_running && (IsLFR(_instance) || IsHeroicUltraxion(me->GetMap())) && IsAnyPlayerNearby(60.0f))
                     StartGauntlet();
             }
             context.Repeat(2s);
@@ -662,6 +710,13 @@ struct npc_ultraxion_gauntlet : public ScriptedAI
     void UpdateAI(uint32 diff) override
     {
         _scheduler.Update(diff);
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action == ACTION_START_GAUNTLET && !_running && !_instance->GetData(DATA_ULTRAXION_GAUNTLET_DONE)
+            && _instance->GetBossState(DATA_ULTRAXION) != DONE && IsAnyPlayerNearby(60.0f))
+            StartGauntlet();
     }
 
     void SummonedCreatureDies(Creature* summon, Unit* /*killer*/) override
@@ -708,6 +763,8 @@ private:
 
     void StartGauntlet()
     {
+        if (Creature* thrall = _instance->GetCreature(DATA_THRALL_ULTRAXION))
+            thrall->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
         _running = true;
         _hostile = false;
         _drakeKills = 0;
@@ -804,6 +861,7 @@ private:
     {
         _running = false;
         _hostile = false;
+        _arrivalPending = true;
         _instance->SetData(DATA_ULTRAXION_GAUNTLET_DONE, 1);
 
         // Survivors slip back into the twilight
@@ -816,7 +874,10 @@ private:
         _scheduler.Schedule(14s, [this](TaskContext /*context*/) { TalkHelper(DATA_DEATHWING_ULTRAXION, SAY_DEATHWING_ULTIMATE); });
         _scheduler.Schedule(27s, [this](TaskContext /*context*/) { TalkHelper(DATA_DEATHWING_ULTRAXION, SAY_DEATHWING_HOUR); });
         _scheduler.Schedule(39s, [this](TaskContext /*context*/) { TalkHelper(DATA_YSERA_ULTRAXION, SAY_YSERA_PULL_WARNING); });
-        _scheduler.Schedule(46s, [this](TaskContext /*context*/) { SummonUltraxion(true); });
+        _scheduler.Schedule(46s, [this](TaskContext /*context*/) {
+            _arrivalPending = false;
+            SummonUltraxion(true);
+        });
     }
 
     void SummonUltraxion(bool withIntro)
@@ -833,6 +894,7 @@ private:
     InstanceScript* _instance;
     SummonList _summons;
     TaskScheduler _scheduler;
+    bool _arrivalPending = false;
     bool _running = false;
     bool _hostile = false;
     uint8 _drakeKills = 0;
@@ -1063,7 +1125,7 @@ class spell_ultraxion_hour_of_twilight_AuraScript : public AuraScript
         std::vector<Player*> candidates = GetTwilightRealmPlayers(ultraxion->GetMap());
         Trinity::Containers::EraseIf(candidates, [ultraxion](Player* player)
         {
-            if (player == ultraxion->GetThreatManager().GetCurrentVictim())
+            if (player == ultraxion->GetThreatManager().GetCurrentVictim() || (GetRaidRole(player) & (lfg::PLAYER_ROLE_HEALER | lfg::PLAYER_ROLE_TANK)))
                 return true;
             for (uint32 spellId : FadingLightAll)
                 if (player->HasAura(spellId))
@@ -1074,8 +1136,11 @@ class spell_ultraxion_hour_of_twilight_AuraScript : public AuraScript
         if (candidates.size() > extraTargets)
             Trinity::Containers::RandomResize(candidates, extraTargets);
 
+        // The client spell selects an area and drops the explicit target.
+        // Apply its difficulty-specific aura to precisely the chosen DPS.
+        uint32 spellId = sSpellMgr->GetSpellIdForDifficulty(SPELL_FADING_LIGHT_RAID, ultraxion);
         for (Player* target : candidates)
-            ultraxion->CastSpell(target, SPELL_FADING_LIGHT_RAID, true);
+            ultraxion->AddAura(spellId, target);
     }
 
     void Register() override
@@ -1134,10 +1199,12 @@ class spell_ultraxion_hour_of_twilight_damage : public SpellScript
 
     void AfterCastHandler()
     {
-        if (_hitCount)
+        uint32 required = GetCaster()->GetMap()->Is25ManRaid() && !IsHeroicUltraxion(GetCaster()->GetMap())
+            && !IsLFR(GetCaster()->GetInstanceScript()) ? 3 : 1;
+        if (_hitCount >= required)
             return;
 
-        // Nobody soaked: the blast strikes the aspects instead
+        // Too few players soaked: the blast strikes the aspects instead
         if (Creature* ultraxion = GetCaster()->ToCreature())
             if (ultraxion->IsAIEnabled())
                 ultraxion->AI()->DoAction(ACTION_HOUR_NOT_SOAKED);
@@ -1329,6 +1396,9 @@ class spell_ultraxion_last_defender : public SpellScript
             if (!player || !player->IsAlive() || player->IsGameMaster())
                 continue;
 
+            if (!(GetRaidRole(player) & lfg::PLAYER_ROLE_TANK))
+                continue;
+
             uint32 spellId = 0;
             switch (player->getClass())
             {
@@ -1374,36 +1444,45 @@ class spell_ultraxion_timeloop : public AuraScript
     }
 };
 
-// 105896 / 105900 / 105903 - the crystal gifts (cast by the goober on the user)
+struct go_ds_aspect_crystal : public GameObjectAI
+{
+    explicit go_ds_aspect_crystal(GameObject* go) : GameObjectAI(go) { }
+
+    bool GossipHello(Player* player) override
+    {
+        if (!player->IsAlive() || !IsInTwilightRealm(player) || !(GetRaidRole(player) & lfg::PLAYER_ROLE_HEALER)
+            || me->GetInstanceScript()->GetBossState(DATA_ULTRAXION) != IN_PROGRESS || _claimed)
+            return true;
+
+        uint32 spell = me->GetGOInfo()->goober.spell;
+        if (!player->HasAura(spell) && player->CastSpell(player, spell, true) == SPELL_CAST_OK && player->HasAura(spell))
+        {
+            _claimed = true;
+            me->Delete();
+        }
+        return true;
+    }
+
+private:
+    bool _claimed = false;
+};
+
+// 105896 / 105900 / 105903 - the crystal gifts
 class spell_ultraxion_crystal_gift : public SpellScript
 {
 public:
     spell_ultraxion_crystal_gift(uint8 crystalIndex) : _crystalIndex(crystalIndex) { }
 
 private:
-    Creature* GetUltraxion() const
-    {
-        if (InstanceScript* instance = GetCaster()->GetInstanceScript())
-            return instance->GetCreature(DATA_ULTRAXION);
-        return nullptr;
-    }
-
-    SpellCastResult CheckCast()
-    {
-        // One gift per crystal: first click wins
-        if (Creature* ultraxion = GetUltraxion())
-            if (ultraxion->AI()->GetData(DATA_CRYSTAL_CLAIMED_BASE + _crystalIndex))
-                return SPELL_FAILED_CASTER_AURASTATE;
-        return SPELL_CAST_OK;
-    }
-
     void HandleAfterCast()
     {
         Unit* caster = GetCaster();
-
-        if (Creature* ultraxion = GetUltraxion())
-            if (ultraxion->IsAIEnabled())
-                ultraxion->AI()->DoAction(ACTION_CRYSTAL_CLAIMED_BASE + _crystalIndex);
+        for (uint8 index = 0; index < 3; ++index)
+            if (index != _crystalIndex)
+            {
+                caster->RemoveAurasDueToSpell(CrystalBuffs[index]);
+                caster->RemoveAurasDueToSpell(CrystalBuffsHeroic[index]);
+            }
 
         // On heroic the gift carries the empowered component as well
         if (IsHeroicUltraxion(caster->GetMap()))
@@ -1412,7 +1491,6 @@ private:
 
     void Register() override
     {
-        OnCheckCast.Register(&spell_ultraxion_crystal_gift::CheckCast);
         AfterCast.Register(&spell_ultraxion_crystal_gift::HandleAfterCast);
     }
 
@@ -1480,6 +1558,8 @@ void AddSC_boss_ultraxion()
     using namespace DragonSoul::Ultraxion;
 
     RegisterDragonSoulCreatureAI(boss_ultraxion);
+    RegisterGameObjectAI(go_ds_aspect_crystal);
+    RegisterDragonSoulCreatureAI(npc_ds_thrall_summit);
     RegisterDragonSoulCreatureAI(npc_ultraxion_gauntlet);
     RegisterDragonSoulCreatureAI(npc_ultraxion_twilight_assaulter);
 
