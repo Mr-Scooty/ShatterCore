@@ -2383,6 +2383,8 @@ class spell_blackhorn_vengeance : public AuraScript
         if (AuraEffect* damageDone = GetAura()->GetEffect(EFFECT_0))
         {
             int32 missing = 100 - int32(owner->GetHealthPct());
+            if (IsLFR(owner->GetInstanceScript()))
+                missing /= 2;
             if (damageDone->GetAmount() != missing)
                 damageDone->ChangeAmount(missing);
         }

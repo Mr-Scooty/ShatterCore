@@ -53,7 +53,6 @@ enum Texts
     SAY_SLAY                    = 6,  // three variants
     SAY_DEATH                   = 7,
     SAY_TWILIGHT_ERUPTION       = 8,  // "I WILL DRAG YOU WITH ME INTO FLAME AND DARKNESS!"
-    EMOTE_SHIELD_DESTROYED      = 9,  // unsoaked Hour of Twilight
     EMOTE_SHIELDS_SHATTER       = 10, // last warning before the failure eruption
     EMOTE_MORE_UNSTABLE         = 11, // Unstable Monstrosity speeds up
     EMOTE_ERUPTION_INCOMING     = 12, // "...instability is causing a massive [Twilight Eruption]!"
@@ -214,7 +213,7 @@ constexpr uint32 GauntletFailsafeMs = 253000; // DBM event timer
 struct UltraxionTuning
 {
     uint8  FadingLightExtraTargets; // extra non-tank Fading Lights per application
-    uint8  UnsoakedTolerance;       // unsoaked Hours of Twilight before the aspects fall
+    uint8  RequiredSoakers;        // players required to shield the aspects from Hour of Twilight
     uint8  DrakeKillTarget;         // gauntlet drake kills to end the pre-event
     uint8  DrakeMaxAirborne;        // simultaneous gauntlet drakes
 };
@@ -232,11 +231,11 @@ bool IsLFR(InstanceScript const* instance)
 
 UltraxionTuning const& GetTuning(InstanceScript const* instance, Map const* map)
 {
-    static UltraxionTuning const lfr = { 0, 2, 15, 12 };
-    static UltraxionTuning const n10 = { 1, 0, 15, 8 };
-    static UltraxionTuning const n25 = { 3, 0, 15, 12 };
-    static UltraxionTuning const h10 = { 2, 0, 15, 8  };
-    static UltraxionTuning const h25 = { 6, 0, 15, 12 };
+    static UltraxionTuning const lfr = { 0, 0, 15, 12 };
+    static UltraxionTuning const n10 = { 1, 1, 15, 8 };
+    static UltraxionTuning const n25 = { 3, 3, 15, 12 };
+    static UltraxionTuning const h10 = { 2, 2, 15, 8  };
+    static UltraxionTuning const h25 = { 6, 5, 15, 12 };
 
     if (IsLFR(instance))
         return lfr;
@@ -329,7 +328,6 @@ struct boss_ultraxion : public BossAI
         _Reset();
         _scheduler.CancelAll();
         _monstrosityStep = 0;
-        _unsoakedHits = 0;
         _hourOfTwilightHits.clear();
         _crystalGuids = { };
 
@@ -375,18 +373,11 @@ struct boss_ultraxion : public BossAI
         }
         else if (action == ACTION_HOUR_NOT_SOAKED)
         {
-            ++_unsoakedHits;
-            if (_unsoakedHits > GetTuning(instance, me->GetMap()).UnsoakedTolerance)
-            {
-                // The aspects can take no more: the twilight consumes everything
-                Talk(EMOTE_SHIELDS_SHATTER);
-                Talk(SAY_TWILIGHT_ERUPTION);
-                events.CancelEvent(EVENT_TWILIGHT_ERUPTION);
-                me->InterruptNonMeleeSpells(false);
-                DoCastAOE(SPELL_TWILIGHT_ERUPTION);
-            }
-            else
-                Talk(EMOTE_SHIELD_DESTROYED);
+            Talk(EMOTE_SHIELDS_SHATTER);
+            Talk(SAY_TWILIGHT_ERUPTION);
+            events.CancelEvent(EVENT_TWILIGHT_ERUPTION);
+            me->InterruptNonMeleeSpells(false);
+            DoCastAOE(SPELL_TWILIGHT_ERUPTION);
         }
     }
 
@@ -595,7 +586,7 @@ private:
         }
 
         // Each object can be claimed independently by one healer.
-        uint8 count = me->GetMap()->Is25ManRaid() && !IsLFR(instance) ? 2 : 1;
+        uint8 count = me->GetMap()->Is25ManRaid() ? 2 : 1;
         for (uint8 i = 0; i < count; ++i)
         {
             Position pos = CrystalPositions[index];
@@ -628,7 +619,6 @@ private:
 
     TaskScheduler _scheduler;
     uint8 _monstrosityStep = 0;
-    uint8 _unsoakedHits = 0;
     std::unordered_map<ObjectGuid, uint8> _hourOfTwilightHits;
     std::vector<ObjectGuid> _crystalGuids;
 };
@@ -1190,15 +1180,14 @@ class spell_ultraxion_hour_of_twilight_damage : public SpellScript
     void SuppressLoomingDarkness(SpellEffIndex effIndex)
     {
         // On heroic a second soak within two minutes is lethal.
-        if (!IsHeroicUltraxion(GetCaster()->GetMap()) && !IsLFR(GetCaster()->GetInstanceScript()))
+        if (!IsHeroicUltraxion(GetCaster()->GetMap()))
             PreventHitDefaultEffect(effIndex);
     }
 
     void AfterCastHandler()
     {
         Map* map = GetCaster()->GetMap();
-        uint32 required = IsHeroicUltraxion(map) ? (map->Is25ManRaid() ? 5 : 2)
-            : (map->Is25ManRaid() && !IsLFR(GetCaster()->GetInstanceScript()) ? 3 : 1);
+        uint32 const required = GetTuning(GetCaster()->GetInstanceScript(), map).RequiredSoakers;
 
         // Return the players who used Heroic Will only after the blast
         // has resolved its targets.
@@ -1281,11 +1270,9 @@ class spell_ultraxion_fading_light : public AuraScript
             return;
         }
 
-        if (IsLFR(target->GetInstanceScript()))
-            caster->CastSpell(target, SPELL_LOOMING_DARKNESS, true);
-        else
-            // 105926 and all of its variants kill the caster.
-            target->CastSpell(target, SPELL_FADING_LIGHT_KILL, true);
+        // Raid Finder restricts Fading Light to the tank. Expiry is still lethal.
+        // 105926 and all of its variants kill the caster.
+        target->CastSpell(target, SPELL_FADING_LIGHT_KILL, true);
     }
 
     void Register() override

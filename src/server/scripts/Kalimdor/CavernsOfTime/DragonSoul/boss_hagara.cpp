@@ -230,7 +230,7 @@ bool IsLFR(InstanceScript const* instance)
 // Health from user-supplied retail values; icicle damage is a playtest knob
 HagaraTuning const& GetTuning(InstanceScript const* instance, Map const* map)
 {
-    static HagaraTuning const lfr    = { 5,  976374, 5, 4, 60000, false };
+    static HagaraTuning const lfr    = { 0,       0, 5, 4, 60000, false };
     static HagaraTuning const n10    = { 2,  542430, 3, 4, 60000, false };
     static HagaraTuning const n25    = { 5, 1394820, 5, 4, 60000, false };
     static HagaraTuning const h10    = { 2,  697410, 3, 8, 85000, true  };
@@ -373,8 +373,7 @@ struct boss_hagara : public BossAI
         _nextSpecial = PHASE_ICE;
         StartAssaultPhase(true);
 
-        if (!IsLFR(instance))
-            events.ScheduleEvent(EVENT_BERSERK, 8min);
+        events.ScheduleEvent(EVENT_BERSERK, 8min);
 
         // Players knocked or jumping off the platform fall into the abyss
         _scheduler.Schedule(2s, SchedulerGroupCombat, [this](TaskContext context)
@@ -693,7 +692,7 @@ private:
         events.ScheduleEvent(EVENT_FOCUSED_ASSAULT, first ? 4s : 1s, 0, PHASE_ASSAULT);
         events.ScheduleEvent(EVENT_SHATTERED_ICE, 10500ms, 0, PHASE_ASSAULT);
         events.ScheduleEvent(EVENT_ICE_LANCE, first ? 10s : 12s, 0, PHASE_ASSAULT);
-        if (!first)
+        if (!first && GetTuning(instance, me->GetMap()).IceTombTargets)
             events.ScheduleEvent(EVENT_ICE_TOMB, 20s, 0, PHASE_ASSAULT);
 
         // The special phase cycle runs 62s shield-break to shield-break;
@@ -797,6 +796,8 @@ private:
             me->SummonCreature(NPC_FROZEN_BINDING_CRYSTAL, BindingCrystalPosition(i), TEMPSUMMON_MANUAL_DESPAWN);
 
         StartIceWaves();
+        if (IsLFR(instance))
+            return;
 
         // Collapsing Icicles crash down near random players
         _scheduler.Schedule(4s, SchedulerGroupIce, [this](TaskContext context)
@@ -845,7 +846,8 @@ private:
 
     void UpdateIceWaves(uint32 diffMs)
     {
-        _waveAngle = Position::NormalizeOrientation(_waveAngle + _waveDirection * WaveAngularSpeed * diffMs / 1000.0f);
+        float const speed = IsLFR(instance) ? WaveAngularSpeed * 0.85f : WaveAngularSpeed;
+        _waveAngle = Position::NormalizeOrientation(_waveAngle + _waveDirection * speed * diffMs / 1000.0f);
 
         // Reposition the visual stalkers (6 per arm, 4 arms)
         for (size_t i = 0; i < _waveStalkers.size(); ++i)
