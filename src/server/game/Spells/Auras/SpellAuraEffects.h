@@ -380,6 +380,11 @@ namespace Trinity
                     (spellProtoB->SpellIconID == 693))
                     return false;
 
+                // Resolve Finkle's Mixture before lethal-hit passives such
+                // as Spirit of Redemption, regardless of application order.
+                if (spellProtoA->Id == 82705 || spellProtoB->Id == 82705)
+                    return spellProtoA->Id == 82705 && spellProtoB->Id != 82705;
+
                 return false;
             }
     };
