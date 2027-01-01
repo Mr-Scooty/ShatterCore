@@ -28,7 +28,6 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PassiveAI.h"
-#include "PhasingHandler.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
 #include "ScriptMgr.h"
@@ -395,11 +394,6 @@ enum MovePoints
 
     // Dragon Aspects
     POINT_ID_CONCENTRATION      = 1
-};
-
-enum PhaseGroups
-{
-    PHASE_GROUP_ENCOUNTER_1 = 374
 };
 
 // Using own types to avoid order dependencies in header file
@@ -1391,33 +1385,31 @@ private:
         }
 
         if (recipient)
-        {
             recipient->RewardPlayerAndGroupAtKill(me, false);
 
-            uint32 gameobjectId = 0;
-            switch (GetDifficulty())
-            {
-                case RAID_DIFFICULTY_10MAN_NORMAL:
-                    gameobjectId = GO_ELEMENTIUM_FRAGMENT_10_NORMAL;
-                    break;
-                case RAID_DIFFICULTY_25MAN_NORMAL:
-                    // Raid Finder is a flagged 25 normal instance
-                    gameobjectId = instance->IsLFR() ? GO_ELEMENTIUM_FRAGMENT_25_LFR : GO_ELEMENTIUM_FRAGMENT_25_NORMAL;
-                    break;
-                case RAID_DIFFICULTY_10MAN_HEROIC:
-                    gameobjectId = GO_ELEMENTIUM_FRAGMENT_10_HEROIC;
-                    break;
-                case RAID_DIFFICULTY_25MAN_HEROIC:
-                    gameobjectId = GO_ELEMENTIUM_FRAGMENT_25_HEROIC;
-                    break;
-                default:
-                    break;
-            }
-
-            if (gameobjectId)
-                if (GameObject* fragment = me->SummonGameObject(gameobjectId, ElementiumFragmentSummonPosition, ElementiumFragmentRotation, WEEK, GO_SUMMON_TIMED_DESPAWN))
-                    PhasingHandler::AddPhaseGroup(fragment, PHASE_GROUP_ENCOUNTER_1, false);
+        // The shared damage can complete the encounter before the first
+        // attacker is recorded on the head. Loot belongs to the raid.
+        uint32 gameobjectId = 0;
+        switch (GetDifficulty())
+        {
+            case RAID_DIFFICULTY_10MAN_NORMAL:
+                gameobjectId = GO_ELEMENTIUM_FRAGMENT_10_NORMAL;
+                break;
+            case RAID_DIFFICULTY_25MAN_NORMAL:
+                gameobjectId = instance->IsLFR() ? GO_ELEMENTIUM_FRAGMENT_25_LFR : GO_ELEMENTIUM_FRAGMENT_25_NORMAL;
+                break;
+            case RAID_DIFFICULTY_10MAN_HEROIC:
+                gameobjectId = GO_ELEMENTIUM_FRAGMENT_10_HEROIC;
+                break;
+            case RAID_DIFFICULTY_25MAN_HEROIC:
+                gameobjectId = GO_ELEMENTIUM_FRAGMENT_25_HEROIC;
+                break;
+            default:
+                break;
         }
+
+        if (gameobjectId)
+            me->SummonGameObject(gameobjectId, ElementiumFragmentSummonPosition, ElementiumFragmentRotation, WEEK, GO_SUMMON_TIMED_DESPAWN);
 
         instance->SetBossState(DATA_MADNESS_OF_DEATHWING, DONE);
     }
