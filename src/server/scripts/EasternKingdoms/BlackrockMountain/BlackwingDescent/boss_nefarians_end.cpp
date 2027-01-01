@@ -708,6 +708,8 @@ struct boss_nefarians_end : public BossAI
                         DoCastSelf(SPELL_BRUSHFIRE_PRE_START_PERIODIC);
                         events.ScheduleEvent(EVENT_SHADOWFLAME_BREATH, 9s, 0, PHASE_THREE);
                         events.ScheduleEvent(EVENT_TAIL_LASH, 1s, 0, PHASE_THREE);
+                        if (IsHeroic())
+                            events.ScheduleEvent(EVENT_DOMINION, 13s, 0, PHASE_THREE);
                     }
                     break;
                 case EVENT_TAIL_LASH:
@@ -815,8 +817,8 @@ struct boss_nefarians_end : public BossAI
                     events.Repeat(15s);
                     break;
                 case EVENT_EXPLOSIVE_CINDERS:
-                    DoCastAOE(SPELL_EXPLOSIVE_CINDERS);
-                    events.Repeat(15s);
+                    DoCastAOE(SPELL_EXPLOSIVE_CINDERS, CastSpellExtraArgs().AddSpellMod(SPELLVALUE_MAX_TARGETS, Is25ManRaid() ? 3 : 1));
+                    events.Repeat(22s, 25s);
                     break;
                 case EVENT_BERSERK:
                     DoCastSelf(SPELL_BERSERK, true);
@@ -1864,9 +1866,8 @@ class spell_nefarians_end_dominion_dummy : public SpellScript
     void FilterTargets(std::list<WorldObject*>& targets)
     {
         Unit* caster = GetCaster();
-        uint8 size = caster->GetMap()->Is25ManRaid() ? 2 : 5;
         if (!targets.empty())
-            caster->CastSpell(caster, SPELL_DOMINION_OVERRIDE_ACTION_BAR, CastSpellExtraArgs(true).AddSpellMod(SPELLVALUE_MAX_TARGETS, size));
+            caster->CastSpell(caster, SPELL_DOMINION_OVERRIDE_ACTION_BAR, true);
     }
 
     void Register() override
@@ -1875,7 +1876,28 @@ class spell_nefarians_end_dominion_dummy : public SpellScript
     }
 };
 
-class spell_nefarians_end_dominion : public AuraScript
+class spell_nefarians_end_dominion : public SpellScript
+{
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        Unit* caster = GetCaster();
+        InstanceScript* instance = caster->GetInstanceScript();
+        Creature* onyxia = instance ? instance->GetCreature(DATA_ONYXIA) : nullptr;
+        targets.remove_if([caster, onyxia](WorldObject* target)
+        {
+            return !target->IsPlayer() || target == caster->GetVictim() || (onyxia && target == onyxia->GetVictim()) ||
+                target->ToPlayer()->HasAura(SPELL_DOMINION_OVERRIDE_ACTION_BAR);
+        });
+        Trinity::Containers::RandomResize(targets, caster->GetMap()->Is25ManRaid() ? 5 : 1);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_nefarians_end_dominion::FilterTargets, EFFECT_ALL, TARGET_UNIT_SRC_AREA_ENEMY);
+    }
+};
+
+class spell_nefarians_end_dominion_AuraScript : public AuraScript
 {
     bool Validate(SpellInfo const* /*spellInfo*/) override
     {
@@ -1905,12 +1927,20 @@ class spell_nefarians_end_dominion : public AuraScript
         Unit* target = GetTarget();
         target->RemoveAurasDueToSpell(SPELL_DOMINION_IMMUNITY);
         target->RemoveByteFlag(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_PVP_FLAG, UNIT_BYTE2_FLAG_UNK1);
+        target->StopMoving();
+
+        std::list<Creature*> portals;
+        target->GetCreatureListWithEntryInGrid(portals, NPC_DOMINION_STALKER, 100.0f);
+        for (Creature* portal : portals)
+            if (TempSummon* summon = portal->ToTempSummon())
+                if (summon->GetSummonerGUID() == target->GetGUID())
+                    summon->DespawnOrUnsummon();
     }
 
     void Register() override
     {
-        AfterEffectApply.Register(&spell_nefarians_end_dominion::AfterApply, EFFECT_0, SPELL_AURA_OVERRIDE_SPELLS, AURA_EFFECT_HANDLE_REAL);
-        AfterEffectRemove.Register(&spell_nefarians_end_dominion::AfterRemove, EFFECT_0, SPELL_AURA_OVERRIDE_SPELLS, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectApply.Register(&spell_nefarians_end_dominion_AuraScript::AfterApply, EFFECT_0, SPELL_AURA_OVERRIDE_SPELLS, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove.Register(&spell_nefarians_end_dominion_AuraScript::AfterRemove, EFFECT_0, SPELL_AURA_OVERRIDE_SPELLS, AURA_EFFECT_HANDLE_REAL);
     }
 };
 
@@ -1927,31 +1957,34 @@ class spell_nefarians_end_determine_farthest_portal_stalker : public AuraScript
         if (!target)
             return;
 
-        bool farthest = true;
-
-        // This is very ugly and should be changed asap when we have a clean way to select all summoned units of a player
-        std::list<Creature*> portalStalkers;
         Unit* summoner = target->GetSummoner();
+        if (!summoner || !summoner->HasAura(SPELL_DOMINION_OVERRIDE_ACTION_BAR))
+        {
+            target->DespawnOrUnsummon();
+            return;
+        }
+
+        // Opposite portals can land at the same distance. Pick just one.
+        float const distance = target->GetExactDist2dSq(summoner);
+        std::list<Creature*> portalStalkers;
         target->GetCreatureListWithEntryInGrid(portalStalkers, NPC_DOMINION_STALKER, 100.f);
 
-        // Iterating through all stalkers of a player and select his furthest stalker
         for (Creature* stalker : portalStalkers)
         {
             TempSummon* summon = stalker->ToTempSummon();
             if (!summon || summon->GetSummonerGUID() != target->GetSummonerGUID() || summon == target)
                 continue;
 
-            if (summon->GetExactDist2d(summoner) > target->GetExactDist2d(summoner))
-                farthest = false;
+            float const other = summon->GetExactDist2dSq(summoner);
+            if (other > distance || (other == distance && summon->GetGUID() < target->GetGUID()))
+            {
+                target->DespawnOrUnsummon();
+                return;
+            }
         }
 
-        if (farthest)
-        {
-            target->CastSpell(target, SPELL_DOMINION_PORTAL_TRIGGER);
-            Remove();
-        }
-        else
-            target->DespawnOrUnsummon();
+        target->CastSpell(target, SPELL_DOMINION_PORTAL_TRIGGER);
+        Remove();
     }
 
     void Register() override
@@ -1974,7 +2007,7 @@ class spell_nefarians_end_dominion_portal_trigger : public SpellScript
     void HandleHit(SpellEffIndex /*effIndex*/)
     {
         Unit* target = GetHitUnit();
-        if (Unit* caster = GetCaster())
+        if (TempSummon* caster = GetCaster()->ToTempSummon())
         {
             caster->CastSpell(caster, SPELL_DOMINION_PORTAL_BEAM);
 
@@ -1982,13 +2015,14 @@ class spell_nefarians_end_dominion_portal_trigger : public SpellScript
             init.SetWalk(true);
             init.SetVelocity(3.5f);
             init.MoveTo(caster->GetPositionX(), caster->GetPositionY(), caster->GetPositionZ(), false); // Todo: enable pathfinding when mmaps for transports have arrived
-            target->m_Events.AddEventAtOffset([target, caster]()
+            // End the pending kill with the portal on release, logout or wipe.
+            caster->m_Events.AddEventAtOffset([caster]()
             {
-                if (target->HasAura(SPELL_DOMINION_OVERRIDE_ACTION_BAR))
-                    target->CastSpell(target, SPELL_INSTAKILL_SELF, true);
+                if (Unit* player = caster->GetSummoner())
+                    if (player->HasAura(SPELL_DOMINION_OVERRIDE_ACTION_BAR) && player->GetExactDist2d(caster) < 2.0f)
+                        player->CastSpell(player, SPELL_INSTAKILL_SELF, true);
 
-                if (Creature* creature = caster->ToCreature())
-                    creature->DespawnOrUnsummon();
+                caster->DespawnOrUnsummon();
             }, Milliseconds(init.Launch()));
         }
     }
@@ -2102,7 +2136,7 @@ void AddSC_boss_nefarians_end()
     RegisterSpellScript(spell_nefarians_end_brushfire_growth);
     RegisterSpellScript(spell_nefarians_end_shadowblaze);
     RegisterSpellScript(spell_nefarians_end_dominion_dummy);
-    RegisterSpellScript(spell_nefarians_end_dominion);
+    RegisterSpellAndAuraScriptPair(spell_nefarians_end_dominion, spell_nefarians_end_dominion_AuraScript);
     RegisterSpellScript(spell_nefarians_end_determine_farthest_portal_stalker);
     RegisterSpellScript(spell_nefarians_end_dominion_portal_trigger);
     RegisterSpellScript(spell_nefarians_end_free_your_mind);
