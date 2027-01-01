@@ -15,6 +15,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "Containers.h"
 #include "ObjectMgr.h"
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
@@ -267,6 +268,302 @@ struct npc_bwd_drakonid_chainwielder : public ScriptedAI
 
 private:
     EventMap _events;
+};
+
+enum VaultDrakes
+{
+    NPC_PYRECRAW           = 42764,
+    NPC_IVOROC             = 42767,
+    NPC_MAIMGOR            = 42768,
+
+    SPELL_FLAME_BUFFET     = 80127,
+    SPELL_SHADOWFLAME      = 80081,
+    SPELL_SHADOW_BREATH    = 80213,
+    SPELL_CURSE_OF_MENDING = 80295,
+    SPELL_TAIL_LASH        = 80130,
+    SPELL_ENRAGE           = 80084,
+    SPELL_PIERCING_GRIP    = 80145,
+    SPELL_PIERCING_GRIP_25 = 91909,
+    SPELL_GRIP_VEHICLE     = 80155
+};
+
+struct npc_bwd_vault_drake : public ScriptedAI
+{
+    npc_bwd_vault_drake(Creature* creature) : ScriptedAI(creature) { }
+
+    enum Events
+    {
+        EVENT_FLAME_BUFFET = 1,
+        EVENT_SHADOWFLAME,
+        EVENT_SHADOW_BREATH,
+        EVENT_CURSE_OF_MENDING,
+        EVENT_TAIL_LASH,
+        EVENT_ENRAGE,
+        EVENT_PIERCING_GRIP
+    };
+
+    void Reset() override
+    {
+        _events.Reset();
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        if (IsHeroic())
+            return;
+
+        switch (me->GetEntry())
+        {
+            case NPC_PYRECRAW:
+                _events.ScheduleEvent(EVENT_FLAME_BUFFET, 4s);
+                break;
+            case NPC_IVOROC:
+                _events.ScheduleEvent(EVENT_SHADOWFLAME, 6s);
+                _events.ScheduleEvent(EVENT_SHADOW_BREATH, 10s);
+                _events.ScheduleEvent(EVENT_CURSE_OF_MENDING, 14s);
+                break;
+            case NPC_MAIMGOR:
+                _events.ScheduleEvent(EVENT_SHADOWFLAME, 6s);
+                _events.ScheduleEvent(EVENT_TAIL_LASH, 10s);
+                _events.ScheduleEvent(EVENT_ENRAGE, 12s);
+                _events.ScheduleEvent(EVENT_PIERCING_GRIP, 16s);
+                break;
+        }
+    }
+
+    void SpellHitTarget(WorldObject* target, SpellInfo const* spell) override
+    {
+        if (spell->Id == SPELL_PIERCING_GRIP || spell->Id == SPELL_PIERCING_GRIP_25)
+            if (Player* player = target->ToPlayer())
+                player->CastSpell(player, SPELL_GRIP_VEHICLE, CastSpellExtraArgs(true).AddSpellMod(SPELLVALUE_BASE_POINT0, 1));
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        if (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_FLAME_BUFFET:
+                    DoCastAOE(SPELL_FLAME_BUFFET);
+                    _events.Repeat(5s);
+                    break;
+                case EVENT_SHADOWFLAME:
+                    DoCastSelf(SPELL_SHADOWFLAME);
+                    _events.Repeat(15s, 18s);
+                    break;
+                case EVENT_SHADOW_BREATH:
+                {
+                    std::list<Unit*> targets;
+                    SelectTargetList(targets, me->GetMap()->Is25ManRaid() ? 5 : 2, SELECT_TARGET_RANDOM, 0, 60.0f, true);
+                    for (Unit* target : targets)
+                        DoCast(target, SPELL_SHADOW_BREATH, true);
+                    _events.Repeat(10s, 12s);
+                    break;
+                }
+                case EVENT_CURSE_OF_MENDING:
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 40.0f, true))
+                        DoCast(target, SPELL_CURSE_OF_MENDING);
+                    _events.Repeat(18s, 22s);
+                    break;
+                case EVENT_TAIL_LASH:
+                    DoCastAOE(SPELL_TAIL_LASH);
+                    _events.Repeat(10s, 12s);
+                    break;
+                case EVENT_ENRAGE:
+                    DoCastSelf(SPELL_ENRAGE);
+                    _events.Repeat(15s);
+                    break;
+                case EVENT_PIERCING_GRIP:
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 10.0f, true))
+                        DoCast(target, SPELL_PIERCING_GRIP);
+                    _events.Repeat(20s, 24s);
+                    break;
+            }
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    EventMap _events;
+};
+
+enum DrakeadonSpells
+{
+    SPELL_MONGREL_CHARGE      = 79904,
+    SPELL_CORROSIVE_ACID      = 80345,
+    SPELL_FROST_BURN          = 80336,
+    SPELL_FROST_BURN_25       = 91896,
+    SPELL_FROST_BURN_BACKFIRE = 80338,
+    SPELL_INCINERATE          = 80331,
+    SPELL_INCINERATE_25       = 91897,
+    SPELL_INCINERATE_BACKFIRE = 80332,
+    SPELL_IGNITE_FLESH        = 80341,
+    SPELL_IGNITE_FLESH_DAMAGE = 80342,
+    SPELL_TIME_LAPSE          = 80329,
+    SPELL_TIME_LAPSE_BACKFIRE = 80330,
+    SPELL_BROOD_POWER_RED     = 80368,
+    SPELL_BROOD_POWER_GREEN   = 80369,
+    SPELL_BROOD_POWER_BLACK   = 80370,
+    SPELL_BROOD_POWER_BLUE    = 80371,
+    SPELL_BROOD_POWER_BRONZE  = 80372
+};
+
+struct npc_bwd_drakeadon_mongrel : public ScriptedAI
+{
+    npc_bwd_drakeadon_mongrel(Creature* creature) : ScriptedAI(creature) { }
+
+    enum Events
+    {
+        EVENT_CHARGE = 1,
+        EVENT_BROOD_POWER,
+        EVENT_BREATH
+    };
+
+    void Reset() override
+    {
+        _events.Reset();
+        if (_power)
+            me->RemoveAurasDueToSpell(_power);
+        _power = 0;
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        if (IsHeroic())
+            return;
+
+        _events.ScheduleEvent(EVENT_BROOD_POWER, 1ms);
+        _events.ScheduleEvent(EVENT_CHARGE, 6s, 10s);
+    }
+
+    void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason reason) override
+    {
+        if (reason != SPELL_FINISHED_CANCELED || !me->IsAlive() || !me->IsEngaged())
+            return;
+
+        // The backfires have their own targets and durations in the client.
+        switch (spell->Id)
+        {
+            case SPELL_FROST_BURN:
+            case SPELL_FROST_BURN_25:
+                DoCastSelf(SPELL_FROST_BURN_BACKFIRE, true);
+                break;
+            case SPELL_INCINERATE:
+            case SPELL_INCINERATE_25:
+                DoCastSelf(SPELL_INCINERATE_BACKFIRE, true);
+                break;
+            case SPELL_TIME_LAPSE:
+                DoCastAOE(SPELL_TIME_LAPSE_BACKFIRE, true);
+                break;
+        }
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        if (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_CHARGE:
+                    DoCastAOE(SPELL_MONGREL_CHARGE);
+                    _events.Repeat(15s, 20s);
+                    break;
+                case EVENT_BROOD_POWER:
+                    if (_power)
+                        me->RemoveAurasDueToSpell(_power);
+                    _power = RAND(SPELL_BROOD_POWER_RED, SPELL_BROOD_POWER_GREEN, SPELL_BROOD_POWER_BLACK, SPELL_BROOD_POWER_BLUE, SPELL_BROOD_POWER_BRONZE);
+                    DoCastSelf(_power, true);
+                    _events.ScheduleEvent(EVENT_BREATH, 4s, 6s);
+                    _events.Repeat(16s, 20s);
+                    break;
+                case EVENT_BREATH:
+                    switch (_power)
+                    {
+                        case SPELL_BROOD_POWER_RED:    DoCastSelf(SPELL_IGNITE_FLESH); break;
+                        case SPELL_BROOD_POWER_GREEN:  DoCastAOE(SPELL_CORROSIVE_ACID); break;
+                        case SPELL_BROOD_POWER_BLACK:  DoCastAOE(SPELL_INCINERATE); break;
+                        case SPELL_BROOD_POWER_BLUE:   DoCastAOE(SPELL_FROST_BURN); break;
+                        case SPELL_BROOD_POWER_BRONZE: DoCastAOE(SPELL_TIME_LAPSE); break;
+                    }
+                    break;
+            }
+        }
+
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    EventMap _events;
+    uint32 _power = 0;
+};
+
+class spell_bwd_mongrel_charge : public SpellScript
+{
+    void SelectTarget(std::list<WorldObject*>& targets)
+    {
+        Unit* caster = GetCaster();
+        targets.remove_if([caster](WorldObject* target)
+        {
+            return !target->IsPlayer() || caster->IsWithinMeleeRange(target->ToUnit());
+        });
+
+        if (!targets.empty())
+        {
+            _target = Trinity::Containers::SelectRandomContainerElement(targets);
+            targets.assign(1, _target);
+        }
+    }
+
+    void SelectNearby(std::list<WorldObject*>& targets)
+    {
+        // The charge, knockback and damage all search the full 45 yards.
+        // Only the charge destination and its neighbours should take the hit.
+        targets.remove_if([this](WorldObject* target) { return !_target || !target->IsWithinDistInMap(_target, 8.0f); });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_bwd_mongrel_charge::SelectTarget, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
+        OnObjectAreaTargetSelect.Register(&spell_bwd_mongrel_charge::SelectNearby, EFFECT_1, TARGET_UNIT_SRC_AREA_ENEMY);
+        OnObjectAreaTargetSelect.Register(&spell_bwd_mongrel_charge::SelectNearby, EFFECT_2, TARGET_UNIT_SRC_AREA_ENEMY);
+    }
+
+    WorldObject* _target = nullptr;
+};
+
+class spell_bwd_ignite_flesh : public AuraScript
+{
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ SPELL_IGNITE_FLESH_DAMAGE });
+    }
+
+    void AfterRemove(AuraEffect const* effect, AuraEffectHandleModes /*mode*/)
+    {
+        if (effect->GetAmount() <= 0 && GetTarget()->IsAlive())
+            GetTarget()->CastSpell(GetTarget(), SPELL_IGNITE_FLESH_DAMAGE, true);
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove.Register(&spell_bwd_ignite_flesh::AfterRemove, EFFECT_0, SPELL_AURA_SCHOOL_ABSORB, AURA_EFFECT_HANDLE_REAL);
+    }
 };
 
 enum DwarvenSpirits
@@ -696,6 +993,10 @@ void AddSC_blackwing_descent()
     using namespace BlackwingDescent;
     RegisterBlackwingDescentCreatureAI(npc_bwd_lord_victor_nefarius);
     RegisterBlackwingDescentCreatureAI(npc_bwd_drakonid_chainwielder);
+    RegisterBlackwingDescentCreatureAI(npc_bwd_vault_drake);
+    RegisterBlackwingDescentCreatureAI(npc_bwd_drakeadon_mongrel);
+    RegisterSpellScript(spell_bwd_mongrel_charge);
+    RegisterSpellScript(spell_bwd_ignite_flesh);
     RegisterBlackwingDescentCreatureAI(npc_bwd_dwarven_spirit);
     RegisterGameObjectAI(go_bwd_ancient_bell);
     RegisterSpellScript(spell_bwd_dragon_orb);
