@@ -146,6 +146,8 @@ uint32 const AlysrazorWipeAuras[] =
     99461,  // Blazing Power
     100029, // Alysra's Razor
     99308,  // Gushing Wound
+    100719, // Gushing Wound (10H)
+    100720, // Gushing Wound (25H)
     99389,  // Imprinted
     100640  // Harsh Winds
 };
