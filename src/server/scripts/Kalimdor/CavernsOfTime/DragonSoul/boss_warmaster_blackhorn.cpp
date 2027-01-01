@@ -53,6 +53,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "SpellScript.h"
 #include "TaskScheduler.h"
 #include "TemporarySummon.h"
@@ -317,7 +318,6 @@ constexpr Milliseconds BerserkAfterLand   = 240000ms;
 
 struct BlackhornTuning
 {
-    uint8  ElitesPerDrake;
     uint8  SappersPerDrop;      // 0 = no sappers (Raid Finder)
     uint32 HarpoonHoldMs;       // how long a drake stays reeled in
     bool   GorionaLands;        // heroic: grounded at 80%
@@ -334,11 +334,11 @@ bool IsLFR(InstanceScript const* instance)
 
 BlackhornTuning const& GetTuning(InstanceScript const* instance, Map const* map)
 {
-    static BlackhornTuning const lfr = { 1, 0, 25000, false, false, false, false, false };
-    static BlackhornTuning const n10 = { 1, 1, 25000, false, false, false, false, true  };
-    static BlackhornTuning const n25 = { 1, 1, 25000, false, false, false, false, true  };
-    static BlackhornTuning const h10 = { 1, 1, 20000, true,  true,  true,  true,  true  };
-    static BlackhornTuning const h25 = { 2, 1, 20000, true,  true,  true,  true,  true  };
+    static BlackhornTuning const lfr = { 0, 25000, false, false, false, false, false };
+    static BlackhornTuning const n10 = { 1, 25000, false, false, false, false, true  };
+    static BlackhornTuning const n25 = { 1, 25000, false, false, false, false, true  };
+    static BlackhornTuning const h10 = { 1, 20000, true,  true,  true,  true,  true  };
+    static BlackhornTuning const h25 = { 1, 20000, true,  true,  true,  true,  true  };
 
     if (IsLFR(instance))
         return lfr;
@@ -905,6 +905,7 @@ private:
         _scheduler.CancelGroup(TASK_GROUP_PHASE_ONE);
         _scheduler.CancelGroup(TASK_GROUP_CHECKS);
 
+        ClearDeckAuras();
         _instance->SetBossState(DATA_WARMASTER_BLACKHORN, FAIL);
 
         if (Creature* skyfire = _instance->GetCreature(DATA_THE_SKYFIRE))
@@ -938,8 +939,15 @@ private:
         });
     }
 
+    void ClearDeckAuras()
+    {
+        for (uint32 spell : { SPELL_CONSUMING_SHROUD, SPELL_TWILIGHT_BARRAGE_DMG })
+            _instance->DoRemoveAurasDueToSpellOnPlayers(sSpellMgr->GetSpellIdForDifficulty(spell, me));
+    }
+
     void FinishEncounter()
     {
+        ClearDeckAuras();
         _stage = STAGE_DONE;
         // A surviving boarding party must not hold the raid in combat
         // or prevent the post-kill conversation with the captain.
@@ -1288,30 +1296,10 @@ private:
                 return;
             }
 
-            // 20% of her current health per pulse: damage her, heal him,
-            // and mirror the same amount split across the raid
-            uint32 drain = CalculatePct(goriona->GetHealth(), 20);
-            if (drain < 1000)
-                drain = 1000; // she is nearly dry; keep the pressure honest
-
-            me->CastSpell(goriona, SPELL_SIPHON_VITALITY, true);
-            Unit::DealDamage(me, goriona, drain, 0, SPELL_DIRECT_DAMAGE, SPELL_SCHOOL_MASK_SHADOW);
-            me->ModifyHealth(int32(std::min<uint64>(drain, me->GetMaxHealth() - me->GetHealth())));
-
-            std::vector<Player*> raid;
-            for (MapReference const& ref : me->GetMap()->GetPlayers())
-            {
-                Player* player = ref.GetSource();
-                if (player && player->IsAlive() && !player->IsGameMaster() && IsOnArena(player))
-                    raid.push_back(player);
-            }
-            if (!raid.empty())
-            {
-                uint32 share = std::max<uint32>(drain / raid.size(), 1);
-                for (Player* player : raid)
-                    Unit::DealDamage(me, player, share, 0, SPELL_DIRECT_DAMAGE, SPELL_SCHOOL_MASK_SHADOW);
-            }
-
+            // The leech effect handles damage and healing, including its own
+            // healing multiplier. Its base points represent a percentage.
+            uint32 const drain = CalculatePct(goriona->GetHealth(), 20);
+            me->CastSpell(goriona, SPELL_SIPHON_VITALITY, CastSpellExtraArgs(true).AddSpellBP0(int32(drain)));
             context.Repeat(2s);
         });
     }
@@ -1515,14 +1503,18 @@ private:
         });
     }
 
-    Player* SelectRandomDeckPlayer() const
+    Player* SelectRandomDeckPlayer(bool forShroud = false) const
     {
+        Creature* blackhorn = _instance->GetCreature(DATA_WARMASTER_BLACKHORN);
         std::vector<Player*> candidates;
         for (MapReference const& ref : me->GetMap()->GetPlayers())
         {
             Player* player = ref.GetSource();
-            if (player && player->IsAlive() && !player->IsGameMaster() && IsOnArena(player))
-                candidates.push_back(player);
+            if (!player || !player->IsAlive() || player->IsGameMaster() || !IsOnArena(player))
+                continue;
+            if (forShroud && (player == me->GetVictim() || (blackhorn && player == blackhorn->GetVictim()) || GetShroudEffect(player)))
+                continue;
+            candidates.push_back(player);
         }
         if (candidates.empty())
             return nullptr;
@@ -1544,10 +1536,10 @@ private:
         });
         _scheduler.Schedule(45s, TASK_GROUP_GROUND, [this](TaskContext context)
         {
-            if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 1, 100.0f, true))
-                me->CastSpell(target, SPELL_CONSUMING_SHROUD, false);
-            else if (Unit* anyone = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
-                me->CastSpell(anyone, SPELL_CONSUMING_SHROUD, false);
+            // The client spell has a 200-yard area selector. Apply its
+            // difficulty-specific absorb to a single eligible player.
+            if (Player* target = SelectRandomDeckPlayer(true))
+                me->AddAura(sSpellMgr->GetSpellIdForDifficulty(SPELL_CONSUMING_SHROUD, me), target);
             context.Repeat(30s);
         });
     }
@@ -1589,14 +1581,9 @@ private:
 
     void MirrorShroudDamage(uint32 amount, ObjectGuid except)
     {
-        ApplyLFRDamageReduction(_instance, amount);
-        for (MapReference const& ref : me->GetMap()->GetPlayers())
-        {
-            Player* player = ref.GetSource();
-            if (!player || !player->IsAlive() || player->IsGameMaster() || player->GetGUID() == except || !IsOnArena(player))
-                continue;
-            me->CastSpell(player, SPELL_CONSUMING_SHROUD_DMG, CastSpellExtraArgs(true).AddSpellBP0(int32(amount)));
-        }
+        // 110215 is a single ally-area spell centred on the afflicted player.
+        if (Player* source = ObjectAccessor::GetPlayer(*me, except))
+            source->CastSpell(source, SPELL_CONSUMING_SHROUD_DMG, CastSpellExtraArgs(true).AddSpellBP0(int32(amount)));
     }
 
     InstanceScript* _instance;
@@ -1701,15 +1688,13 @@ private:
                         riders.push_back(rider);
         }
 
-        // 25 player raids field a second elite per drake; the vehicles only
-        // have a single seat, so it materializes at the drop pass
-        uint8 const elites = GetTuning(_instance, me->GetMap()).ElitesPerDrake;
-        uint32 const extraEntry = _side == 0 ? NPC_TWILIGHT_ELITE_DREADBLADE : NPC_TWILIGHT_ELITE_SLAYER;
-        while (riders.size() < elites)
-            if (Creature* extra = me->SummonCreature(extraEntry, me->GetPosition(), TEMPSUMMON_MANUAL_DESPAWN))
-                riders.push_back(extra);
-            else
-                break;
+        // Each assault drake delivers one rider, even without a vehicle accessory.
+        if (riders.empty())
+        {
+            uint32 const entry = _side == 0 ? NPC_TWILIGHT_ELITE_DREADBLADE : NPC_TWILIGHT_ELITE_SLAYER;
+            if (Creature* rider = me->SummonCreature(entry, me->GetPosition(), TEMPSUMMON_MANUAL_DESPAWN))
+                riders.push_back(rider);
+        }
 
         for (Creature* rider : riders)
         {
@@ -1719,11 +1704,11 @@ private:
             land.m_positionY += frand(-2.0f, 2.0f);
             rider->GetMotionMaster()->MoveJump(land, 18.0f, 12.0f, POINT_RIDER_LAND);
 
-            // The Slayer and Dreadblade on normal have separate health pools.
+            // Only Raid Finder links the health pools of a boarding party.
             if (Creature* controller = _instance->GetCreature(DATA_GUNSHIP_PURSUIT_CONTROLLER))
             {
                 controller->AI()->JustSummoned(rider);
-                if (IsLFR(_instance) || me->GetMap()->IsHeroic())
+                if (IsLFR(_instance))
                     controller->AI()->SetGUID(rider->GetGUID(), _wave);
             }
         }
@@ -1747,8 +1732,7 @@ private:
 };
 
 // 56854 Twilight Elite Dreadblade / 56848 Twilight Elite Slayer: deck melee
-// with a wave-wide shared health pool (synced by percentage - the 25H pools
-// are asymmetric).
+// with independent health outside Raid Finder.
 struct npc_ds_twilight_elite : public ScriptedAI
 {
     npc_ds_twilight_elite(Creature* creature) : ScriptedAI(creature),
@@ -2420,9 +2404,10 @@ class spell_goriona_consuming_shroud : public AuraScript
         NotifyGoriona(GUID_SHROUD_APPLY);
     }
 
-    void OnRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    void OnRemove(AuraEffect const* absorb, AuraEffectHandleModes /*mode*/)
     {
-        NotifyGoriona(GUID_SHROUD_REMOVE);
+        if (absorb->GetAmount() <= 0 || GetTargetApplication()->GetRemoveMode() == AuraRemoveFlags::ByDeath)
+            NotifyGoriona(GUID_SHROUD_REMOVE);
     }
 
     void NotifyGoriona(int32 what)
@@ -2437,6 +2422,40 @@ class spell_goriona_consuming_shroud : public AuraScript
     {
         AfterEffectApply.Register(&spell_goriona_consuming_shroud::OnApply, EFFECT_0, SPELL_AURA_SCHOOL_HEAL_ABSORB, AURA_EFFECT_HANDLE_REAL);
         AfterEffectRemove.Register(&spell_goriona_consuming_shroud::OnRemove, EFFECT_0, SPELL_AURA_SCHOOL_HEAL_ABSORB, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// 110215 - Consuming Shroud
+class spell_goriona_consuming_shroud_damage : public SpellScript
+{
+    void SelectAllies(std::list<WorldObject*>& targets)
+    {
+        targets.clear();
+        for (MapReference const& ref : GetCaster()->GetMap()->GetPlayers())
+        {
+            Player* player = ref.GetSource();
+            if (player && player != GetCaster() && player->IsAlive() && !player->IsGameMaster() && IsOnArena(player))
+                targets.push_back(player);
+        }
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_goriona_consuming_shroud_damage::SelectAllies, EFFECT_0, TARGET_UNIT_SRC_AREA_ALLY);
+    }
+};
+
+// 110312 - Siphon Vitality must drain Goriona, even if an add is closer.
+class spell_blackhorn_siphon_vitality : public SpellScript
+{
+    void SelectGoriona(WorldObject*& target)
+    {
+        target = GetCaster()->GetInstanceScript()->GetCreature(DATA_GORIONA);
+    }
+
+    void Register() override
+    {
+        OnObjectTargetSelect.Register(&spell_blackhorn_siphon_vitality::SelectGoriona, EFFECT_0, TARGET_UNIT_NEARBY_ENTRY);
     }
 };
 
@@ -2491,5 +2510,7 @@ void AddSC_boss_warmaster_blackhorn()
     RegisterSpellScript(spell_blackhorn_shockwave);
     RegisterSpellScript(spell_blackhorn_vengeance);
     RegisterSpellScript(spell_goriona_consuming_shroud);
+    RegisterSpellScript(spell_goriona_consuming_shroud_damage);
+    RegisterSpellScript(spell_blackhorn_siphon_vitality);
     RegisterSpellScript(spell_goriona_broadside);
 }
