@@ -25,6 +25,7 @@
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "ScriptedCreature.h"
+#include "ScriptedGossip.h"
 #include "TemporarySummon.h"
 #include "Vehicle.h"
 #include "WorldSession.h"
@@ -291,12 +292,25 @@ public:
             }
             else if (type == DATA_BLACKHORN_ACHIEVEMENT_FAILED)
                 _blackhornShipHit = true;
-            else if (type == DATA_SPINE_ROLL_OCCURRED)
-                ++_spineRollCount;
+            else if (type == DATA_SPINE_ROLL_OCCURRED && _spineRollCount < 4)
+            {
+                // The achievement requires left, right, left, right.
+                uint32 expected = (_spineRollCount % 2) + 1;
+                _spineRollCount = data == expected ? _spineRollCount + 1 : uint32(data == 1);
+            }
+            else if (type == DATA_ASPECTS_DISABLED && data && !_aspectsDisabled
+                && !IsLFR() && !instance->IsHeroic() && !IsEncounterInProgress())
+            {
+                _aspectsDisabled = true;
+                RemovePowerOfTheAspects();
+                SaveToDB();
+            }
         }
 
         uint32 GetData(uint32 type) const override
         {
+            if (type == DATA_ASPECTS_DISABLED)
+                return _aspectsDisabled;
             if (type == DATA_IS_LFR)
                 return IsLFR() ? 1 : 0;
             if (type == DATA_HAGARA_INTRO_DONE)
@@ -336,6 +350,7 @@ public:
 
         void OnCreatureRemove(Creature* creature) override
         {
+            _affectedByAspects.erase(creature->GetGUID());
             _travel.erase(creature->GetGUID());
             InstanceScript::OnCreatureRemove(creature);
         }
@@ -475,7 +490,7 @@ public:
 
         void WriteSaveDataMore(std::ostringstream& data) override
         {
-            data << uint32(IsLFR() ? 1 : 0) << ' ' << uint32(_hagaraIntroDone ? 1 : 0) << ' ' << uint32(_ultraxionGauntletDone ? 1 : 0) << ' ' << _heroicKillMask;
+            data << uint32(IsLFR() ? 1 : 0) << ' ' << uint32(_hagaraIntroDone ? 1 : 0) << ' ' << uint32(_ultraxionGauntletDone ? 1 : 0) << ' ' << _heroicKillMask << ' ' << uint32(_aspectsDisabled);
         }
 
         void ReadSaveDataMore(std::istringstream& data) override
@@ -496,11 +511,45 @@ public:
             uint32 heroicKillMask = 0;
             data >> heroicKillMask;
             _heroicKillMask = heroicKillMask;
+            uint32 disabled = 0;
+            if (data >> disabled)
+                _aspectsDisabled = disabled != 0;
+        }
+
+        void RemovePowerOfTheAspects()
+        {
+            for (ObjectGuid guid : _affectedByAspects)
+                if (Creature* creature = instance->GetCreature(guid))
+                {
+                    creature->RemoveAurasDueToSpell(SpellPowerOfTheAspects);
+                    creature->RemoveAurasDueToSpell(SpellPresenceOfTheDragonSoul);
+                }
+            _affectedByAspects.clear();
+        }
+
+        void ApplyPowerOfTheAspects(Creature* creature)
+        {
+            // Hostile raid creatures only. The friendly Skyfire, the Aspects,
+            // player summons and travel vehicles must keep their own stats.
+            if (instance->IsHeroic() || IsLFR() || _aspectsDisabled || !creature->IsAlive()
+                || (creature->GetFaction() != 14 && creature->GetFaction() != 16)
+                || creature->IsControlledByPlayer() || creature->IsPet() || creature->IsTotem()
+                || creature->IsTrigger() || creature->HasAura(SpellPresenceOfTheDragonSoul))
+                return;
+
+            // 109253 carries the client tooltip. The hidden stat aura has
+            // different default amounts, so override both of its effects.
+            creature->SetStatFlatModifier(UNIT_MOD_HEALTH, BASE_VALUE, float(creature->GetMaxHealth()));
+            creature->CastSpell(creature, SpellPresenceOfTheDragonSoul,
+                CastSpellExtraArgs(true).AddSpellBP0(-15).AddSpellMod(SPELLVALUE_BASE_POINT1, -15));
+            creature->CastSpell(creature, SpellPowerOfTheAspects, true);
+            _affectedByAspects.insert(creature->GetGUID());
         }
 
         void OnCreatureCreate(Creature* creature) override
         {
             InstanceScript::OnCreatureCreate(creature);
+            ApplyPowerOfTheAspects(creature);
 
             // Raid Finder bosses use the LFR loot rows (LootMode 2). Must be
             // set at create time - loot is filled before JustDied fires.
@@ -614,6 +663,7 @@ public:
                     if (group->isLFRGroup() && sLFGMgr->inLfgDungeonMap(group->GetGUID(), instance->GetId(), instance->GetDifficulty()))
                     {
                         SetLFR(true);
+                        RemovePowerOfTheAspects();
 
                         // The map and its bosses can be loaded before the first
                         // queued player establishes that this is an LFR run.
@@ -629,6 +679,8 @@ public:
         }
 
     private:
+        bool _aspectsDisabled = false;
+        GuidSet _affectedByAspects;
         GuidSet _travel;
         bool _morchokAchievementFailed = false;
         bool _zonozzPingPong = false;
@@ -670,6 +722,51 @@ namespace
         { -1785.0f, -1977.0f, -222.0f }
     };
 }
+
+struct npc_ds_lord_afrasastrasz : public ScriptedAI
+{
+    explicit npc_ds_lord_afrasastrasz(Creature* creature) : ScriptedAI(creature) { }
+
+    bool CanDecline(Player const* player) const
+    {
+        InstanceScript* instance = me->GetInstanceScript();
+        Group const* group = player->GetGroup();
+        return !instance->IsLFR() && !me->GetMap()->IsHeroic() && !instance->GetData(DATA_ASPECTS_DISABLED)
+            && !instance->IsEncounterInProgress() && !player->IsInCombat()
+            && (!group || group->IsLeader(player->GetGUID()));
+    }
+
+    bool GossipHello(Player* player) override
+    {
+        InitGossipMenuFor(player, 13411);
+        if (me->IsQuestGiver())
+            player->PrepareQuestMenu(me->GetGUID());
+        if (CanDecline(player))
+            AddGossipItemFor(player, 13411, 0, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF);
+        SendGossipMenuFor(player, 19058, me);
+        return true;
+    }
+
+    bool GossipSelect(Player* player, uint32 menuId, uint32 gossipListId) override
+    {
+        uint32 action = GetGossipActionFor(player, gossipListId);
+        ClearGossipMenuFor(player);
+        if (!CanDecline(player))
+            CloseGossipMenuFor(player);
+        else if (menuId == 13411 && action == GOSSIP_ACTION_INFO_DEF)
+        {
+            InitGossipMenuFor(player, 13357);
+            AddGossipItemFor(player, 13357, 0, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
+            SendGossipMenuFor(player, 18953, me);
+        }
+        else if (menuId == 13357 && action == GOSSIP_ACTION_INFO_DEF + 1)
+        {
+            me->GetInstanceScript()->SetData(DATA_ASPECTS_DISABLED, 1);
+            SendGossipMenuFor(player, 18954, me);
+        }
+        return true;
+    }
+};
 
 // The ride is individual. A full raid can use the same stationary drake.
 struct npc_ds_wyrmrest_drake : public ScriptedAI
@@ -741,4 +838,5 @@ void AddSC_instance_dragon_soul()
     new instance_dragon_soul();
     RegisterDragonSoulCreatureAI(npc_ds_transport_drake);
     RegisterDragonSoulCreatureAI(npc_ds_wyrmrest_drake);
+    RegisterDragonSoulCreatureAI(npc_ds_lord_afrasastrasz);
 }

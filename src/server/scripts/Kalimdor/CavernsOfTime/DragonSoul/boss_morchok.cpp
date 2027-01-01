@@ -239,8 +239,7 @@ uint32 GetKohcromHealth(Map const* map)
 // of the retail integer values exactly. Set the encounter value explicitly.
 void ApplyMorchokHealth(Creature* creature, InstanceScript const* instance)
 {
-    creature->SetMaxHealth(GetMorchokHealth(creature->GetMap(), instance));
-    creature->SetFullHealth();
+    SetDragonSoulHealth(creature, GetMorchokHealth(creature->GetMap(), instance));
 }
 
 void ApplyLFRDamageReduction(InstanceScript const* instance, uint32& damage)

@@ -644,7 +644,7 @@ private:
         _streakSide = 0;
 
         Talk(side > 0 ? SAY_ROLL_LEFT : SAY_ROLL_RIGHT);
-        _instance->SetData(DATA_SPINE_ROLL_OCCURRED, 1);
+        _instance->SetData(DATA_SPINE_ROLL_OCCURRED, side > 0 ? 1 : 2);
 
         for (MapReference const& ref : me->GetMap()->GetPlayers())
         {

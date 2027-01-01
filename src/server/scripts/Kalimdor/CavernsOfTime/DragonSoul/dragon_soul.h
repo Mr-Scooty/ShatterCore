@@ -24,6 +24,23 @@
 
 namespace DragonSoul
 {
+constexpr uint32 SpellPresenceOfTheDragonSoul = 109247;
+constexpr uint32 SpellPowerOfTheAspects = 109253; // 15% on April 10, 2012
+
+// Several encounter units have a scripted base health. Retain the raid
+// modifier when a reset or a phase change sets that health again.
+inline void SetDragonSoulHealth(Creature* creature, uint32 health)
+{
+    if (creature->HasAura(SpellPresenceOfTheDragonSoul))
+    {
+        creature->SetStatFlatModifier(UNIT_MOD_HEALTH, BASE_VALUE, float(health));
+        creature->UpdateMaxHealth();
+    }
+    else
+        creature->SetMaxHealth(health);
+    creature->SetFullHealth();
+}
+
 constexpr char const* DataHeader = "DS";
 #define DSScriptName "instance_dragon_soul"
 
@@ -94,7 +111,8 @@ enum DSDataTypes
     DATA_TRAVEL_TO_MAELSTROM,
 
     // Raid Finder
-    DATA_IS_LFR
+    DATA_IS_LFR,
+    DATA_ASPECTS_DISABLED
 };
 
 // Taste the Rainbow! (achievement 6129) - color pairs the boss was empowered

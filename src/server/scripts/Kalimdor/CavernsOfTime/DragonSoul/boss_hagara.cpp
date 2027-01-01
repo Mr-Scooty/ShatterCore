@@ -1266,8 +1266,7 @@ struct npc_hagara_ice_tomb : public ScriptedAI
     void JustAppeared() override
     {
         HagaraTuning const& tuning = GetTuning(_instance, me->GetMap());
-        me->SetMaxHealth(tuning.IceTombHealth);
-        me->SetFullHealth();
+        SetDragonSoulHealth(me, tuning.IceTombHealth);
         DoZoneInCombat();
 
         // Release the victim if they died or the aura was otherwise removed
