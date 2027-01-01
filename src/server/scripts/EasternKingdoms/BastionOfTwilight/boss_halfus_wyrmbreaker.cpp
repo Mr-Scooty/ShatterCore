@@ -23,6 +23,7 @@
 #include "PassiveAI.h"
 #include "GameObject.h"
 #include "GameObjectAI.h"
+#include "GameTime.h"
 #include "Player.h"
 #include "InstanceScript.h"
 #include "Map.h"
@@ -70,7 +71,6 @@ enum Events
     // Halfus Wyrmbreaker
     EVENT_SHADOW_NOVA = 1,
     EVENT_FURIOUS_ROAR,
-    EVENT_RESET_ACHIEVEMENT,
     EVENT_BERSERK,
 
     // Proto-Behemoth
@@ -149,7 +149,7 @@ struct boss_halfus_wyrmbreaker final : public BossAI
         Talk(SAY_AGGRO);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
         instance->DoUpdateWorldState(WORLD_STATE_ID_THE_ONLY_ESCAPE, 0);
-        events.ScheduleEvent(EVENT_BERSERK, 10min);
+        events.ScheduleEvent(EVENT_BERSERK, IsHeroic() ? 10min : 6min);
 
         if (Creature* protoBehemoth = instance->GetCreature(DATA_PROTO_BEHEMOTH))
             DoZoneInCombat(protoBehemoth);
@@ -157,7 +157,11 @@ struct boss_halfus_wyrmbreaker final : public BossAI
         for (EncounterDragonData const& dragonData : DragonData)
             if (Creature* dragon = instance->GetCreature(dragonData.DataType))
                 if (dragon->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP))
+                {
                     dragon->UpdateEntry(dragonData.EncounterCreatureId);
+                    dragon->SetFullHealth();
+                    dragon->SetReactState(REACT_PASSIVE);
+                }
 
         if ((static_cast<uint8>(instance->GetData(DATA_ACTIVE_DRAGON_FLAGS) & DRAGON_FLAG_EMERALD_WHELPS) != 0))
             if (GameObject* cage = instance->GetGameObject(DATA_WHELP_CAGE))
@@ -206,17 +210,21 @@ struct boss_halfus_wyrmbreaker final : public BossAI
                     Talk(SAY_ANNOUNCE_BIND_DRAGON, caster);
                 break;
             case SPELL_DRAGONS_VENGEANCE:
-                if (_theOnlyEscapeAchievementState == NOT_STARTED)
-                {
-                    _theOnlyEscapeAchievementState = IN_PROGRESS;
-                    instance->DoUpdateWorldState(WORLD_STATE_ID_THE_ONLY_ESCAPE, 1);
-                    events.ScheduleEvent(EVENT_RESET_ACHIEVEMENT, 10s);
-                }
-                else if (_theOnlyEscapeAchievementState == IN_PROGRESS)
+                if (_theOnlyEscapeAchievementState == DONE)
+                    break;
+
+                // Count consecutive kills, including the last of the eight whelps.
+                // Paralysis can delay normal AI events past the ten-second window.
+                if (_theOnlyEscapeAchievementState == IN_PROGRESS && GameTime::GetGameTimeSteadyPoint() - _lastDragonKill <= 10s)
                 {
                     _theOnlyEscapeAchievementState = DONE;
                     instance->DoUpdateWorldState(WORLD_STATE_ID_THE_ONLY_ESCAPE, 2);
-                    events.CancelEvent(EVENT_RESET_ACHIEVEMENT);
+                }
+                else
+                {
+                    _lastDragonKill = GameTime::GetGameTimeSteadyPoint();
+                    _theOnlyEscapeAchievementState = IN_PROGRESS;
+                    instance->DoUpdateWorldState(WORLD_STATE_ID_THE_ONLY_ESCAPE, 1);
                 }
                 break;
             default:
@@ -224,9 +232,9 @@ struct boss_halfus_wyrmbreaker final : public BossAI
         }
     }
 
-    void DamageTaken(Unit* /*attacker*/, uint32& /*damage*/) override
+    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (me->HealthBelowPct(50) && !_furiousRoarEnabled)
+        if (!_furiousRoarEnabled && int64(me->GetHealth()) - damage <= me->CountPctFromMaxHealth(50))
         {
             events.ScheduleEvent(EVENT_FURIOUS_ROAR, 1ms);
             _furiousRoarEnabled = true;
@@ -249,11 +257,15 @@ struct boss_halfus_wyrmbreaker final : public BossAI
             {
                 case EVENT_SHADOW_NOVA:
                     DoCastAOE(SPELL_SHADOW_NOVA);
-                    events.Repeat(8s);
+                    events.Repeat(IsHeroic() ? 8s : 7200ms);
                     break;
                 case EVENT_FURIOUS_ROAR:
-                    if (_furiousRoarCount == 0)
+                    if (!_furiousRoarCount)
+                    {
                         Talk(SAY_ANNOUNCE_FURIOUS_ROAR);
+                        if (!IsHeroic() && me->HasAura(SPELL_SHADOW_WRAPPED))
+                            events.RescheduleEvent(EVENT_SHADOW_NOVA, 7s + 200ms);
+                    }
 
                     if (_furiousRoarCount != 2)
                     {
@@ -264,12 +276,9 @@ struct boss_halfus_wyrmbreaker final : public BossAI
                     else
                     {
                         DoCastAOE(SPELL_FURIOUS_ROAR);
-                        events.Repeat(25s);
+                        events.Repeat(IsHeroic() ? 25s : 24s);
                         _furiousRoarCount = 0;
                     }
-                    break;
-                case EVENT_RESET_ACHIEVEMENT:
-                    _theOnlyEscapeAchievementState = NOT_STARTED;
                     break;
                 case EVENT_BERSERK:
                     DoCastSelf(SPELL_BERSERK, true);
@@ -277,6 +286,9 @@ struct boss_halfus_wyrmbreaker final : public BossAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
 
         DoMeleeAttackIfReady();
@@ -286,6 +298,7 @@ private:
     bool _announcedOrphanedEmeraldWhelpBinding;
     bool _furiousRoarEnabled;
     uint8 _theOnlyEscapeAchievementState;
+    std::chrono::steady_clock::time_point _lastDragonKill;
     uint8 _furiousRoarCount;
 };
 
@@ -547,10 +560,13 @@ struct go_halfus_whelp_cage final : public GameObjectAI
 
     bool OnReportUse(Player* /*player*/) override
     {
-        if (me->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE))
+        if (_instance->GetBossState(DATA_HALFUS_WYRMBREAKER) != IN_PROGRESS ||
+            !(_instance->GetData(DATA_ACTIVE_DRAGON_FLAGS) & DRAGON_FLAG_EMERALD_WHELPS) ||
+            me->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE))
             return true;
 
         me->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
+        me->SetGoState(GO_STATE_ACTIVE);
 
         // There is no event linked to releasing the whelps so we have to resort to grid searching.
         std::vector<Creature*> whelpVector;
