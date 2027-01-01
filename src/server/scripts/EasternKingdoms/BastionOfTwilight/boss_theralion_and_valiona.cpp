@@ -86,6 +86,10 @@ enum Spells
     SPELL_TWILIGHT_PROTECTION_BUFF                  = 86415,
     SPELL_SHIFTING_REALITY                          = 93055,
     SPELL_TWILIGHT_SHIFT_ALLY                       = 93064,
+    SPELL_TWILIGHT_SHIFT_DAZZLING                   = 86202,
+    SPELL_TWILIGHT_SHIFT_BREATH                     = 88436,
+    SPELL_TWILIGHT_ZONE_DAMAGE                      = 86214,
+    SPELL_DOUBLE_DRAGON_FAIL                        = 94155, // Achievement_Criteria 16015
 
     // Valiona (Dummy)
     SPELL_TWILIGHT_FLAMES_TRIGGER                   = 86194,
@@ -153,7 +157,7 @@ enum Actions
 
 enum Phases
 {
-    PHASE_INTRO     = 0,
+    PHASE_INTRO     = 3,
     PHASE_GROUND    = 1,
     PHASE_AIR       = 2
 };
@@ -467,6 +471,7 @@ struct boss_valiona final : public BossAI
     void JustEngagedWith(Unit* who) override
     {
         BossAI::JustEngagedWith(who);
+        ResetDoubleDragon();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
         events.SetPhase(PHASE_GROUND);
         events.ScheduleEvent(EVENT_BLACKOUT, 10s + 500ms);
@@ -485,6 +490,8 @@ struct boss_valiona final : public BossAI
                 valionaDummy->CastSpell(valionaDummy, SPELL_TWILIGHT_ZONE);
                 valionaDummy->CastSpell(valionaDummy, SPELL_SUMMON_TWILIGHT_SENTRY_DUMMY);
             }
+            else
+                valionaDummy->CastSpell(valionaDummy, SPELL_SUMMON_TWILIGHT_FIEND_PERIODIC_TRIGGER, true);
         }
 
         if (Creature* theralion = instance->GetCreature(DATA_THERALION))
@@ -506,12 +513,15 @@ struct boss_valiona final : public BossAI
         }
 
         _JustDied();
+        CleanupTwilightRealm();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
     }
 
     void EnterEvadeMode(EvadeReason /*why*/) override
     {
         _EnterEvadeMode();
+        CleanupTwilightRealm();
+        ResetDoubleDragon();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         me->SendSetPlayHoverAnim(false);
         me->SetDisableGravity(false);
@@ -581,6 +591,7 @@ struct boss_valiona final : public BossAI
                 summon->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
                 summon->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
                 break;
+            case NPC_TWILIGHT_FIEND:
             case NPC_TWILIGHT_SENTRY:
                 if (Creature* valionaDummy = ObjectAccessor::GetCreature(*me, instance->GetGuidData(DATA_VALIONA_AURA_DUMMY)))
                     PhasingHandler::InheritPhaseShift(summon, valionaDummy);
@@ -619,6 +630,7 @@ struct boss_valiona final : public BossAI
             case POINT_DEEP_BREATH_3:
                 me->RemoveAurasDueToSpell(SPELL_SPEED_BURST);
                 me->RemoveAurasDueToSpell(SPELL_TRIGGER_BOTTOM_STRAFE);
+                me->RemoveAurasDueToSpell(SPELL_TRIGGER_MIDDLE_STRAFE);
                 me->RemoveAurasDueToSpell(SPELL_TRIGGER_TOP_STRAFE);
                 events.ScheduleEvent(EVENT_DEEP_BREATH, 1s);
                 break;
@@ -759,9 +771,46 @@ struct boss_valiona final : public BossAI
     }
 
 private:
+    void ResetDoubleDragon()
+    {
+        instance->instance->DoOnPlayers([](Player* player)
+        {
+            player->FailAchievementCriteria(AchievementCriteriaFailEvent::BeSpellTarget, SPELL_DOUBLE_DRAGON_FAIL);
+        });
+    }
+
+    void CleanupTwilightRealm()
+    {
+        for (uint32 spell : { SPELL_TWILIGHT_SHIFT_DAZZLING, SPELL_TWILIGHT_SHIFT_BREATH, SPELL_TWILIGHT_SHIFT_ALLY,
+                              SPELL_TWILIGHT_ZONE_DAMAGE, SPELL_TWILIGHT_PROTECTION_BUFF })
+            instance->DoRemoveAurasDueToSpellOnPlayers(sSpellMgr->GetSpellIdForDifficulty(spell, me));
+    }
+
     uint8 _deepBreathCount;
     uint8 _currentRoomSide;
     std::vector<Position> _currentDeepBreathWaypoint;
+};
+
+// Twilight Fiends run across the room and disappear if the raid fails to catch them.
+struct npc_theralion_and_valiona_twilight_fiend final : public PassiveAI
+{
+    explicit npc_theralion_and_valiona_twilight_fiend(Creature* creature) : PassiveAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (!summoner)
+            return;
+
+        Position dest = me->GetNearPosition(30.0f, me->GetRelativeAngle(summoner));
+        me->SetWalk(false);
+        me->GetMotionMaster()->MovePoint(1, dest);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == POINT_MOTION_TYPE && id == 1)
+            me->DespawnOrUnsummon();
+    }
 };
 
 struct npc_theralion_and_valiona_unstable_twilight final : public ScriptedAI
@@ -936,7 +985,7 @@ class spell_theralion_dazzling_destruction final : public SpellScript
     {
         if (Unit* target = GetHitUnit())
         {
-            if (target->ToTempSummon()->GetTimer() <= 5000)
+            if (TempSummon* stalker = target->ToTempSummon(); stalker && stalker->GetTimer() <= 5000)
             {
                 target->RemoveAllAuras();
                 target->CastSpell(target, SPELL_DAZZLING_DESTRUCTION_TWILIGHT_REALM, true);
@@ -1031,9 +1080,7 @@ class spell_theralion_engulfing_magic_targeting final : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (targets.size() <= 1)
-            return;
-
+        targets.remove_if(IsInTwilightPhaseCheck());
         targets.remove_if(EngulfingMagicCheck());
 
         if (targets.empty())
@@ -1611,6 +1658,7 @@ void AddSC_boss_theralion_and_valiona()
     using namespace BastionOfTwilight::TheralionAndValiona;
     RegisterBastionOfTwilightCreatureAI(boss_theralion);
     RegisterBastionOfTwilightCreatureAI(boss_valiona);
+    RegisterBastionOfTwilightCreatureAI(npc_theralion_and_valiona_twilight_fiend);
     RegisterBastionOfTwilightCreatureAI(npc_theralion_and_valiona_unstable_twilight);
     RegisterBastionOfTwilightCreatureAI(npc_theralion_and_valiona_twilight_sentry);
     RegisterSpellScript(spell_theralion_dazzling_destruction_dummy);

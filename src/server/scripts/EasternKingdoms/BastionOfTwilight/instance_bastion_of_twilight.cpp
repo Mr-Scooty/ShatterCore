@@ -136,6 +136,7 @@ class instance_bastion_of_twilight final : public InstanceMapScript
                         _collapsingTwilightPortalGUIDs.insert(creature->GetGUID());
                         break;
                     case NPC_CONVECTIVE_FLAMES:
+                    case NPC_TWILIGHT_FIEND:
                     case NPC_TWILIGHT_SENTRY:
                     case NPC_TWILIGHT_RIFT:
                         if (Creature* valiona = GetCreature(DATA_VALIONA))
@@ -147,7 +148,9 @@ class instance_bastion_of_twilight final : public InstanceMapScript
                             theralion->AI()->JustSummoned(creature);
                         break;
                     case NPC_VALIONA_DUMMY:
-                        _valionaDummyGUIDs.insert(creature->GetGUID());
+                        // One of the breath markers is below the room and cannot host an exit portal.
+                        if (creature->GetPositionZ() >= 830.0f)
+                            _valionaDummyGUIDs.insert(creature->GetGUID());
                         if (creature->GetOrientation() == 0.0f) // Blizzard uses a single dummy with 0.0f orientation as aura target dummy
                             _valionaAuraDummyGUID = creature->GetGUID();
                         break;
