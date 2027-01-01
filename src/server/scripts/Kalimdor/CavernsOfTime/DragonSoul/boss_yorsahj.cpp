@@ -499,8 +499,8 @@ private:
 
         if (me->HasAura(SPELL_COBALT_BLOOD_OF_SHUMA))
         {
-            // On normal, a second Void comes from a later blue globule.
-            _manaVoids = glowing && (IsLFR(instance) || me->GetMap()->IsHeroic()) ? 2 : 1;
+            // A second Void comes from a later blue globule.
+            _manaVoids = glowing && IsLFR(instance) ? 2 : 1;
             events.ScheduleEvent(EVENT_SUMMON_MANA_VOID, 3s);
         }
 
@@ -723,7 +723,7 @@ struct npc_yorsahj_mana_void : public ScriptedAI
         ApplyLFRHealth(me, _instance, NPC_YORSAHJ_MANA_VOID_LFR_STATS);
         DoZoneInCombat();
         DoCastAOE(SPELL_MANA_VOID_DRAIN);
-        if (!IsLFR(_instance) && !me->GetMap()->IsHeroic())
+        if (!IsLFR(_instance))
             me->GetMotionMaster()->MoveRandom(16.0f);
     }
 
@@ -740,7 +740,7 @@ struct npc_yorsahj_mana_void : public ScriptedAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (!IsLFR(_instance) && !me->GetMap()->IsHeroic() && me->HealthBelowPctDamaged(5, damage))
+        if (!IsLFR(_instance) && me->HealthBelowPctDamaged(5, damage))
             damage = me->GetHealth();
     }
 
@@ -1023,7 +1023,7 @@ class spell_yorsahj_mana_void_drain : public AuraScript
     bool Load() override
     {
         Unit* caster = GetCaster();
-        return caster && caster->GetEntry() == NPC_MANA_VOID && !caster->GetMap()->IsHeroic()
+        return caster && caster->GetEntry() == NPC_MANA_VOID
             && !IsLFR(caster->GetInstanceScript());
     }
 
@@ -1056,8 +1056,6 @@ class spell_yorsahj_mana_diffusion : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (GetCaster()->GetMap()->IsHeroic())
-            return;
         targets.remove_if([](WorldObject* object)
         {
             Player* player = object->ToPlayer();
@@ -1070,8 +1068,7 @@ class spell_yorsahj_mana_diffusion : public SpellScript
 
     void HandleEnergize(SpellEffIndex /*effIndex*/)
     {
-        if (Unit* target = GetHitUnit())
-            SetEffectValue(GetCaster()->GetMap()->IsHeroic() ? target->GetMaxPower(POWER_MANA) : _share);
+        SetEffectValue(_share);
     }
 
     void Register() override
