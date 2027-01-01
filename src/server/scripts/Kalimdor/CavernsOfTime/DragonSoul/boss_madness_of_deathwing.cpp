@@ -575,8 +575,7 @@ void ApplyDeathwingHealth(Creature* creature, InstanceScript const* instance)
             return;
     }
 
-    creature->SetMaxHealth(maxHealth);
-    creature->SetFullHealth();
+    SetDragonSoulHealth(creature, maxHealth);
 }
 
 // Only player-directed damage is reduced: Agonizing Pain's 20% max-health hit
