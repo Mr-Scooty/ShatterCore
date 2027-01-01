@@ -118,7 +118,8 @@ enum Events
     EVENT_ENGAGE_PLAYERS,
 
     // Blazing Bone Construct
-    EVENT_FIERY_SLASH
+    EVENT_FIERY_SLASH,
+    EVENT_ARMAGEDDON
 };
 
 enum Phases
@@ -248,8 +249,8 @@ struct boss_magmaw : public BossAI
 
         if (IsHeroic())
             DoSummon(NPC_NEFARIAN_MAGMAW, NefarianIntroSummonPos, 0, TEMPSUMMON_MANUAL_DESPAWN);
-        else
-            scheduler.ClearValidator().Schedule(10min, [this](TaskContext) { DoCastSelf(SPELL_BERSERK, true); });
+
+        scheduler.ClearValidator().Schedule(10min, [this](TaskContext) { DoCastSelf(SPELL_BERSERK, true); });
     }
 
     void PassengerBoarded(Unit* passenger, int8 seatId, bool apply) override
@@ -627,6 +628,7 @@ struct npc_magmaw_nefarian : public ScriptedAI
         {
             case ACTION_SCHEDULE_SHADOW_BREATH:
                 Talk(SAY_MAGMAW_LOW_HEALTH);
+                _events.CancelEvent(EVENT_BLAZING_INFERNO);
                 _events.ScheduleEvent(EVENT_SHADOW_BREATH, 9s);
                 break;
             case ACTION_MAGMAW_DEAD:
@@ -793,10 +795,16 @@ struct npc_magmaw_blazing_bone_construct : public ScriptedAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (!_armageddonTriggered && me->HealthBelowPctDamaged(20, damage))
+        if (!_armageddonTriggered && damage < me->GetHealth() && me->HealthBelowPctDamaged(20, damage))
         {
             _armageddonTriggered = true;
-            DoCastSelf(SPELL_ARMAGEDDON);
+            me->SetReactState(REACT_PASSIVE);
+            me->AttackStop();
+            me->StopMoving();
+            me->InterruptNonMeleeSpells(true);
+            // Start the channel after the threshold hit has finished processing.
+            _events.Reset();
+            _events.ScheduleEvent(EVENT_ARMAGEDDON, 1ms);
         }
     }
 
@@ -821,6 +829,9 @@ struct npc_magmaw_blazing_bone_construct : public ScriptedAI
                 case EVENT_FIERY_SLASH:
                     DoCastVictim(SPELL_FIERY_SLASH);
                     _events.Repeat(2s, 8s);
+                    break;
+                case EVENT_ARMAGEDDON:
+                    DoCastSelf(SPELL_ARMAGEDDON);
                     break;
                 default:
                     break;

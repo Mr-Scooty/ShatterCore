@@ -5389,6 +5389,18 @@ void SpellMgr::LoadSpellInfoCorrections()
         spellInfo->StackAmount = 10;
     });
 
+    // Shadow Whip ends heroic Feud after two seconds.
+    ApplySpellFix({ 91304 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->CastTimeEntry = sSpellCastTimesStore.LookupEntry(5);
+    });
+
+    // Mocking Shadows needs a creature as the source of its area aura.
+    ApplySpellFix({ 91307 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->AttributesEx3 &= ~SPELL_ATTR3_ONLY_ON_PLAYER;
+    });
+
     // Break
     ApplySpellFix({ 82881 }, [](SpellInfo* spellInfo)
     {

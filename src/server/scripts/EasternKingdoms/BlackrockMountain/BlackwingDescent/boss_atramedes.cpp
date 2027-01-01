@@ -37,6 +37,7 @@ namespace BlackwingDescent::Atramedes
 enum Spells
 {
     // Atramedes
+    SPELL_BERSERK                           = 26662,
     SPELL_ROARING_BREATH                    = 81573,
     SPELL_DEVASTATION_TRIGGER               = 78898,
     SPELL_SOUND_BAR                         = 89683,
@@ -221,7 +222,10 @@ struct boss_atramedes : public BossAI
         events.ScheduleEvent(EVENT_LIFTOFF, 1min + 31s, 0, PHASE_GROUND);
 
         if (IsHeroic())
+        {
             DoSummon(NPC_LORD_VICTOR_NEFARIUS_ATRAMEDES, LordVictorNefariusSummonPosition, 0, TEMPSUMMON_MANUAL_DESPAWN);
+            scheduler.ClearValidator().Schedule(10min, [this](TaskContext) { DoCastSelf(SPELL_BERSERK, true); });
+        }
     }
 
     void EnterEvadeMode(EvadeReason /*why*/) override
@@ -343,6 +347,8 @@ struct boss_atramedes : public BossAI
         {
             case DATA_LAST_USED_ANCIENT_DWARVEN_SHIELD:
                 return _lastUsedAncientDwarvenShieldGUID;
+            case DATA_LAST_SHIELD_USER:
+                return _lastShieldUserGUID;
         }
 
         return ObjectGuid::Empty;
@@ -413,6 +419,7 @@ struct boss_atramedes : public BossAI
         if (!UpdateVictim() && (!events.IsInPhase(PHASE_INTRO)))
             return;
 
+        scheduler.Update(diff);
         events.Update(diff);
 
         if ((me->HasUnitState(UNIT_STATE_CASTING) && !(events.IsInPhase(PHASE_AIR))) || me->HasUnitState(UNIT_STATE_STUNNED))
@@ -454,6 +461,7 @@ struct boss_atramedes : public BossAI
                     events.Repeat(42s, 43s);
                     break;
                 case EVENT_LIFTOFF:
+                    _lastShieldUserGUID.Clear();
                     events.SetPhase(PHASE_AIR);
                     me->AttackStop();
                     me->SetReactState(REACT_PASSIVE);
@@ -492,6 +500,7 @@ private:
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SOUND_BAR_PLAYER);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_NOISY);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_RESONATING_CLASH_AIR);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_PESTERED);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_APPLY_VEHICLE_PERIODIC);
         if (GameObject* door = instance->GetGameObject(DATA_ATHENAEUM_DOOR))
             door->SetGoState(GO_STATE_ACTIVE);
@@ -534,7 +543,6 @@ struct npc_atramedes_lord_victor_nefarius : public NullCreatureAI
     {
         _events.ScheduleEvent(EVENT_SAY_INTRO, 10s);
         _events.ScheduleEvent(EVENT_SUMMON_FIEND, 30s);
-        DoCastSelf(SPELL_APPLY_VEHICLE_PERIODIC);
     }
 
     void UpdateAI(uint32 diff) override
@@ -553,7 +561,8 @@ struct npc_atramedes_lord_victor_nefarius : public NullCreatureAI
                     break;
                 case EVENT_SUMMON_FIEND:
                     Talk(SAY_SUMMON_FIEND);
-                    DoCastSelf(SPELL_SUMMON_IMP);
+                    if (Creature* portal = me->FindNearestCreature(NPC_IMP_PORTAL_STALKER, 100.0f))
+                        portal->CastSpell(portal, SPELL_SUMMON_IMP, true);
                     _events.Repeat(35s);
                     break;
                 default:
@@ -615,12 +624,17 @@ struct npc_atramedes_obnoxious_fiend : public ScriptedAI
         switch (action)
         {
             case ACTION_PLAYER_ENTERED:
+                _events.Reset();
+                me->RemoveAurasDueToSpell(SPELL_PHASE_SHIFT);
                 me->AttackStop();
                 me->SetReactState(REACT_PASSIVE);
                 _events.ScheduleEvent(EVENT_OBNOXIOUS, 1s);
                 me->SetAIAnimKitId(AI_ANIM_KIT_ID_OBNOXIOUS_IMP);
                 break;
             case ACTION_PLAYER_LEFT:
+                if (!me->IsAlive() || _instance->GetBossState(DATA_ATRAMEDES) != IN_PROGRESS)
+                    break;
+                me->SetReactState(REACT_PASSIVE);
                 DoCastSelf(SPELL_PHASE_SHIFT, true);
                 _events.Reset();
                 _events.ScheduleEvent(EVENT_FOCUS_PLAYER, 1s);
@@ -645,7 +659,7 @@ struct npc_atramedes_obnoxious_fiend : public ScriptedAI
                     Talk(SAY_INTRO);
                     break;
                 case EVENT_FOCUS_PLAYER:
-                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true, true, -SPELL_PESTERED))
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 150.0f, true, true, -SPELL_PESTERED))
                         AddThreat(target, 50000000.0f);
                     _events.ScheduleEvent(EVENT_CHASE_PLAYER, 1s);
                     break;
@@ -662,7 +676,24 @@ struct npc_atramedes_obnoxious_fiend : public ScriptedAI
             }
         }
 
-        DoMeleeAttackIfReady();
+        // Phase Shift normally procs Pestered on contact. The chosen
+        // player needs a free vehicle seat before the imp can board.
+        Unit* victim = me->GetVictim();
+        if (!victim || !victim->IsPlayer() || me->GetVehicle() || !me->IsWithinMeleeRange(victim))
+            return;
+
+        if (victim->HasAura(SPELL_PESTERED))
+        {
+            me->AttackStop();
+            me->GetThreatManager().ResetAllThreat();
+            DoAction(ACTION_PLAYER_LEFT);
+            return;
+        }
+
+        if (!victim->GetVehicleKit())
+            victim->CastSpell(victim, SPELL_APPLY_VEHICLE_PERIODIC, true);
+        if (victim->HasAura(SPELL_APPLY_VEHICLE_PERIODIC) && victim->GetVehicleKit())
+            DoCast(victim, SPELL_PESTERED, true);
     }
 
 private:
@@ -678,6 +709,17 @@ struct npc_atramedes_reverberating_flame : public NullCreatureAI
     {
         DoCastSelf(SPELL_ROARING_FLAME_BREATH_REVERSE_CAST);
         DoCastSelf(SPELL_AGGRO_CREATOR);
+        // A gong can be rung during takeoff, before the flame exists.
+        if (Creature* atramedes = me->GetInstanceScript()->GetCreature(DATA_ATRAMEDES))
+        {
+            ObjectGuid user = atramedes->AI()->GetGUID(DATA_LAST_SHIELD_USER);
+            if (user)
+            {
+                SetGUID(user, DATA_LAST_SHIELD_USER);
+                SetGUID(atramedes->AI()->GetGUID(DATA_LAST_USED_ANCIENT_DWARVEN_SHIELD), DATA_LAST_USED_ANCIENT_DWARVEN_SHIELD);
+                return;
+            }
+        }
         trackTarget(summoner);
     }
 
