@@ -233,7 +233,7 @@ struct boss_magmaw : public BossAI
             if (!GetBodyPart(BodyParts(i)))
             {
                 EnterEvadeMode(EVADE_REASON_OTHER);
-                break;
+                return;
             }
         }
 
@@ -293,9 +293,6 @@ struct boss_magmaw : public BossAI
         if (head)
             head->DespawnOrUnsummon();
         summons.DespawnAll();
-
-        if (Creature* nefarian = instance->GetCreature(DATA_NEFARIAN_MAGMAW))
-            nefarian->DespawnOrUnsummon();
         _DespawnAtEvade();
     }
 
@@ -310,7 +307,12 @@ struct boss_magmaw : public BossAI
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
 
         if (Creature* nefarian = instance->GetCreature(DATA_NEFARIAN_MAGMAW))
+        {
+            // Only a victory lets Nefarian stay for his last line. On a wipe
+            // every copy summoned during the pull must leave with Magmaw.
+            summons.Despawn(nefarian);
             nefarian->AI()->DoAction(ACTION_MAGMAW_DEAD);
+        }
 
         _JustDied();
     }
@@ -326,7 +328,6 @@ struct boss_magmaw : public BossAI
                 Talk(SAY_ANNOUNCE_LAVA_PARASITES);
                 summons.Summon(summon);
                 break;
-            case NPC_NEFARIAN_MAGMAW:
             case NPC_EXPOSED_HEAD_OF_MAGMAW:
                 break;
             default:
