@@ -1376,14 +1376,13 @@ private:
     ObjectGuid _pairedOrb;
 };
 
-// The beam aura on the second orb already triggers damage every 300 ms.
+// The channeling orb casts the damage spell every 300 ms. Its channel target is the other endpoint.
 class spell_sinestra_twilight_slicer final : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
         Unit* orb = GetCaster();
-        Aura* beam = orb->GetAura(SPELL_TWILIGHT_SLICER_BEAM);
-        Unit* other = beam ? beam->GetCaster() : nullptr;
+        Unit* other = ObjectAccessor::GetUnit(*orb, orb->GetChannelObjectGuid());
         targets.remove_if([orb, other](WorldObject* target)
         {
             return !other || !target->IsInBetween(orb, other, 3.0f);
