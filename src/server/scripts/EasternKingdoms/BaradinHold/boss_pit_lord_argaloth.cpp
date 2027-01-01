@@ -18,9 +18,7 @@
 #include "ScriptMgr.h"
 #include "baradin_hold.h"
 #include "InstanceScript.h"
-#include "ObjectAccessor.h"
 #include "Map.h"
-#include "MotionMaster.h"
 #include "PassiveAI.h"
 #include "ScriptedCreature.h"
 #include "SpellScript.h"
@@ -55,7 +53,6 @@ enum Events
     EVENT_CONSUMING_DARKNESS,
     EVENT_FEL_FIRESTORM,
     EVENT_END_FEL_FLAME_PHASE,
-    EVENT_BERSERK,
 
     // Fel Flames
     EVENT_FEL_FLAMES
@@ -63,7 +60,7 @@ enum Events
 
 struct boss_pit_lord_argaloth : public BossAI
 {
-    boss_pit_lord_argaloth(Creature* creature) : BossAI(creature, DATA_ARGALOTH), _felFirestormCount(0) { }
+    boss_pit_lord_argaloth(Creature* creature) : BossAI(creature, DATA_ARGALOTH) { }
 
     void JustEngagedWith(Unit* who) override
     {
@@ -71,7 +68,9 @@ struct boss_pit_lord_argaloth : public BossAI
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
         events.ScheduleEvent(EVENT_METEOR_SLASH, 10s + 800ms);
         events.ScheduleEvent(EVENT_CONSUMING_DARKNESS, 6s);
-        events.ScheduleEvent(EVENT_BERSERK, 5min);
+        _berserkTimer = 5min;
+        _thresholdsReached = 0;
+        _pendingFirestorms = 0;
     }
 
     void EnterEvadeMode(EvadeReason /*why*/) override
@@ -92,33 +91,34 @@ struct boss_pit_lord_argaloth : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (me->HealthBelowPctDamaged(66, damage) && _felFirestormCount == 0)
+        if (damage >= me->GetHealth())
+            return;
+
+        // Queue both storms if a single hit crosses both thresholds. Do not
+        // cancel the current storm's cleanup when the next one is due.
+        uint32 health = me->GetHealth() - damage;
+        while (_thresholdsReached < 2 && health <= me->CountPctFromMaxHealth(_thresholdsReached ? 33 : 66))
         {
-            events.Reset();
-            events.ScheduleEvent(EVENT_FEL_FIRESTORM, 1ms);
-            _felFirestormCount++;
-        }
-        else if (me->HealthBelowPctDamaged(33, damage) && _felFirestormCount == 1)
-        {
-            events.Reset();
-            events.ScheduleEvent(EVENT_FEL_FIRESTORM, 1ms);
-            _felFirestormCount++;
+            if (!_pendingFirestorms)
+            {
+                events.CancelEvent(EVENT_METEOR_SLASH);
+                events.CancelEvent(EVENT_CONSUMING_DARKNESS);
+                events.ScheduleEvent(EVENT_FEL_FIRESTORM, 1ms);
+            }
+            ++_thresholdsReached;
+            ++_pendingFirestorms;
         }
     }
 
     void SpellHit(WorldObject* /*caster*/, SpellInfo const* spell) override
     {
         if (spell->Id == SPELL_FEL_FIRESTORM)
-        {
             DoCastSelf(SPELL_FEL_FIRESTORM_TRIGGERED, true);
-            events.ScheduleEvent(EVENT_END_FEL_FLAME_PHASE, 18s);
-        }
     }
 
     void JustSummoned(Creature* summon) override
     {
         summons.Summon(summon);
-        _felFlamesGUIDs.insert(summon->GetGUID());
     }
 
     void UpdateAI(uint32 diff) override
@@ -127,6 +127,13 @@ struct boss_pit_lord_argaloth : public BossAI
             return;
 
         events.Update(diff);
+
+        if (_berserkTimer > 0ms)
+        {
+            _berserkTimer -= Milliseconds(diff);
+            if (_berserkTimer <= 0ms)
+                DoCastSelf(SPELL_BERSERK, true);
+        }
 
         if (me->HasUnitState(UNIT_STATE_CASTING))
             return;
@@ -144,34 +151,32 @@ struct boss_pit_lord_argaloth : public BossAI
                     DoCastAOE(SPELL_CONSUMING_DARKNESS);
                     events.Repeat(22s, 24s);
                     break;
-                case EVENT_BERSERK:
-                    DoCast(me, SPELL_BERSERK, true);
-                    break;
                 case EVENT_FEL_FIRESTORM:
                     me->AttackStop();
                     me->SetReactState(REACT_PASSIVE);
                     Talk(SAY_ANNOUNCE_FEL_FIRESTORM);
                     DoCastAOE(SPELL_FEL_FIRESTORM);
+                    // Three seconds to cast followed by the 15-second channel.
+                    events.ScheduleEvent(EVENT_END_FEL_FLAME_PHASE, 18s);
                     break;
                 case EVENT_END_FEL_FLAME_PHASE:
-                    me->SetReactState(REACT_AGGRESSIVE);
-                    if (Unit* victim = me->GetVictim())
-                        AttackStart(victim);
-
-                    for (ObjectGuid guid : _felFlamesGUIDs)
+                    summons.DespawnAll();
+                    if (--_pendingFirestorms)
                     {
-                        if (Creature* felFlame = ObjectAccessor::GetCreature(*me, guid))
-                            felFlame->RemoveAllAuras();
-
-                        _felFlamesGUIDs.erase(guid);
+                        events.ScheduleEvent(EVENT_FEL_FIRESTORM, 1ms);
+                        break;
                     }
 
+                    me->SetReactState(REACT_AGGRESSIVE);
                     events.ScheduleEvent(EVENT_CONSUMING_DARKNESS, 6s);
                     events.ScheduleEvent(EVENT_METEOR_SLASH, 9s);
                     break;
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
 
         DoMeleeAttackIfReady();
@@ -184,8 +189,9 @@ private:
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_METEOR_SLASH);
     }
 
-    uint8 _felFirestormCount;
-    GuidSet _felFlamesGUIDs;
+    Milliseconds _berserkTimer = 0ms;
+    uint8 _thresholdsReached = 0;
+    uint8 _pendingFirestorms = 0;
 };
 
 struct npc_argaloth_fel_flames : public NullCreatureAI
