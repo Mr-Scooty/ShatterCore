@@ -19,7 +19,6 @@
 //  - Implement proper support for vehicles (Player::VehicleSpellInitialize())
 //     - Siege Engine Turret (45564) crashing server (Auras: Unknown Shapeshift Type: 24)
 //  - Graveyard spirit phasing, ressurection, Spiritual Immunity aura for players nearby
-//  - Warn and teleport players out of the Baradin Hold instance (need sniffs; spell 94964?)
 //  - Not sure, but players should probably be able to ressurect from guide spirits when there's no battle
 //  - Check and script achievements
 
@@ -28,10 +27,13 @@
 #include "Creature.h"
 #include "GameObject.h"
 #include "GameTime.h"
+#include "Map.h"
+#include "MapManager.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "Random.h"
 #include "ScriptMgr.h"
+#include "SpellAuras.h"
 #include "World.h"
 #include "WorldStateMgr.h"
 
@@ -305,8 +307,8 @@ bool BattlefieldTB::SetupBattlefield()
         sWorldStateMgr->SetValue(WS_BATTLEFIELD_TB_TIME_NEXT_BATTLE, GameTime::GetGameTime() + m_RestartAfterCrash / IN_MILLISECONDS, false, m_Map);
     }
 
-    // Set timer
-    m_Timer = sWorldStateMgr->GetValue(WS_BATTLEFIELD_TB_TIME_NEXT_BATTLE, m_Map) - GameTime::GetGameTime();
+    // The saved timestamp is in seconds. Battlefield timers use milliseconds.
+    m_Timer = (sWorldStateMgr->GetValue(WS_BATTLEFIELD_TB_TIME_NEXT_BATTLE, m_Map) - GameTime::GetGameTime()) * IN_MILLISECONDS;
 
     // Defending team isn't set yet? Choose randomly.
     if (sWorldStateMgr->GetValue(WS_BATTLEFIELD_TB_FACTION_CONTROLLING, m_Map) == 0)
@@ -375,6 +377,32 @@ bool BattlefieldTB::SetupBattlefield()
 bool BattlefieldTB::Update(uint32 diff)
 {
     bool m_return = Battlefield::Update(diff);
+
+    // Check all saved copies, including players who logged in or were
+    // summoned directly into the raid. Teleports can change the player list.
+    std::vector<Player*> occupants;
+    sMapMgr->DoForAllMapsWithMapId(BARADIN_HOLD_MAPID, [&occupants](Map* map)
+    {
+        map->DoOnPlayers([&occupants](Player* player)
+        {
+            if (!player->IsGameMaster() && !player->IsBeingTeleported())
+                occupants.push_back(player);
+        });
+    });
+
+    for (Player* player : occupants)
+    {
+        if (IsWarTime() || player->GetTeamId() != GetDefenderTeam())
+            player->TeleportTo(KickPosition);
+        else if (GetState() == BATTLEFIELD_WARMUP)
+        {
+            if (player->IsAlive() && !player->HasAura(SPELL_BARADIN_HOLD_CLOSURE_WARNING))
+                if (Aura* warning = player->AddAura(SPELL_BARADIN_HOLD_CLOSURE_WARNING, player))
+                    warning->SetDuration(GetTimer());
+        }
+        else
+            player->RemoveAurasDueToSpell(SPELL_BARADIN_HOLD_CLOSURE_WARNING);
+    }
 
     // Minutes till battle preparation warnings
     if (GetState() == BATTLEFIELD_INACTIVE)
@@ -454,18 +482,21 @@ void BattlefieldTB::RemoveAurasFromPlayer(Player* player)
 
 void BattlefieldTB::OnStartGrouping()
 {
+    // Closing the gates clears the active cellblock.
+    uint8 const cellblock = m_iCellblockRandom;
     UpdateNPCsAndGameObjects();
 
     sWorldStateMgr->SetValue(WS_BATTLEFIELD_TB_STATE_PREPARATIONS, 1, false, m_Map);
 
     // Teleport players out of questing area
+    if (cellblock >= CELLBLOCK_MAX)
+        return;
+
     for (uint8 team = 0; team < BG_TEAMS_COUNT; ++team)
         for (auto itr = m_players[team].begin(); itr != m_players[team].end(); ++itr)
             if (Player* player = ObjectAccessor::FindPlayer(*itr))
-                if (player->GetAreaId() == TBQuestAreas[m_iCellblockRandom].entry)
-                    player->CastSpell(player, TBQuestAreas[m_iCellblockRandom].teleportSpell, true);
-
-    // Should we also teleport players out of Baradin Hold underground area?
+                if (player->GetAreaId() == TBQuestAreas[cellblock].entry)
+                    player->CastSpell(player, TBQuestAreas[cellblock].teleportSpell, true);
 }
 
 void BattlefieldTB::OnBattleStart()
