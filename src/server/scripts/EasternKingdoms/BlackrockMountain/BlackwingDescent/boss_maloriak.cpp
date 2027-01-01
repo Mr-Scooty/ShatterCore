@@ -25,6 +25,7 @@
 #include "Map.h"
 #include "MotionMaster.h"
 #include "PassiveAI.h"
+#include "Player.h"
 #include "ScriptedCreature.h"
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
@@ -37,6 +38,7 @@ enum Spells
 {
     // Maloriak
     SPELL_BERSERK                       = 26662,
+    SPELL_ABERRANT_BEHAVIOR_FAIL        = 94148,
     SPELL_ARCANE_STORM                  = 77896,
     SPELL_REMEDY                        = 77912,
     SPELL_THROW_RED_BOTTLE              = 77925,
@@ -268,6 +270,7 @@ struct boss_maloriak : public BossAI
     void JustEngagedWith(Unit* who) override
     {
         BossAI::JustEngagedWith(who);
+        ResetAberrantBehavior();
         Talk(SAY_AGGRO);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
         events.SetPhase(PHASE_ONE);
@@ -282,6 +285,7 @@ struct boss_maloriak : public BossAI
     void EnterEvadeMode(EvadeReason /*why*/) override
     {
         _EnterEvadeMode();
+        ResetAberrantBehavior();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         if (Creature* nefarius = instance->GetCreature(DATA_LORD_VICTOR_NEFARIUS_MALORIAK))
             nefarius->DespawnOrUnsummon();
@@ -604,6 +608,15 @@ private:
     uint8 _usedVialsCount;
     uint8 _vialsPerCycle;
     uint8 _releasedAberrationsCount;
+
+    void ResetAberrantBehavior()
+    {
+        // Both the timed Aberration kills and Maloriak's death belong to one pull.
+        instance->instance->DoOnPlayers([](Player* player)
+        {
+            player->FailAchievementCriteria(AchievementCriteriaFailEvent::BeSpellTarget, SPELL_ABERRANT_BEHAVIOR_FAIL);
+        });
+    }
 
     void CleanupEncounter()
     {
