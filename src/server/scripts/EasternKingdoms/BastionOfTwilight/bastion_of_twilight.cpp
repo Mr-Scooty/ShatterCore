@@ -32,6 +32,7 @@
 #include "VMapManager2.h"
 #include "bastion_of_twilight.h"
 
+#include <algorithm>
 #include <vector>
 
 namespace BastionOfTwilight
@@ -53,6 +54,8 @@ struct npc_bot_invisible_stalker_phase_twist final : public NullCreatureAI
 
     void JustAppeared() override
     {
+        _events.Reset();
+        _phaseTwisters.clear();
         _events.ScheduleEvent(EVENT_REGISTER_TWISTERS, 1s);
     }
 
@@ -65,8 +68,14 @@ struct npc_bot_invisible_stalker_phase_twist final : public NullCreatureAI
             switch (eventId)
             {
                 case EVENT_REGISTER_TWISTERS:
-                    me->GetCreatureListWithEntryInGrid(_phaseTwisterVector, NPC_TWILIGHT_PHASE_SHIFTER, 10.f);
-                    if (_phaseTwisterVector.empty()) // if the twister have not been added to the grid yet, keep searching
+                {
+                    // Track this pack even when its casters move out of range during combat.
+                    std::vector<Creature*> twisters;
+                    me->GetCreatureListWithEntryInGrid(twisters, NPC_TWILIGHT_PHASE_SHIFTER, 10.f);
+                    for (Creature const* twister : twisters)
+                        _phaseTwisters.push_back(twister->GetGUID());
+
+                    if (_phaseTwisters.empty())
                         _events.Repeat(1s);
                     else
                     {
@@ -74,16 +83,14 @@ struct npc_bot_invisible_stalker_phase_twist final : public NullCreatureAI
                         _events.ScheduleEvent(EVENT_PHASE_BURN, 1s);
                     }
                     break;
+                }
                 case EVENT_CHECK_TWISTERS:
                 {
-                    uint8 deadTwisters = 0;
-                    for (Unit const* twister : _phaseTwisterVector)
+                    if (std::none_of(_phaseTwisters.begin(), _phaseTwisters.end(), [this](ObjectGuid const& guid)
                     {
-                        if (!twister || twister->isDead())
-                            ++deadTwisters;
-                    }
-
-                    if (deadTwisters == _phaseTwisterVector.size())
+                        Creature const* twister = me->GetMap()->GetCreature(guid);
+                        return twister && twister->IsAlive();
+                    }))
                     {
                         _events.Reset();
                         me->InterruptNonMeleeSpells(true);
@@ -111,7 +118,7 @@ struct npc_bot_invisible_stalker_phase_twist final : public NullCreatureAI
 
 private:
     EventMap _events;
-    std::vector<Creature*> _phaseTwisterVector;
+    GuidVector _phaseTwisters;
 };
 
 enum ChogallEvent
@@ -365,6 +372,93 @@ class spell_bot_flame_strike : public SpellScript
     }
 };
 
+// 88219 - Burning Twilight, 87880 - Violent Gale Storm (one victim per pulse)
+class spell_bot_random_raid_target : public SpellScript
+{
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        targets.remove_if([this](WorldObject const* target)
+        {
+            return !target->IsPlayer() || !GetCaster()->IsInCombatWith(target->ToUnit());
+        });
+        Trinity::Containers::RandomResize(targets, 1);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_bot_random_raid_target::FilterTargets, EFFECT_ALL, TARGET_UNIT_SRC_AREA_ENEMY);
+    }
+};
+
+// 88065, 93359 - Empower Elemental
+class spell_bot_empower_elemental : public SpellScript
+{
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        // Each Elementalist empowers one fighting elemental, never an adjacent pack.
+        targets.remove_if([this](WorldObject const* target)
+        {
+            Creature const* elemental = target->ToCreature();
+            return !elemental || !elemental->IsEngaged() || elemental->HasAura(GetSpellInfo()->Id);
+        });
+        Trinity::Containers::RandomResize(targets, 1);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_bot_empower_elemental::FilterTargets, EFFECT_ALL, TARGET_UNIT_SRC_AREA_ENTRY);
+    }
+};
+
+// 85556 - Twilight Shift
+class spell_bot_twilight_shift : public AuraScript
+{
+    void HandlePeriodic(AuraEffect const* /*aurEff*/)
+    {
+        // The client references Dream Fog here. Change victims without clearing combat.
+        PreventDefaultAction();
+        Creature* shifter = GetTarget()->ToCreature();
+        if (!shifter || !shifter->IsAIEnabled())
+            return;
+
+        if (Unit* target = shifter->AI()->SelectTarget(SELECT_TARGET_RANDOM, 0, 60.0f, true, false))
+        {
+            shifter->GetThreatManager().ResetAllThreat();
+            shifter->GetThreatManager().AddThreat(target, 1000000.0f);
+            shifter->AI()->AttackStart(target);
+        }
+    }
+
+    void Register() override
+    {
+        OnEffectPeriodic.Register(&spell_bot_twilight_shift::HandlePeriodic, EFFECT_1, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
+    }
+};
+
+// 85575 - Shadow Mending
+class spell_bot_shadow_mending : public AuraScript
+{
+    static constexpr uint32 SPELL_SHADOW_MENDING_HEAL = 85577;
+
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ SPELL_SHADOW_MENDING_HEAL });
+    }
+
+    void HandleProc(AuraEffect const* aurEff, ProcEventInfo& eventInfo)
+    {
+        PreventDefaultAction();
+        DamageInfo const* damage = eventInfo.GetDamageInfo();
+        if (damage && damage->GetDamage() && (damage->GetSchoolMask() & SPELL_SCHOOL_MASK_SHADOW))
+            GetTarget()->CastSpell(GetTarget(), SPELL_SHADOW_MENDING_HEAL, CastSpellExtraArgs(aurEff).AddSpellBP0(damage->GetDamage()));
+    }
+
+    void Register() override
+    {
+        OnEffectProc.Register(&spell_bot_shadow_mending::HandleProc, EFFECT_0, SPELL_AURA_DUMMY);
+    }
+};
+
 class at_bot_intro_events final : public OnlyOnceAreaTriggerScript
 {
 public:
@@ -393,6 +487,10 @@ void AddSC_bastion_of_twilight()
     RegisterSpellScriptWithArgs(spell_bot_cancel_aura, "spell_bot_entomb", SPELL_RENDING_GALE);
     RegisterSpellScript(spell_bot_ward_of_combustion);
     RegisterSpellScript(spell_bot_flame_strike);
+    RegisterSpellScript(spell_bot_random_raid_target);
+    RegisterSpellScript(spell_bot_empower_elemental);
+    RegisterSpellScript(spell_bot_twilight_shift);
+    RegisterSpellScript(spell_bot_shadow_mending);
     new at_bot_intro_events("at_halfus_wyrmbreaker_intro", DATA_AT_HALFUS_WYRMBREAKER_INTRO);
     new at_bot_intro_events("at_theralion_and_valiona_intro", DATA_AT_THERALION_AND_VALIONA_INTRO);
     new at_bot_intro_events("at_ascendant_council_intro_1", DATA_AT_ASCENDANT_COUNCIL_INTRO_1);
