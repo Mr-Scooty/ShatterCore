@@ -61,6 +61,7 @@ enum Spells
 
     // Reverberating Flame
     SPELL_ROARING_FLAME_BREATH_REVERSE_CAST = 78230,
+    SPELL_BUILDING_SPEED                    = 78218,
     SPELL_ROARING_FLAME_SUMMON              = 78272,
     SPELL_AGGRO_CREATOR                     = 63709,
     SPELL_SONIC_FLAMES                      = 78945,
@@ -730,6 +731,9 @@ struct npc_atramedes_reverberating_flame : public NullCreatureAI
             case DATA_LAST_USED_ANCIENT_DWARVEN_SHIELD:
                 _lastUsedDwarvenShieldGUID = guid;
 
+                if (Unit* runner = ObjectAccessor::GetUnit(*me, _runnerGUID))
+                    runner->RemoveAurasDueToSpell(SPELL_TRACKING, me->GetGUID());
+                _runnerGUID.Clear();
                 me->InterruptNonMeleeSpells(true);
                 me->GetMotionMaster()->InitDefault();
                 me->StopMoving();
@@ -755,6 +759,9 @@ struct npc_atramedes_reverberating_flame : public NullCreatureAI
             case POINT_DWARVEN_SHIELD:
             {
                 DoCastSelf(SPELL_SONIC_FLAMES);
+                if (!me->GetMap()->IsHeroic())
+                    me->RemoveAurasDueToSpell(sSpellMgr->GetSpellIdForDifficulty(SPELL_BUILDING_SPEED, me));
+
                 Unit* target = ObjectAccessor::GetUnit(*me, _lastUsedDwarvenShieldUserGUID);
                 if (!target)
                     target = me->SelectNearestPlayer(100.f);
@@ -785,7 +792,7 @@ struct npc_atramedes_reverberating_flame : public NullCreatureAI
                     break;
                 case EVENT_CHECK_TRACKING_TARGET:
                 {
-                    Unit* target = ObjectAccessor::GetUnit(*me, me->GetTarget());
+                    Unit* target = ObjectAccessor::GetUnit(*me, _runnerGUID ? _runnerGUID : me->GetTarget());
                     if (!target || !target->IsAlive())
                     {
                         target = me->SelectNearestPlayer(100.f);
@@ -806,9 +813,15 @@ private:
     EventMap _events;
     ObjectGuid _lastUsedDwarvenShieldGUID;
     ObjectGuid _lastUsedDwarvenShieldUserGUID;
+    ObjectGuid _runnerGUID;
 
     void trackTarget(Unit* target)
     {
+        // Spell focus can temporarily hide UNIT_FIELD_TARGET. Keep the
+        // chosen runner until death or another Resonating Clash.
+        if (!me->GetMap()->IsHeroic())
+            _runnerGUID = target->GetGUID();
+
         DoCast(target, SPELL_TRACKING);
         me->GetMotionMaster()->MoveFollow(target, 0.0f, 0.f, false, false, true);
         me->SetTarget(target->GetGUID());
