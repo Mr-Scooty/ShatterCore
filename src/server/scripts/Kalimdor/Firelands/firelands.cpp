@@ -28,11 +28,19 @@ class at_fl_ragnaros_spawn : public OnlyOnceAreaTriggerScript
 public:
     at_fl_ragnaros_spawn() : OnlyOnceAreaTriggerScript("at_fl_ragnaros_spawn") { }
 
-    bool _OnTrigger(Player* player, AreaTriggerEntry const* /*areaTrigger*/) override
+    bool _OnTrigger(Player* player, AreaTriggerEntry const* areaTrigger) override
     {
         if (InstanceScript* instance = player->GetInstanceScript())
+        {
+            if (!instance->CheckRequiredBosses(DATA_RAGNAROS, player))
+            {
+                ResetAreaTriggerDone(player, areaTrigger);
+                return false;
+            }
+
             if (instance->GetBossState(DATA_RAGNAROS) != DONE && instance->GetGuidData(DATA_RAGNAROS).IsEmpty())
                 instance->instance->SpawnGroupSpawn(SPAWN_GROUP_ID_RAGNAROS);
+        }
 
         return true;
     }
