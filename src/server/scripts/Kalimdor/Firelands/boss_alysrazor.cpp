@@ -725,7 +725,6 @@ enum EncounterSpells
     SPELL_HUNGRY                        = 99361,
     SPELL_TANTRUM                       = 99362,
     SPELL_SATIATED                      = 99359,   // heroic variants via chain 3841
-    SPELL_GUSHING_WOUND_APPLY           = 100024,  // chain 3829
     SPELL_GUSHING_WOUND                 = 99308,
     SPELL_LAVA_SPEW                     = 99335,
 
@@ -1827,7 +1826,7 @@ private:
 
 // Voracious Hatchling (53509/53898): imprints on the nearest player and only
 // ever attacks it; throws Tantrums when hungry, calmed by eating lava worms.
-// Heroic: applies Gushing Wound to low-health victims.
+// Heroic Gushing Wound bleeds the frontal cone until targets drop below half health.
 struct npc_alysrazor_voracious_hatchling : public ScriptedAI
 {
     npc_alysrazor_voracious_hatchling(Creature* creature) : ScriptedAI(creature) { }
@@ -1838,6 +1837,8 @@ struct npc_alysrazor_voracious_hatchling : public ScriptedAI
         DoZoneInCombat();
         ImprintOnNearest();
         _events.ScheduleEvent(EVENT_HATCHLING_HUNGRY, 15s);
+        if (IsHeroic())
+            _events.ScheduleEvent(EVENT_HATCHLING_GUSHING_WOUND, 10s);
     }
 
     bool CanAIAttack(Unit const* target) const override
@@ -1858,34 +1859,39 @@ struct npc_alysrazor_voracious_hatchling : public ScriptedAI
         _satiated = true;
         _events.CancelEvent(EVENT_HATCHLING_TANTRUM);
         _events.ScheduleEvent(EVENT_HATCHLING_SATIATED_END, IsHeroic() ? 10s : 15s);
-        _events.RescheduleEvent(EVENT_HATCHLING_HUNGRY, IsHeroic() ? 25s : 30s);
+        _events.RescheduleEvent(EVENT_HATCHLING_HUNGRY, IsHeroic() ? 10s : 30s);
     }
 
-    void DamageDealt(Unit* victim, uint32& /*damage*/, DamageEffectType /*damageType*/) override
+    void JustDied(Unit* /*killer*/) override
     {
-        if (IsHeroic() && victim->HealthBelowPct(50) && !victim->HasAura(SPELL_GUSHING_WOUND))
-            DoCast(victim, SPELL_GUSHING_WOUND_APPLY, true);
+        if (Unit* target = ObjectAccessor::GetUnit(*me, _imprintTarget))
+            target->RemoveAurasDueToSpell(SPELL_IMPRINTED, me->GetGUID());
     }
 
     void UpdateAI(uint32 diff) override
     {
-        if (!UpdateVictim())
-            return;
-
-        _events.Update(diff);
-
-        // Re-imprint if the fixated player died or left
+        // A stale imprint also prevents UpdateVictim from finding a replacement.
         Unit* imprinted = ObjectAccessor::GetUnit(*me, _imprintTarget);
         if (!imprinted || !imprinted->IsAlive())
             ImprintOnNearest();
 
+        if (!UpdateVictim())
+            return;
+
+        _events.Update(diff);
         while (uint32 eventId = _events.ExecuteEvent())
         {
             switch (eventId)
             {
                 case EVENT_HATCHLING_HUNGRY:
                     DoCastSelf(SPELL_HUNGRY, true);
-                    _events.ScheduleEvent(EVENT_HATCHLING_TANTRUM, 8s);
+                    // Hungry already has a 20% melee proc in SpellAuraOptions.
+                    if (!IsHeroic())
+                        _events.ScheduleEvent(EVENT_HATCHLING_TANTRUM, 8s);
+                    break;
+                case EVENT_HATCHLING_GUSHING_WOUND:
+                    me->CastSpell(me->GetVictim()->GetPosition(), SPELL_GUSHING_WOUND, true);
+                    _events.Repeat(15s);
                     break;
                 case EVENT_HATCHLING_TANTRUM:
                     DoCastSelf(SPELL_TANTRUM, true);
@@ -1906,7 +1912,8 @@ private:
     {
         EVENT_HATCHLING_HUNGRY = 1,
         EVENT_HATCHLING_TANTRUM,
-        EVENT_HATCHLING_SATIATED_END
+        EVENT_HATCHLING_SATIATED_END,
+        EVENT_HATCHLING_GUSHING_WOUND
     };
 
     void ImprintOnNearest()
@@ -2388,14 +2395,16 @@ class spell_alysrazor_barrel_roll : public SpellScript
     }
 };
 
-// 99308 - Gushing Wound (heroic): the bleed removes itself once the victim
-// is healed back above 50%.
+// Gushing Wound ends as soon as a tick finds the victim below 50%.
 class spell_alysrazor_gushing_wound : public AuraScript
 {
     void HandlePeriodic(AuraEffect const* /*aurEff*/)
     {
-        if (GetTarget()->HealthAbovePct(50))
+        if (GetTarget()->HealthBelowPct(50))
+        {
+            PreventDefaultAction();
             Remove();
+        }
     }
 
     void Register() override
