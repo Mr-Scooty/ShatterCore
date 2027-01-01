@@ -271,6 +271,9 @@ struct boss_majordomo_staghelm : public BossAI
             bool useScorpionForm = _clusteredPlayersTicks > _splitPlayersTicks;
             Talk(useScorpionForm ? SAY_SCORPION_FORM : SAY_CAT_FORM);
             Talk(useScorpionForm ? SAY_ANNOUNCE_SCORPION_FORM : SAY_ANNOUNCE_CAT_FORM);
+            // These are transforms. Both energy regeneration effects persist
+            // across a direct animal-to-animal switch unless removed here.
+            me->RemoveAurasDueToSpell(useScorpionForm ? SPELL_CAT_FORM : SPELL_SCORPION_FORM);
             DoCastSelf(useScorpionForm ? SPELL_SCORPION_FORM : SPELL_CAT_FORM);
 
             // The form following Fiery Cyclone completes the third change.
