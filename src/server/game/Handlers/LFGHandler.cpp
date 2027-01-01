@@ -573,7 +573,8 @@ void WorldSession::SendLfgBootProposalUpdate(lfg::LfgPlayerBoot const& boot)
     lfgBootPlayer.Info.TotalVotes = votesNum;
     lfgBootPlayer.Info.BootVotes = agreeNum;
     lfgBootPlayer.Info.TimeLeft = secsleft;
-    lfgBootPlayer.Info.VotesNeeded = lfg::LFG_GROUP_KICK_VOTES_NEEDED;
+    Group* group = _player->GetGroup();
+    lfgBootPlayer.Info.VotesNeeded = group && group->isLFRGroup() ? lfg::LFR_GROUP_KICK_VOTES_NEEDED : lfg::LFG_GROUP_KICK_VOTES_NEEDED;
     lfgBootPlayer.Info.Reason = boot.reason;
     SendPacket(lfgBootPlayer.Write());
 }

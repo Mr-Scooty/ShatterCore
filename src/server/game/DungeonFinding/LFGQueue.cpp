@@ -465,7 +465,7 @@ LfgCompatibility LFGQueue::CheckCompatibility(GuidList check)
     uint8 numLfgGroups = 0;
     // For a refill, include applicants after the existing party too. A
     // second existing group makes the proposal incompatible.
-    bool const trackOrigins = dungeon->TracksQueueOrigins();
+    bool const trackOrigins = dungeon->TracksQueueOrigins() || dungeon->IsRaidFinder();
     uint8 const groupLimit = trackOrigins ? 2 : 1;
     for (GuidList::const_iterator it = check.begin(); it != check.end() && numLfgGroups < groupLimit && numPlayers <= dungeon->GetMaxGroupSize(); ++it)
     {

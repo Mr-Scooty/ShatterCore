@@ -125,6 +125,9 @@ enum DSAchievementCriteria
 
 // Required encounters in progression raids. Heroic additionally checks kill difficulty.
 // Zon'ozz and Yor'sahj may be done in either order.
+constexpr uint32 SiegeOfWyrmrestTemple = 416;
+constexpr uint32 FallOfDeathwing = 417;
+
 uint32 const RequiredBossMask[EncounterCount] =
 {
     /*DATA_MORCHOK*/                0,
@@ -344,6 +347,14 @@ public:
 
         void UpdateTravel(Creature* travel) const
         {
+            // The second wing starts on the summit. Keep the summit portal
+            // available after a release, but do not open the other wing.
+            if (IsLFR() && _raidFinderWing && travel->GetEntry() == NPC_TRAVEL_TO_WYRMREST_SUMMIT)
+            {
+                travel->SetVisible(_raidFinderWing == FallOfDeathwing);
+                return;
+            }
+
             switch (travel->GetEntry())
             {
                 case NPC_EIENDORMI:
@@ -377,16 +388,24 @@ public:
 
         bool CheckRequiredBosses(uint32 bossId, Player const* player = nullptr) const override
         {
-            // Raid Finder: wing 1 ("The Siege of Wyrmrest Temple") covers
-            // Morchok through Hagara, wing 2 ("Fall of Deathwing") covers
-            // Ultraxion through Madness. Every encounter is available.
-            if (IsLFR())
-                return true;
-
             if (bossId >= EncounterCount || !CheckHeroicGate(bossId, player))
                 return false;
 
-            for (uint32 i = 0; i < bossId; ++i)
+            uint32 firstBoss = DATA_MORCHOK;
+            if (IsLFR())
+            {
+                if (!_raidFinderWing)
+                    return true; // Manual test instance with no queue ticket.
+                if ((_raidFinderWing == FallOfDeathwing) != (bossId >= DATA_ULTRAXION))
+                    return false;
+
+                // Keep the other wing untouched. Faking DONE would grant
+                // loot locks, expose portals and pollute encounter progress.
+                if (_raidFinderWing == FallOfDeathwing)
+                    firstBoss = DATA_ULTRAXION;
+            }
+
+            for (uint32 i = firstBoss; i < bossId; ++i)
                 if ((RequiredBossMask[bossId] & (1u << i)) && GetBossState(i) != DONE)
                     return false;
 
@@ -510,7 +529,7 @@ public:
 
         void WriteSaveDataMore(std::ostringstream& data) override
         {
-            data << uint32(IsLFR() ? 1 : 0) << ' ' << uint32(_hagaraIntroDone ? 1 : 0) << ' ' << uint32(_ultraxionGauntletDone ? 1 : 0) << ' ' << _heroicKillMask << ' ' << uint32(_aspectsDisabled);
+            data << uint32(IsLFR() ? 1 : 0) << ' ' << uint32(_hagaraIntroDone ? 1 : 0) << ' ' << uint32(_ultraxionGauntletDone ? 1 : 0) << ' ' << _heroicKillMask << ' ' << uint32(_aspectsDisabled) << ' ' << _raidFinderWing;
         }
 
         void ReadSaveDataMore(std::istringstream& data) override
@@ -534,6 +553,9 @@ public:
             uint32 disabled = 0;
             if (data >> disabled)
                 _aspectsDisabled = disabled != 0;
+            uint32 wing = 0;
+            if (IsLFR() && data >> wing && (wing == SiegeOfWyrmrestTemple || wing == FallOfDeathwing))
+                _raidFinderWing = wing;
         }
 
         void RemovePowerOfTheAspects()
@@ -676,14 +698,22 @@ public:
 
             // Raid Finder: groups formed by the Raid Finder queue flag the
             // instance automatically on first entry (25 normal mode only)
-            if (!IsLFR() && instance->GetDifficulty() == RAID_DIFFICULTY_25MAN_NORMAL)
+            if (!_raidFinderWing && instance->GetDifficulty() == RAID_DIFFICULTY_25MAN_NORMAL)
             {
                 if (Group const* group = player->GetGroup())
                 {
                     if (group->isLFRGroup() && sLFGMgr->inLfgDungeonMap(group->GetGUID(), instance->GetId(), instance->GetDifficulty()))
                     {
+                        uint32 wing = sLFGMgr->GetDungeon(group->GetGUID());
+                        if (wing != SiegeOfWyrmrestTemple && wing != FallOfDeathwing)
+                            return;
+
+                        _raidFinderWing = wing;
                         SetLFR(true);
                         RemovePowerOfTheAspects();
+                        for (ObjectGuid guid : _travel)
+                            if (Creature* travel = instance->GetCreature(guid))
+                                UpdateTravel(travel);
 
                         // The map and its bosses can be loaded before the first
                         // queued player establishes that this is an LFR run.
@@ -699,6 +729,7 @@ public:
         }
 
     private:
+        uint32 _raidFinderWing = 0;
         bool _aspectsDisabled = false;
         GuidSet _affectedByAspects;
         GuidSet _travel;

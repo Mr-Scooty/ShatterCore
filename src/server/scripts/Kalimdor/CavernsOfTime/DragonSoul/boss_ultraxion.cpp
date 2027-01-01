@@ -640,7 +640,7 @@ struct npc_ds_thrall_summit : public ScriptedAI
     bool GossipHello(Player* /*player*/) override
     {
         InstanceScript* instance = me->GetInstanceScript();
-        return instance->GetBossState(DATA_HAGARA_THE_STORMBINDER) != DONE
+        return !instance->CheckRequiredBosses(DATA_ULTRAXION)
             || instance->GetBossState(DATA_ULTRAXION) == DONE || instance->GetData(DATA_ULTRAXION_GAUNTLET_DONE);
     }
 
@@ -683,7 +683,7 @@ struct npc_ultraxion_gauntlet : public ScriptedAI
         // after a wipe or server restart once the gauntlet was cleared)
         _scheduler.Schedule(2s, [this](TaskContext context)
         {
-            if (_instance->GetBossState(DATA_HAGARA_THE_STORMBINDER) == DONE
+            if (_instance->CheckRequiredBosses(DATA_ULTRAXION)
                 && _instance->GetBossState(DATA_ULTRAXION) != DONE
                 && !_instance->GetCreature(DATA_ULTRAXION))
             {
