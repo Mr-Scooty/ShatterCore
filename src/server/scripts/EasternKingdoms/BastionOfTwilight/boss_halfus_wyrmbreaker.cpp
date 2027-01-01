@@ -149,7 +149,7 @@ struct boss_halfus_wyrmbreaker final : public BossAI
         Talk(SAY_AGGRO);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
         instance->DoUpdateWorldState(WORLD_STATE_ID_THE_ONLY_ESCAPE, 0);
-        events.ScheduleEvent(EVENT_BERSERK, IsHeroic() ? 10min : 6min);
+        events.ScheduleEvent(EVENT_BERSERK, 6min);
 
         if (Creature* protoBehemoth = instance->GetCreature(DATA_PROTO_BEHEMOTH))
             DoZoneInCombat(protoBehemoth);
@@ -257,13 +257,13 @@ struct boss_halfus_wyrmbreaker final : public BossAI
             {
                 case EVENT_SHADOW_NOVA:
                     DoCastAOE(SPELL_SHADOW_NOVA);
-                    events.Repeat(IsHeroic() ? 8s : 7200ms);
+                    events.Repeat(7200ms);
                     break;
                 case EVENT_FURIOUS_ROAR:
                     if (!_furiousRoarCount)
                     {
                         Talk(SAY_ANNOUNCE_FURIOUS_ROAR);
-                        if (!IsHeroic() && me->HasAura(SPELL_SHADOW_WRAPPED))
+                        if (me->HasAura(SPELL_SHADOW_WRAPPED))
                             events.RescheduleEvent(EVENT_SHADOW_NOVA, 7s + 200ms);
                     }
 
@@ -276,7 +276,7 @@ struct boss_halfus_wyrmbreaker final : public BossAI
                     else
                     {
                         DoCastAOE(SPELL_FURIOUS_ROAR);
-                        events.Repeat(IsHeroic() ? 25s : 24s);
+                        events.Repeat(24s);
                         _furiousRoarCount = 0;
                     }
                     break;
