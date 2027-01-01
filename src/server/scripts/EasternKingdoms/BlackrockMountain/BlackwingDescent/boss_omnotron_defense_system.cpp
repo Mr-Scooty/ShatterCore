@@ -498,8 +498,11 @@ struct npc_omnotron_electron : public ScriptedAI
         }
     }
 
-    void SpellHitTarget(WorldObject* /*target*/, SpellInfo const* spell) override
+    void SpellHitTarget(WorldObject* target, SpellInfo const* spell) override
     {
+        if (target->IsPlayer() && spell->Id == sSpellMgr->GetSpellIdForDifficulty(SPELL_STATIC_SHOCK, me))
+            _instance->DoUpdateWorldState(WORLD_STATE_ID_STATIC_SHOCK, 1);
+
         if (spell->Id == SPELL_LIGHTNING_CONDUCTOR)
             if (IsHeroic())
                 if (Creature* nefarius = _instance->GetCreature(DATA_LORD_VICTOR_NEFARIUS_OMNOTRON))
@@ -924,9 +927,9 @@ struct npc_omnotron_arcanotron : public ScriptedAI
             me->MakeInterruptable(false);
     }
 
-    void SpellHitTarget(WorldObject* /*target*/, SpellInfo const* spell) override
+    void SpellHitTarget(WorldObject* target, SpellInfo const* spell) override
     {
-        if (spell->Id == SPELL_ARCANE_ANNIHILATION)
+        if (target->IsPlayer() && spell->Id == SPELL_ARCANE_ANNIHILATION)
             if (!_instance->instance->GetWorldStateValue(WORLD_STATE_ID_ARCANE_ANNIHILATOR))
                 _instance->DoUpdateWorldState(WORLD_STATE_ID_ARCANE_ANNIHILATOR, 1);
     }
@@ -1152,14 +1155,17 @@ struct npc_omnotron_poison_bomb : public ScriptedAI
         me->DespawnOrUnsummon(2s + 500ms);
     }
 
+    void SpellHitTarget(WorldObject* target, SpellInfo const* spell) override
+    {
+        if (target->IsPlayer() && spell->Id == sSpellMgr->GetSpellIdForDifficulty(SPELL_POISON_BOMB_DAMAGE, me))
+            if (InstanceScript* instance = me->GetInstanceScript())
+                instance->DoUpdateWorldState(WORLD_STATE_ID_POISON_BOMB, 1);
+    }
+
     void SpellHit(WorldObject* /*caster*/, SpellInfo const* spell) override
     {
         if (spell->Id == SPELL_QUIETE_SUICIDE)
         {
-            if (InstanceScript* instance = me->GetInstanceScript())
-                if (!instance->instance->GetWorldStateValue(WORLD_STATE_ID_POISON_BOMB))
-                    instance->DoUpdateWorldState(WORLD_STATE_ID_POISON_BOMB, 1);
-
             DoCastSelf(SPELL_POISON_BOMB_DAMAGE, true);
             DoCastSelf(SPELL_POISON_BOMB_SUMMON_PUDDLE, true);
         }
@@ -1376,10 +1382,6 @@ class spell_omnotron_unstable_shield : public AuraScript
             return;
 
         caster->CastSpell(target, SPELL_STATIC_SHOCK, aurEff);
-
-        if (InstanceScript* instance = caster->GetInstanceScript())
-            if (!instance->instance->GetWorldStateValue(WORLD_STATE_ID_STATIC_SHOCK))
-                instance->DoUpdateWorldState(WORLD_STATE_ID_STATIC_SHOCK, 1);
     }
 
     void Register() override
@@ -1551,9 +1553,9 @@ class spell_omnotron_overcharged_power_generator : public AuraScript
 
 class spell_omnotron_flamethrower : public SpellScript
 {
-    void FilterTargets(std::list<WorldObject*>& targets)
+    void HandleHit()
     {
-        if (targets.size() >= 2)
+        if (GetHitPlayer() && ++_playersHit == 2)
             if (InstanceScript* instance = GetCaster()->GetInstanceScript())
                 if (!instance->instance->GetWorldStateValue(WORLD_STATE_ID_FLAMETHROWER))
                     instance->DoUpdateWorldState(WORLD_STATE_ID_FLAMETHROWER, 1);
@@ -1561,8 +1563,10 @@ class spell_omnotron_flamethrower : public SpellScript
 
     void Register() override
     {
-        OnObjectAreaTargetSelect.Register(&spell_omnotron_flamethrower::FilterTargets, EFFECT_0, TARGET_UNIT_CONE_CASTER_TO_DEST_ENEMY);
+        AfterHit.Register(&spell_omnotron_flamethrower::HandleHit);
     }
+
+    uint32 _playersHit = 0;
 };
 }
 

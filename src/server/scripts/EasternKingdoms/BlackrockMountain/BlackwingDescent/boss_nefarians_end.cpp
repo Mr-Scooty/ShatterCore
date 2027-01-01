@@ -792,7 +792,7 @@ struct boss_nefarians_end : public BossAI
                     Talk(SAY_LAND_PHASE_THREE);
                     break;
                 case EVENT_LAND_PHASE_THREE:
-                    if (me->GetHealthPct() > 50.f)
+                    if (!me->HealthBelowPct(50))
                         instance->DoUpdateWorldState(WORLD_STATE_ID_KEEPING_IT_IN_THE_FAMILY, 0);
 
                     me->RemoveAurasDueToSpell(SPELL_NEFARIAN_PHASE_2_HEALTH_AURA);

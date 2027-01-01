@@ -916,7 +916,7 @@ class spell_atramedes_sound_bar : public AuraScript
         if (!instance)
             return;
 
-        if (target->GetPower(POWER_ALTERNATE_POWER) >= 50 && !instance->instance->GetWorldStateValue(WORLD_STATE_ID_SILENCE_IS_GOLDEN))
+        if (target->GetPower(POWER_ALTERNATE_POWER) > 50 && !instance->instance->GetWorldStateValue(WORLD_STATE_ID_SILENCE_IS_GOLDEN))
             instance->DoUpdateWorldState(WORLD_STATE_ID_SILENCE_IS_GOLDEN, 1);
 
         if (target->GetPower(POWER_ALTERNATE_POWER) == target->GetMaxPower(POWER_ALTERNATE_POWER))
