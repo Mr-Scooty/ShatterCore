@@ -3004,6 +3004,14 @@ void SpellMgr::LoadSpellInfoCorrections()
 {
     uint32 oldMSTime = getMSTime();
 
+    // The Blasted Lands portals cast from inside the scenery in several capitals.
+    // Report the level requirement to the player who clicked the portal.
+    ApplySpellFix({ 65728, 65729 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->AttributesEx2 |= SPELL_ATTR2_IGNORE_LINE_OF_SIGHT;
+        spellInfo->AttributesEx7 |= SPELL_ATTR7_REPORT_SPELL_FAILURE_TO_UNIT_TARGET;
+    });
+
     // The two Teldrassil caves have pockets of outdoor area IDs inside them.
     // Keep the zone restriction and let the quest scripts check the cave.
     ApplySpellFix({ 92237, 92238, 65517, 65560 }, [](SpellInfo* spellInfo)
