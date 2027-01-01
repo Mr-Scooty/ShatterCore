@@ -225,7 +225,7 @@ struct boss_majordomo_staghelm : public BossAI
                 break;
             case ACTION_DRUID_OF_THE_FLAME_DIED:
                 ++_killedDruidsOfTheFlameCount;
-                if (_killedDruidsOfTheFlameCount >= (Is25ManRaid() ? 6 : 3))
+                if (_killedDruidsOfTheFlameCount == (Is25ManRaid() ? 6 : 3))
                 {
                     events.SetPhase(PHASE_INTRO);
                     Talk(SAY_INTRO);
@@ -337,7 +337,8 @@ struct boss_majordomo_staghelm : public BossAI
                     break;
                 case EVENT_BALEROC_DIED_3:
                     Talk(SAY_BALEROC_DIED_3);
-                    if (!me->IsEngaged())
+                    // The summoned boss has no database spawn to return on grid reload.
+                    if (IsHeroic() && !me->IsEngaged())
                         me->setActive(false);
                     break;
                 default:

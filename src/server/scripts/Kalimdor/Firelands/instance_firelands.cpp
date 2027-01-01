@@ -21,11 +21,25 @@
 #include "CreatureAI.h"
 #include "EventProcessor.h"
 #include "firelands.h"
+#include "GameObject.h"
 #include "InstanceScript.h"
 #include "Map.h"
+#include "Player.h"
+#include "TemporarySummon.h"
 
 namespace Firelands
 {
+enum Progression
+{
+    NPC_PORTAL_AT_ENTRANCE      = 54348,
+    NPC_PORTAL_AT_KEEP          = 54367,
+    GO_SULFURON_BRIDGE          = 209251,
+    GO_BRIDGE_BARRIER           = 209277,
+    GO_KEEP_FIREWALL            = 208873,
+    CINEMATIC_SULFURON_BRIDGE   = 197,
+    SPAWN_GROUP_SHANNOX         = 460
+};
+
 ObjectData const creatureData[] =
 {
     { BOSS_BETHTILAC,                           DATA_BETHTILAC                          },
@@ -59,10 +73,26 @@ DoorData const doorData[] =
 {
     { GO_LORD_RHYOLITH_BRIDGE,  DATA_LORD_RHYOLITH,         DOOR_TYPE_ROOM      },
     { GO_BETH_TILAC_DOOR,       DATA_BETHTILAC,             DOOR_TYPE_ROOM      },
-    { GO_BALEROC_FIREWALL,      DATA_BALEROC,               DOOR_TYPE_PASSAGE   },
     { GO_MAJORDOMO_FIREWALL,    DATA_MAJORDOMO_STAGHELM,    DOOR_TYPE_PASSAGE   },
     { GO_RAGNAROS_DOOR,         DATA_RAGNAROS,              DOOR_TYPE_ROOM      },
     { 0,                        0,                          DOOR_TYPE_ROOM      }, //END
+};
+
+DoorData const normalDoors[] =
+{
+    // All four passages must be satisfied, in any order.
+    { GO_BALEROC_FIREWALL, DATA_BETHTILAC,          DOOR_TYPE_PASSAGE },
+    { GO_BALEROC_FIREWALL, DATA_LORD_RHYOLITH,      DOOR_TYPE_PASSAGE },
+    { GO_BALEROC_FIREWALL, DATA_SHANNOX,            DOOR_TYPE_PASSAGE },
+    { GO_BALEROC_FIREWALL, DATA_ALYSRAZOR,          DOOR_TYPE_PASSAGE },
+    { GO_KEEP_FIREWALL,    DATA_MAJORDOMO_STAGHELM, DOOR_TYPE_PASSAGE },
+    { 0, 0, DOOR_TYPE_ROOM }
+};
+
+DoorData const heroicDoors[] =
+{
+    { GO_BALEROC_FIREWALL, DATA_BALEROC, DOOR_TYPE_PASSAGE },
+    { 0, 0, DOOR_TYPE_ROOM }
 };
 
 enum Spells
@@ -102,7 +132,10 @@ enum MajordomoStaghelmActions
 enum Events
 {
     EVENT_RESPAWN_MAJORDOMO_STAGHELM = 1,
-    EVENT_RESET_ALYSRAZOR_INTRO
+    EVENT_RESET_ALYSRAZOR_INTRO,
+    EVENT_COMPLETE_BRIDGE,
+    EVENT_RESTORE_BRIDGE,
+    EVENT_RESPAWN_SHANNOX
 };
 
 uint32 const AlysrazorWipeAuras[] =
@@ -148,6 +181,7 @@ class instance_firelands : public InstanceMapScript
                 SetBossNumber(EncounterCount);
                 LoadObjectData(creatureData, gameObjectData);
                 LoadDoorData(doorData);
+                LoadDoorData(map->IsHeroic() ? heroicDoors : normalDoors);
                 LoadBossBoundaries(boundaries);
             }
 
@@ -160,8 +194,100 @@ class instance_firelands : public InstanceMapScript
             void Load(char const* data) override
             {
                 InstanceScript::Load(data);
+                _bridgeOpen = !instance->IsHeroic() && GetBossState(DATA_BALEROC) == DONE;
+                if (_shannoxUnlocked && GetBossState(DATA_SHANNOX) != DONE)
+                    instance->SpawnGroupSpawn(SPAWN_GROUP_SHANNOX, true);
+
                 if (GetBossState(DATA_MAJORDOMO_STAGHELM) != DONE)
-                    instance->SummonCreature(BOSS_MAJORDOMO_STAGHELM, MajordomoStaghelmSpawnPosition);
+                    if (Creature* staghelm = instance->SummonCreature(BOSS_MAJORDOMO_STAGHELM, MajordomoStaghelmSpawnPosition))
+                    {
+                        // Restore the dead guards, including a partially cleared pack.
+                        if (_bridgeOpen && staghelm->IsAIEnabled())
+                        {
+                            std::vector<RespawnInfo const*> respawns;
+                            instance->GetRespawnInfo(respawns, SPAWN_TYPEMASK_CREATURE);
+                            for (RespawnInfo const* info : respawns)
+                                if (info->entry == NPC_DRUID_OF_THE_FLAME)
+                                    staghelm->AI()->DoAction(ACTION_DRUID_OF_THE_FLAME_DIED);
+                        }
+                    }
+            }
+
+            void WriteSaveDataMore(std::ostringstream& data) override
+            {
+                if (!instance->IsHeroic())
+                    data << _shannoxUnlocked;
+            }
+
+            void ReadSaveDataMore(std::istringstream& data) override
+            {
+                if (!instance->IsHeroic())
+                    data >> _shannoxUnlocked;
+            }
+
+            void OnPlayerEnter(Player* /*player*/) override
+            {
+                // The entrance packs are outside the active Shannox counter's grid.
+                if (!instance->IsHeroic() && !_shannoxUnlocked && GetBossState(DATA_SHANNOX) != DONE)
+                    instance->LoadGrid(47.87847f, -66.979164f);
+            }
+
+            bool CheckRequiredBosses(uint32 boss, Player const* player = nullptr) const override
+            {
+                if (instance->IsHeroic() || _SkipCheckRequiredBosses(player))
+                    return true;
+
+                switch (boss)
+                {
+                    case DATA_BALEROC:
+                        return GetBossState(DATA_BETHTILAC) == DONE && GetBossState(DATA_LORD_RHYOLITH) == DONE &&
+                            GetBossState(DATA_SHANNOX) == DONE && GetBossState(DATA_ALYSRAZOR) == DONE;
+                    case DATA_MAJORDOMO_STAGHELM:
+                        return GetBossState(DATA_BALEROC) == DONE;
+                    case DATA_RAGNAROS:
+                        return GetBossState(DATA_MAJORDOMO_STAGHELM) == DONE;
+                    default:
+                        return true;
+                }
+            }
+
+            void OnGameObjectCreate(GameObject* go) override
+            {
+                InstanceScript::OnGameObjectCreate(go);
+                if (instance->IsHeroic())
+                    return;
+
+                if (go->GetEntry() == GO_SULFURON_BRIDGE)
+                {
+                    _bridge = go->GetGUID();
+                    // UpdateModel needs an object that has finished entering the map.
+                    if (_bridgeOpen)
+                        _events.RescheduleEvent(EVENT_RESTORE_BRIDGE, 1ms);
+                }
+                else if (go->GetEntry() == GO_BRIDGE_BARRIER && go->GetSpawnId() == 200174)
+                {
+                    // The other four objects with this entry are unrelated perimeter walls.
+                    _bridgeBarrier = go->GetGUID();
+                    if (_bridgeOpen)
+                        go->SetGoState(GO_STATE_ACTIVE);
+                }
+            }
+
+            void OpenBridge()
+            {
+                _bridgeOpen = true;
+                if (GameObject* bridge = instance->GetGameObject(_bridge))
+                {
+                    // DestructibleModelData 118 uses state 2 for the *complete*
+                    // bridge. The default destroyed state disables its floor.
+                    bridge->SetDestructibleState(GO_DESTRUCTIBLE_DESTROYED);
+                    bridge->EnableCollision(true);
+                }
+                if (GameObject* barrier = instance->GetGameObject(_bridgeBarrier))
+                    barrier->SetGoState(GO_STATE_ACTIVE);
+                for (ObjectGuid guid : _portals)
+                    if (Creature* portal = instance->GetCreature(guid))
+                        portal->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
             }
 
             void OnCreatureCreate(Creature* creature) override
@@ -170,6 +296,22 @@ class instance_firelands : public InstanceMapScript
 
                 switch (creature->GetEntry())
                 {
+                    case BOSS_SHANNOX:
+                        if (!instance->IsHeroic() && !_shannoxUnlocked)
+                        {
+                            _shannoxUnlocked = true;
+                            SaveToDB();
+                        }
+                        break;
+                    case NPC_PORTAL_AT_ENTRANCE:
+                    case NPC_PORTAL_AT_KEEP:
+                        if (!instance->IsHeroic())
+                        {
+                            _portals[creature->GetEntry() == NPC_PORTAL_AT_KEEP] = creature->GetGUID();
+                            if (!_bridgeOpen)
+                                creature->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+                        }
+                        break;
                     case NPC_SMOULDERING_HATCHLING:
                         // Cannot directly start attacking here as the creature is not yet on map
                         creature->m_Events.AddEvent(new DelayedAttackStartEvent(creature), creature->m_Events.CalculateTime(500));
@@ -232,11 +374,34 @@ class instance_firelands : public InstanceMapScript
 
                 switch (type)
                 {
+                    case DATA_SHANNOX:
+                        if (!instance->IsHeroic())
+                        {
+                            if (state == FAIL)
+                            {
+                                // A dead hound otherwise keeps its two-hour trash respawn.
+                                instance->SpawnGroupDespawn(SPAWN_GROUP_SHANNOX, true);
+                                _events.RescheduleEvent(EVENT_RESPAWN_SHANNOX, 30s);
+                            }
+                            else if (state == DONE)
+                                instance->SetSpawnGroupInactive(SPAWN_GROUP_SHANNOX);
+                        }
+                        break;
                     case DATA_BALEROC:
                         if (state == DONE)
+                        {
+                            if (!instance->IsHeroic())
+                            {
+                                for (auto const& ref : instance->GetPlayers())
+                                    if (Player* player = ref.GetSource())
+                                        player->SendCinematicStart(CINEMATIC_SULFURON_BRIDGE);
+
+                                _events.ScheduleEvent(EVENT_COMPLETE_BRIDGE, 22s);
+                            }
                             if (Creature* majordomo = GetCreature(DATA_MAJORDOMO_STAGHELM))
                                 if (majordomo->IsAIEnabled())
                                     majordomo->AI()->DoAction(ACTION_BALEROC_DIED);
+                        }
                         break;
                     case DATA_MAJORDOMO_STAGHELM:
                         if (state == FAIL || state == DONE)
@@ -274,6 +439,13 @@ class instance_firelands : public InstanceMapScript
                 {
                     switch (eventId)
                     {
+                        case EVENT_RESPAWN_SHANNOX:
+                            instance->SpawnGroupSpawn(SPAWN_GROUP_SHANNOX, true);
+                            break;
+                        case EVENT_COMPLETE_BRIDGE:
+                        case EVENT_RESTORE_BRIDGE:
+                            OpenBridge();
+                            break;
                         case EVENT_RESPAWN_MAJORDOMO_STAGHELM:
                             instance->SummonCreature(BOSS_MAJORDOMO_STAGHELM, MajordomoStaghelmRespawnPosition);
                             break;
@@ -336,6 +508,11 @@ class instance_firelands : public InstanceMapScript
             }
 
         private:
+            bool _shannoxUnlocked = false;
+            bool _bridgeOpen = false;
+            ObjectGuid _bridge;
+            ObjectGuid _bridgeBarrier;
+            std::array<ObjectGuid, 2> _portals;
             bool _firstRagnarosSpawn;
             EventMap _events;
             GuidVector _splittingBlowGUIDs;

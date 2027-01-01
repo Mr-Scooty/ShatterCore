@@ -115,9 +115,6 @@ enum Events
     EVENT_SPEAR_LAND,
     EVENT_SIGNAL_RIPLIMB,
 
-    // Spiral Flame
-    EVENT_SPIRAL_FLAME_ERUPT,
-
     // Traps
     EVENT_CHECK_TRAP_TRIGGER,
 
@@ -141,7 +138,6 @@ enum Creatures
 {
     NPC_SPEAR_OF_SHANNOX        = 53752,  // Invisible trigger for spear mechanics
     NPC_SPEAR_OF_SHANNOX_VISUAL = 54112,  // Visible spear model on ground
-    NPC_SPIRAL_FLAME            = 54276,
     NPC_IMMOLATION_TRAP         = 53724,
     NPC_CRYSTAL_PRISON_TRAP     = 53713,
     NPC_CRYSTAL_PRISON          = 53819,  // The actual prison that encases players and dogs
@@ -174,7 +170,7 @@ enum Misc
     ERUPTION_STEP_DELAY         = 500,      // additional delay per step outward
 
     MAGMA_RUPTURE_FIRST         = 15000,
-    MAGMA_RUPTURE_REPEAT        = 30000,
+    MAGMA_RUPTURE_REPEAT        = 15000,
 
     IMMOLATION_TRAP_TIMER       = 10000,
     CRYSTAL_PRISON_TRAP_TIMER   = 25000,
@@ -217,25 +213,27 @@ inline uint32 FaceRageBreakThreshold(Creature const* rageface)
     return rageface->GetMap()->Is25ManRaid() ? 45000 : 30000;
 }
 
-// Spawns the radiating molten eruption pattern used by both the Hurl Spear impact
-// and Magma Rupture. Lines of Spiral Flames erupt outward from the owner.
-void SpawnEruptionCascade(Unit* owner)
+// The spear can already be gone when the outer rings erupt. Keep the
+// missiles on Shannox and retain the original impact point for each wave.
+void SpawnEruptionCascade(Creature* shannox, Position const& origin)
 {
     float baseAngle = frand(0.0f, 2.0f * static_cast<float>(M_PI));
-    for (uint8 line = 0; line < ERUPTION_LINES; ++line)
+    for (uint8 step = 1; step <= ERUPTION_STEPS; ++step)
     {
-        float angle = baseAngle + line * (2.0f * static_cast<float>(M_PI) / static_cast<float>(ERUPTION_LINES));
-        for (uint8 step = 1; step <= ERUPTION_STEPS; ++step)
+        shannox->m_Events.AddEventAtOffset([shannox, origin, baseAngle, step]()
         {
-            float dist = static_cast<float>(step * ERUPTION_STEP_DISTANCE);
-            float x = owner->GetPositionX() + dist * std::cos(angle);
-            float y = owner->GetPositionY() + dist * std::sin(angle);
-            float z = owner->GetPositionZ();
-            uint32 eruptDelay = ERUPTION_TELEGRAPH + step * ERUPTION_STEP_DELAY;
-            if (TempSummon* flame = owner->SummonCreature(NPC_SPIRAL_FLAME, x, y, z, 0.0f, TEMPSUMMON_TIMED_DESPAWN, eruptDelay + 4000))
-                if (flame->IsAIEnabled())
-                    flame->AI()->SetData(0, eruptDelay);
-        }
+            if (!shannox->IsAlive() || !shannox->IsInCombat())
+                return;
+
+            for (uint8 line = 0; line < ERUPTION_LINES; ++line)
+            {
+                float angle = baseAngle + line * (2.0f * static_cast<float>(M_PI) / float(ERUPTION_LINES));
+                float dist = float(step * ERUPTION_STEP_DISTANCE);
+                Position dest = { origin.GetPositionX() + dist * std::cos(angle), origin.GetPositionY() + dist * std::sin(angle), origin.GetPositionZ() };
+                shannox->UpdateGroundPositionZ(dest.m_positionX, dest.m_positionY, dest.m_positionZ);
+                shannox->CastSpell(dest, SPELL_MAGMA_RUPTURE_VISUAL, true);
+            }
+        }, Milliseconds(ERUPTION_TELEGRAPH + step * ERUPTION_STEP_DELAY));
     }
 }
 
@@ -413,7 +411,7 @@ class boss_shannox : public CreatureScript
                             break;
                         case EVENT_MAGMA_RUPTURE:
                             me->CastSpell(me->GetPosition(), SPELL_MAGMA_RUPTURE_CAST, false);
-                            SpawnEruptionCascade(me);
+                            SpawnEruptionCascade(me, me->GetPosition());
                             events.ScheduleEvent(EVENT_MAGMA_RUPTURE, MAGMA_RUPTURE_REPEAT);
                             break;
                         case EVENT_BERSERK:
@@ -1188,71 +1186,18 @@ class npc_spear_of_shannox : public CreatureScript
                 // Impact damage around the landing point (Shannox is the caster so
                 // the hit is attributed and scaled correctly)
                 if (Creature* shannox = ObjectAccessor::GetCreature(*me, _shannoxGUID))
+                {
                     shannox->CastSpell(me->GetPosition(), SPELL_HURL_SPEAR, true);
+                    SpawnEruptionCascade(shannox, me->GetPosition());
+                }
 
-                // Raid-wide fire damage
                 DoCastAOE(SPELL_MAGMA_FLARE);
-
-                // Radiating molten eruptions
-                SpawnEruptionCascade(me);
             }
         };
 
         CreatureAI* GetAI(Creature* creature) const override
         {
             return GetFirelandsAI<npc_spear_of_shannoxAI>(creature);
-        }
-};
-
-// 54276 - Spiral Flame
-class npc_spiral_flame : public CreatureScript
-{
-    public:
-        npc_spiral_flame() : CreatureScript("npc_spiral_flame") { }
-
-        struct npc_spiral_flameAI : public ScriptedAI
-        {
-            npc_spiral_flameAI(Creature* creature) : ScriptedAI(creature)
-            {
-                me->SetReactState(REACT_PASSIVE);
-                me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_NON_ATTACKABLE);
-            }
-
-            void Reset() override
-            {
-                _events.Reset();
-            }
-
-            void SetData(uint32 /*type*/, uint32 eruptDelay) override
-            {
-                _events.ScheduleEvent(EVENT_SPIRAL_FLAME_ERUPT, eruptDelay);
-            }
-
-            void UpdateAI(uint32 diff) override
-            {
-                _events.Update(diff);
-
-                while (uint32 eventId = _events.ExecuteEvent())
-                {
-                    switch (eventId)
-                    {
-                        case EVENT_SPIRAL_FLAME_ERUPT:
-                            // Eruption missile - triggers the (difficulty chained) damage on impact
-                            me->CastSpell(me->GetPosition(), SPELL_MAGMA_RUPTURE_VISUAL, true);
-                            break;
-                        default:
-                            break;
-                    }
-                }
-            }
-
-        private:
-            EventMap _events;
-        };
-
-        CreatureAI* GetAI(Creature* creature) const override
-        {
-            return GetFirelandsAI<npc_spiral_flameAI>(creature);
         }
 };
 
@@ -1552,7 +1497,6 @@ void AddSC_boss_shannox()
     new npc_riplimb();
     new npc_rageface();
     new npc_spear_of_shannox();
-    new npc_spiral_flame();
     new npc_immolation_trap();
     new npc_crystal_prison_trap();
     new npc_crystal_prison();
