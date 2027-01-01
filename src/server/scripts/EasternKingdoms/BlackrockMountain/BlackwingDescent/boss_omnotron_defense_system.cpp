@@ -239,6 +239,8 @@ struct boss_omnotron_defense_system : public BossAI
             return;
 
         _Reset();
+        _golemGuidVector.clear();
+        _nextGolemGUID.Clear();
         me->SummonCreatureGroup(SUMMON_GROUP_GOLEMS);
         events.ScheduleEvent(EVENT_LINK_GOLEM_HEALTH, 5s);
         events.ScheduleEvent(EVENT_POWER_UP_FIRST_GOLEM, 10s);
@@ -368,6 +370,9 @@ struct boss_omnotron_defense_system : public BossAI
                             golem->CastSpell(golem, SPELL_SHARED_HEALTH, true);
                     break;
                 case EVENT_POWER_UP_FIRST_GOLEM:
+                    if (_golemGuidVector.empty())
+                        break;
+
                     // Randomize our golem order for each encounter
                     Trinity::Containers::RandomShuffle(_golemGuidVector);
                     SelectNextGolemGUID();

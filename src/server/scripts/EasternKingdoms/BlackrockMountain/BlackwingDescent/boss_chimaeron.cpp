@@ -33,6 +33,7 @@ namespace BlackwingDescent::Chimaeron
 enum Spells
 {
     // Chimaeron
+    SPELL_BERSERK                   = 26662,
     SPELL_CAUSTIC_SLIME_TARGETING   = 82871,
     SPELL_BREAK                     = 82881,
     SPELL_MASSACRE                  = 82848,
@@ -129,20 +130,15 @@ Position const LordVictorNefariusSummonPosition = { -113.8229f, 45.86111f, 80.36
 
 struct boss_chimaeron : public BossAI
 {
-    boss_chimaeron(Creature* creature) : BossAI(creature, DATA_CHIMAERON),  _isInFeud(false)
-    {
-        Initialize();
-    }
-
-    void Initialize()
-    {
-        me->SetReactState(REACT_PASSIVE);
-        _knockOutChance = 40;
-    }
+    boss_chimaeron(Creature* creature) : BossAI(creature, DATA_CHIMAERON) { }
 
     void Reset() override
     {
         _Reset();
+        me->SetReactState(REACT_PASSIVE);
+        _knockOutChance = 40;
+        _killedPlayerCount = 0;
+        _isInFeud = false;
         events.SetPhase(PHASE_ASLEEP);
     }
 
@@ -154,6 +150,12 @@ struct boss_chimaeron : public BossAI
         me->SetReactState(REACT_AGGRESSIVE);
         events.SetPhase(PHASE_1);
         events.ScheduleEvent(EVENT_CAUSTIC_SLIME, 5s, 0, PHASE_1);
+        if (!IsHeroic())
+        {
+            events.ScheduleEvent(EVENT_CAUSTIC_SLIME, 10s, 0, PHASE_1);
+            // Feud is a long channel. Berserk must still fire on the pull timer.
+            scheduler.ClearValidator().Schedule(7min + 30s, [this](TaskContext) { DoCastSelf(SPELL_BERSERK, true); });
+        }
         events.ScheduleEvent(EVENT_BREAK, 5s, 0, PHASE_1);
         events.ScheduleEvent(EVENT_DOUBLE_ATTACK, 5s, 0, PHASE_1);
         events.ScheduleEvent(EVENT_MASSACRE, 26s, 0, PHASE_1);
@@ -318,6 +320,7 @@ struct boss_chimaeron : public BossAI
         if (!UpdateVictim() && !events.IsInPhase(PHASE_ASLEEP) && !_isInFeud)
             return;
 
+        scheduler.Update(diff);
         events.Update(diff);
 
         if (me->HasUnitState(UNIT_STATE_CASTING) && !_isInFeud)
@@ -330,7 +333,8 @@ struct boss_chimaeron : public BossAI
                 case EVENT_CAUSTIC_SLIME:
                     if (SelectTarget(SELECT_TARGET_RANDOM, 0, NonTankTargetSelector(me)))
                         DoCastAOE(SPELL_CAUSTIC_SLIME_TARGETING, true);
-                    events.Repeat(5s);
+                    if (IsHeroic())
+                        events.Repeat(5s);
                     break;
                 case EVENT_BREAK:
                     DoCastVictim(SPELL_BREAK);
@@ -342,6 +346,9 @@ struct boss_chimaeron : public BossAI
                     DoCastAOE(SPELL_MASSACRE);
                     events.Repeat(30s);
                     events.RescheduleEvent(EVENT_CAUSTIC_SLIME, 19s, 0, PHASE_1);
+                    // Patch 4.2 limits normal difficulty to two volleys per Massacre cycle.
+                    if (!IsHeroic())
+                        events.ScheduleEvent(EVENT_CAUSTIC_SLIME, 24s, 0, PHASE_1);
                     events.RescheduleEvent(EVENT_BREAK, 11s, 0, PHASE_1);
                     events.RescheduleEvent(EVENT_DOUBLE_ATTACK, 11s, 0, PHASE_1);
                     break;

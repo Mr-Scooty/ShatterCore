@@ -34,6 +34,7 @@ namespace BlackwingDescent::Magmaw
 enum Spells
 {
     // Magmaw
+    SPELL_BERSERK                               = 26662,
     SPELL_RIDE_VEHICLE                          = 77901,
     SPELL_BIRTH                                 = 26586,
     SPELL_MAGMA_SPIT_TARGETING                  = 95280,
@@ -247,6 +248,8 @@ struct boss_magmaw : public BossAI
 
         if (IsHeroic())
             DoSummon(NPC_NEFARIAN_MAGMAW, NefarianIntroSummonPos, 0, TEMPSUMMON_MANUAL_DESPAWN);
+        else
+            scheduler.ClearValidator().Schedule(10min, [this](TaskContext) { DoCastSelf(SPELL_BERSERK, true); });
     }
 
     void PassengerBoarded(Unit* passenger, int8 seatId, bool apply) override
@@ -435,6 +438,7 @@ struct boss_magmaw : public BossAI
         if (!UpdateVictim() && !events.IsInPhase(PHASE_OUT_OF_COMBAT))
             return;
 
+        scheduler.Update(diff);
         events.Update(diff);
 
         if (me->HasUnitState(UNIT_STATE_CASTING) && !events.IsInPhase(PHASE_IMPALED))
