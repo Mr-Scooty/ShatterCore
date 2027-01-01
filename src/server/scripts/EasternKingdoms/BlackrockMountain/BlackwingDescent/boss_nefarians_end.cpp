@@ -431,13 +431,7 @@ struct boss_nefarians_end : public BossAI
             if (onyxia->IsAlive())
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, onyxia);
 
-        for (ObjectGuid summon : summons)
-        {
-            if (Creature* creature = instance->instance->GetCreature(summon))
-                if (creature->GetEntry() == NPC_CHROMATIC_PROTOTYPE && creature->IsAlive())
-                    instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, creature);
-        }
-
+        DisengagePrototypes();
         summons.DespawnAll();
         instance->SetBossState(DATA_NEFARIANS_END, FAIL);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_EXPLOSIVE_CINDERS);
@@ -453,6 +447,7 @@ struct boss_nefarians_end : public BossAI
 
     void JustDied(Unit* /*killer*/) override
     {
+        DisengagePrototypes();
         _JustDied();
         Talk(SAY_DEATH);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
@@ -736,6 +731,8 @@ struct boss_nefarians_end : public BossAI
                     Talk(SAY_ONYXIA_DIED);
                     events.SetPhase(PHASE_TWO);
                     events.ScheduleEvent(EVENT_MOVE_TO_CENTER, 2s, 0, PHASE_TWO);
+                    if (IsHeroic())
+                        events.ScheduleEvent(EVENT_EXPLOSIVE_CINDERS, 10s + 500ms, 0, PHASE_TWO);
                     break;
                 case EVENT_MOVE_TO_CENTER:
                     me->GetMotionMaster()->MovePoint(POINT_ELEVATOR_CENTER, NefarianElevatorCenterPosition);
@@ -750,9 +747,6 @@ struct boss_nefarians_end : public BossAI
                     events.ScheduleEvent(EVENT_SAY_PHASE_TWO, 4s + 800ms, 0, PHASE_TWO);
                     events.ScheduleEvent(EVENT_ENTER_PHASE_THREE, 2min + 30s, 0, PHASE_TWO);
                     events.ScheduleEvent(EVENT_SHADOWFLAME_BARRAGE, 2s + 500ms, 0, PHASE_TWO);
-
-                    if (IsHeroic())
-                        events.ScheduleEvent(EVENT_EXPLOSIVE_CINDERS, 2s, 0, PHASE_TWO);
                     break;
                 case EVENT_SUMMON_CHROMATIC_PROTOTYPES:
                     for (uint8 i = 0; i < MaxChromaticPrototypes; i++)
@@ -892,6 +886,14 @@ private:
         }
     }
 
+    void DisengagePrototypes()
+    {
+        for (ObjectGuid guid : summons)
+            if (Creature* creature = instance->instance->GetCreature(guid))
+                if (creature->GetEntry() == NPC_CHROMATIC_PROTOTYPE && creature->IsAlive())
+                    instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, creature);
+    }
+
     void EnterPhaseThree()
     {
         if (events.IsInPhase(PHASE_THREE))
@@ -902,6 +904,11 @@ private:
         events.ScheduleEvent(EVENT_PREPARE_LANDING, 15s + 500ms, 0, PHASE_THREE);
         if (GameObject* elevator = GetElevator())
             elevator->SetGoState(GOState(GO_STATE_TRANSPORT_ACTIVE + AsUnderlyingType(TRANSPORT_STOP_FRAME_RAISED)));
+
+        // On heroic the first kill raises the platform. Surviving prototypes
+        // keep casting Blast Nova until the raid finishes them off.
+        if (IsHeroic())
+            return;
 
         for (ObjectGuid guid : summons)
         {
