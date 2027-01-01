@@ -361,9 +361,6 @@ class instance_firelands : public InstanceMapScript
                     case BOSS_BALEROC:
                     case BOSS_MAJORDOMO_STAGHELM:
                         // The Runestaff requires this aura on the corpse itself.
-                        if (instance->IsHeroic())
-                            break;
-
                         for (auto const& ref : instance->GetPlayers())
                         {
                             Player* player = ref.GetSource();

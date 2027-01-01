@@ -68,6 +68,7 @@ enum Spells
     SPELL_RAGE_OF_RAGNAROS                      = 101110,
     SPELL_RAGE_OF_RAGNAROS_WARNING              = 101109,
     SPELL_HEART_OF_RAGNAROS_VISUAL              = 101127,
+    SPELL_HEART_OF_RAGNAROS                     = 101125,
     SPELL_RAGNAROS_KILL_CREDIT                  = 102237, // Serverside Spell
     SPELL_SUMMON_CHEST                          = 101095,
     SPELL_DEATH                                 = 99430,
@@ -1017,10 +1018,11 @@ private:
             // reaches the players - grant the criteria (BE_SPELL_TARGET 101091) directly instead
             if (sonsAlive >= 3)
                 instance->DoUpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_BE_SPELL_TARGET, SPELL_ACHIEVEMENT_CHECK, 0, me);
-            DoCastAOE(SPELL_AWARD_REPUTATION_BOSS_KILL);
 
             if (!IsHeroic())
             {
+                // Heroic kills receive reputation through the corpse.
+                DoCastAOE(SPELL_AWARD_REPUTATION_BOSS_KILL);
                 Talk(SAY_DEFEATED);
                 DoCastSelf(SPELL_SUMMON_CHEST);
                 DoCastSelf(SPELL_DEATH);
@@ -1029,6 +1031,12 @@ private:
             else
             {
                 Talk(SAY_DEATH);
+                // Heroic has no Rage of Ragnaros. Award the Heart directly.
+                for (auto const& ref : me->GetMap()->GetPlayers())
+                    if (Player* player = ref.GetSource())
+                        if (GetHeartOfFlameProgress(player) == HeartOfFlameProgress::ReadyForRagnaros)
+                            player->CastSpell(player, SPELL_HEART_OF_RAGNAROS, true);
+
                 for (ObjectGuid const& guid : _archdruidGUIDs)
                     if (Creature* archdruid = ObjectAccessor::GetCreature(*me, guid))
                         if (CreatureAI* ai = archdruid->AI())
