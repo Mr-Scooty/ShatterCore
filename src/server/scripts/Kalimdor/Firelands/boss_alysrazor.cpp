@@ -19,6 +19,7 @@
 #include "CellImpl.h"
 #include "DBCStores.h"
 #include "firelands.h"
+#include "GameObject.h"
 #include "GridNotifiersImpl.h"
 #include "InstanceScript.h"
 #include "Map.h"
@@ -737,11 +738,13 @@ enum EncounterSpells
     SPELL_IGNITION                      = 99919,
 
     // Heroic
-    SPELL_CATACLYSM                     = 100761,  // 5s cast, SEND_EVENT; raid damage script-driven
+    SPELL_CATACLYSM                     = 100761,  // Send Event on cast completion
     SPELL_HERALD_RITUAL                 = 99199,   // Ritual of the Flame channel visual
     SPELL_EXPLOSIVE_SUICIDE             = 91738,   // Herald dies after Cataclysm
     SPELL_METEOR_CALL                   = 99564,   // cosmetic fire portal
     SPELL_METEORIC_IMPACT               = 99558,
+    SPELL_ROLLING_METEOR                = 99215,
+    SPELL_METEOR_COVER                  = 100055,
 
     // Intro (Majordomo Staghelm 54015)
     SPELL_STAGHELM_TRANSFORM            = 100565   // "Fandral Transform" cat exit
@@ -788,7 +791,6 @@ enum EncounterEvents
     EVENT_LAVA_WORMS,
     EVENT_FLIGHT_HAZARD,
     EVENT_SUMMON_HERALD,
-    EVENT_METEOR,
     EVENT_FIRESTORM,
     EVENT_RESUME_FLIGHT,
     EVENT_STAGE_TWO,
@@ -825,15 +827,12 @@ enum EncounterPoints
     POINT_EGG_LAND,
     POINT_BROODMOTHER_PERCH,
     POINT_CLAWSHAPER_LAND,
-    POINT_METEOR_LAND,
     POINT_METEOR_ROLL_END
 };
 
 enum EncounterData
 {
-    // AI-level data (achievement + stage 3 channel bookkeeping)
-    DATA_BARREL_ROLL        = 1,
-    DATA_IGNITION_CHANNELS  = 2
+    DATA_BARREL_ROLL = 1
 };
 
 enum EncounterActions
@@ -882,8 +881,8 @@ uint8 const MAX_INITIATE_WAVES          = 6;
 struct boss_alysrazor : public BossAI
 {
     boss_alysrazor(Creature* creature) : BossAI(creature, DATA_ALYSRAZOR),
-        _moltenPower(IsHeroic() ? POWER_ENERGY : POWER_MANA), _cycleCount(0), _initiateWave(0), _moltCount(0), _firestormCount(0),
-        _ignitionChannels(0), _barrelRoll(true), _ignited(false)
+        _cycleCount(0), _initiateWave(0), _moltCount(0), _firestormCount(0),
+        _barrelRoll(true), _ignited(false)
     {
         me->setActive(true);
     }
@@ -893,9 +892,9 @@ struct boss_alysrazor : public BossAI
         BossAI::InitializeAI();
         // Spark, Ignition, Ignited and Zero Power all use power index 0
         // (mana) in 15595. Rogue energy would regenerate 10 per second.
-        me->SetPowerType(_moltenPower);
-        me->SetMaxPower(_moltenPower, MAX_FIRE_ENERGY);
-        me->SetPower(_moltenPower, MAX_FIRE_ENERGY);
+        me->SetPowerType(POWER_MANA);
+        me->SetMaxPower(POWER_MANA, MAX_FIRE_ENERGY);
+        me->SetPower(POWER_MANA, MAX_FIRE_ENERGY);
     }
 
     void Reset() override
@@ -905,12 +904,11 @@ struct boss_alysrazor : public BossAI
         _initiateWave = 0;
         _moltCount = 0;
         _firestormCount = 0;
-        _ignitionChannels = 0;
         _barrelRoll = true;
         _ignited = false;
         me->SetReactState(REACT_PASSIVE);
         SetFlying(true);
-        me->SetPower(_moltenPower, MAX_FIRE_ENERGY);
+        me->SetPower(POWER_MANA, MAX_FIRE_ENERGY);
     }
 
     void IsSummonedBy(Unit* /*summoner*/) override
@@ -932,7 +930,7 @@ struct boss_alysrazor : public BossAI
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
 
         // Energy/power setup + pull cosmetics (sniffed engage volley)
-        me->SetPower(_moltenPower, MAX_FIRE_ENERGY);
+        me->SetPower(POWER_MANA, MAX_FIRE_ENERGY);
         DoCastSelf(SPELL_ZERO_POWER_ZERO_REGEN, true);
         DoCastSelf(SPELL_ENERGY_FULL, true);
         DoCastSelf(SPELL_FIRE_HAWK_SMOKE, true);
@@ -951,6 +949,7 @@ struct boss_alysrazor : public BossAI
         Talk(SAY_DEATH);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         DespawnMoltenFeathers();
+        ClearMeteors();
     }
 
     void KilledUnit(Unit* victim) override
@@ -963,6 +962,7 @@ struct boss_alysrazor : public BossAI
     {
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         DespawnMoltenFeathers();
+        ClearMeteors();
         summons.DespawnAll();
         // Alysrazor is an intro summon. _DespawnAtEvade returns before marking
         // temporary summons failed, so the terrace would never reset.
@@ -988,21 +988,8 @@ struct boss_alysrazor : public BossAI
         {
             case DATA_BARREL_ROLL:
                 return _barrelRoll ? 1 : 0;
-            case DATA_IGNITION_CHANNELS:
-                return _ignitionChannels;
             default:
                 return 0;
-        }
-    }
-
-    void SetData(uint32 type, uint32 value) override
-    {
-        if (type == DATA_IGNITION_CHANNELS)
-        {
-            if (value)
-                ++_ignitionChannels;
-            else if (_ignitionChannels > 0)
-                --_ignitionChannels;
         }
     }
 
@@ -1104,13 +1091,13 @@ private:
                 break;
             case EVENT_BROODMOTHERS:
                 SummonBroodmothers();
-                if (IsHeroic())
-                    events.ScheduleEvent(EVENT_BROODMOTHERS, 50s, 0, PHASE_FLIGHT);
+                if (IsHeroic() && ++_broodWaves < 3)
+                    events.ScheduleEvent(EVENT_BROODMOTHERS, 83s, 0, PHASE_FLIGHT);
                 break;
             case EVENT_LAVA_WORMS:
                 SummonLavaWorms();
-                if (IsHeroic() || ++_wormWaves < 2)
-                    events.ScheduleEvent(EVENT_LAVA_WORMS, 60s, 0, PHASE_FLIGHT);
+                if (++_wormWaves < (IsHeroic() ? 3 : 2))
+                    events.ScheduleEvent(EVENT_LAVA_WORMS, IsHeroic() ? 83s : 60s, 0, PHASE_FLIGHT);
                 break;
             case EVENT_FLIGHT_HAZARD:
                 SpawnFlightHazard();
@@ -1119,10 +1106,8 @@ private:
             case EVENT_SUMMON_HERALD:
                 // One Herald per Cataclysm: ritual -> 5s cast -> suicide [sniff]
                 SummonHerald();
-                events.ScheduleEvent(EVENT_SUMMON_HERALD, 31s, 0, PHASE_FLIGHT);
-                break;
-            case EVENT_METEOR:
-                SummonMeteor();
+                if (++_heraldWaves % 2 != 0 && _heraldWaves < 5)
+                    events.ScheduleEvent(EVENT_SUMMON_HERALD, 31s, 0, PHASE_FLIGHT);
                 break;
             case EVENT_FIRESTORM:
                 Talk(SAY_FIRESTORM);
@@ -1132,11 +1117,13 @@ private:
                 events.ScheduleEvent(EVENT_RESUME_FLIGHT, 11s, 0, PHASE_FLIGHT);
                 if (_firestormCount % 2 != 0) // two per flight stage [DBM]
                 {
-                    events.ScheduleEvent(EVENT_METEOR, 73s, 0, PHASE_FLIGHT);
                     events.ScheduleEvent(EVENT_FIRESTORM, 83s, 0, PHASE_FLIGHT);
                 }
                 break;
             case EVENT_RESUME_FLIGHT:
+                ClearMeteors();
+                // DBM 4.3.4 records one final Cataclysm after the second storm.
+                events.ScheduleEvent(EVENT_SUMMON_HERALD, 9s, 0, PHASE_FLIGHT);
                 StartFlightLoop();
                 break;
             case EVENT_STAGE_TWO:
@@ -1183,7 +1170,9 @@ private:
         _moltCount = 0;
         _firestormCount = 0;
         _wormWaves = 0;
-        me->SetPower(_moltenPower, MAX_FIRE_ENERGY);
+        _broodWaves = 0;
+        _heraldWaves = 0;
+        me->SetPower(POWER_MANA, MAX_FIRE_ENERGY);
 
         if (firstCycle)
         {
@@ -1199,7 +1188,7 @@ private:
             events.ScheduleEvent(EVENT_MOLTING, 16s, 0, PHASE_FLIGHT);
         events.ScheduleEvent(EVENT_INITIATE_WAVE, firstCycle ? 27s : 13500ms, 0, PHASE_FLIGHT);
         events.ScheduleEvent(EVENT_FLIGHT_HAZARD, firstCycle ? 33s : 5s, 0, PHASE_FLIGHT);
-        events.ScheduleEvent(EVENT_LAVA_WORMS, 43s, 0, PHASE_FLIGHT);
+        events.ScheduleEvent(EVENT_LAVA_WORMS, IsHeroic() && !firstCycle ? 23s : 43s, 0, PHASE_FLIGHT);
 
         // Broodmothers drop eggs ~10s before the DBM hatch bars
         if (IsHeroic())
@@ -1209,8 +1198,7 @@ private:
 
         if (IsHeroic())
         {
-            events.ScheduleEvent(EVENT_SUMMON_HERALD, firstCycle ? 20s : 10s, 0, PHASE_FLIGHT);
-            events.ScheduleEvent(EVENT_METEOR, firstCycle ? 84s : 60s, 0, PHASE_FLIGHT);
+            events.ScheduleEvent(EVENT_SUMMON_HERALD, firstCycle ? 31s : 17s, 0, PHASE_FLIGHT);
             events.ScheduleEvent(EVENT_FIRESTORM, firstCycle ? 94s : 70s, 0, PHASE_FLIGHT);
             events.ScheduleEvent(EVENT_STAGE_TWO, firstCycle ? 243s : 225s, 0, PHASE_FLIGHT);
         }
@@ -1290,7 +1278,20 @@ private:
     void SummonBroodmothers();
     void SummonLavaWorms();
     void SummonHerald();
-    void SummonMeteor();
+
+    void ClearMeteors()
+    {
+        if (!IsHeroic())
+            return;
+
+        summons.DespawnEntry(NPC_METEOR_CALLER);
+        summons.DespawnEntry(NPC_MOLTEN_METEOR);
+        summons.DespawnEntry(NPC_MOLTEN_METEOR_COVER);
+        std::list<GameObject*> boulders;
+        me->GetGameObjectListWithEntryInGrid(boulders, GO_MOLTEN_METEOR, 180.0f);
+        for (GameObject* boulder : boulders)
+            boulder->Delete();
+    }
 
     // ----- Stage transitions --------------------------------------------
     void BeginStageTwo()
@@ -1302,6 +1303,7 @@ private:
         me->GetMotionMaster()->Clear();
         me->GetMotionMaster()->MovePoint(0, VortexHoverPos, false);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WINGS_OF_FLAME);
+        ClearMeteors();
         summons.DespawnEntry(NPC_HERALD_OF_THE_BURNING_END);
         SummonTornadoField();
         events.ScheduleEvent(EVENT_STAGE_THREE, 33500ms, 0, PHASE_TORNADO);
@@ -1323,11 +1325,10 @@ private:
         SetFlying(false);
         Talk(SAY_BURNOUT);
         Talk(EMOTE_BURNOUT);
-        me->SetPower(_moltenPower, 0);
+        me->SetPower(POWER_MANA, 0);
         _ignited = false;
         DoCastSelf(SPELL_BURNOUT);
-        if (!IsHeroic())
-            DoCastSelf(SPELL_SPARK, true);
+        DoCastSelf(SPELL_SPARK, true);
         SummonClawshapers();
         events.ScheduleEvent(EVENT_ENERGY_TICK, 1s);
     }
@@ -1336,21 +1337,14 @@ private:
 
     void HandleEnergyTick()
     {
-        // Normal Spark, Ignition and Ignited provide the regeneration.
-        // Preserve the existing heroic fallback when no one is channeling.
-        if (IsHeroic() && events.IsInPhase(PHASE_BURNOUT) && _ignitionChannels == 0 && (++_energyTickParity % 2) == 0)
-            me->SetPower(_moltenPower, std::min<int32>(me->GetPower(_moltenPower) + 1, MAX_FIRE_ENERGY));
-
-        if (!_ignited && me->GetPower(_moltenPower) >= IGNITED_ENERGY)
+        // Spark, Ignition and Ignited regenerate mana through their native effects.
+        if (!_ignited && me->GetPower(POWER_MANA) >= IGNITED_ENERGY)
         {
             _ignited = true;
             me->RemoveAurasDueToSpell(SPELL_BURNOUT);
-            if (!IsHeroic())
-            {
-                me->RemoveAurasDueToSpell(SPELL_SPARK);
-                me->RemoveAurasDueToSpell(SPELL_IGNITION);
-                summons.DespawnEntry(NPC_BLAZING_TALON_CLAWSHAPER);
-            }
+            me->RemoveAurasDueToSpell(SPELL_SPARK);
+            me->RemoveAurasDueToSpell(SPELL_IGNITION);
+            summons.DespawnEntry(NPC_BLAZING_TALON_CLAWSHAPER);
             DoCastSelf(SPELL_IGNITED);
             Talk(EMOTE_IGNITED);
             events.SetPhase(PHASE_REIGNITED);
@@ -1358,7 +1352,7 @@ private:
             events.ScheduleEvent(EVENT_BLAZING_CLAW, 2s, 0, PHASE_REIGNITED);
         }
 
-        if (me->GetPower(_moltenPower) >= MAX_FIRE_ENERGY)
+        if (me->GetPower(POWER_MANA) >= MAX_FIRE_ENERGY)
         {
             BeginFullPower();
             return;
@@ -1384,17 +1378,14 @@ private:
         ScheduleStageOne(false);
     }
 
-    Powers const _moltenPower;
     uint8 _wormWaves = 0;
     uint8 _cycleCount;
     uint8 _initiateWave;
     uint8 _moltCount;
     uint8 _firestormCount;
-    uint8 _broodmotherSide = 0;
-    uint8 _wormSetIndex = 0;
+    uint8 _broodWaves = 0;
+    uint8 _heraldWaves = 0;
     uint32 _hazardCounter = 0;
-    uint32 _energyTickParity = 0;
-    int32 _ignitionChannels;
     bool _barrelRoll;
     bool _ignited;
 };
@@ -1574,39 +1565,19 @@ void boss_alysrazor::SummonInitiateWave(uint8 side)
 
 void boss_alysrazor::SummonBroodmothers()
 {
-    if (!IsHeroic() || Is25ManRaid())
-    {
-        me->SummonCreature(NPC_BLAZING_BROODMOTHER_1, BroodmotherLiftoffPos[0]);
-        me->SummonCreature(NPC_BLAZING_BROODMOTHER_2, BroodmotherLiftoffPos[1]);
-    }
-    else
-    {
-        // 10-player: one side per delivery, alternating
-        uint8 side = _broodmotherSide++ % 2;
-        me->SummonCreature(side == 0 ? NPC_BLAZING_BROODMOTHER_1 : NPC_BLAZING_BROODMOTHER_2, BroodmotherLiftoffPos[side]);
-    }
+    me->SummonCreature(NPC_BLAZING_BROODMOTHER_1, BroodmotherLiftoffPos[0]);
+    me->SummonCreature(NPC_BLAZING_BROODMOTHER_2, BroodmotherLiftoffPos[1]);
 }
 
 void boss_alysrazor::SummonLavaWorms()
 {
-    uint8 count = !IsHeroic() || Is25ManRaid() ? 4 : 2;
-    uint8 first = _wormSetIndex++ % 4;
-    for (uint8 i = 0; i < count; ++i)
-        me->SummonCreature(NPC_PLUMP_LAVA_WORM, LavaWormPositions[(first + i) % 4]);
+    for (Position const& pos : LavaWormPositions)
+        me->SummonCreature(NPC_PLUMP_LAVA_WORM, pos);
 }
 
 void boss_alysrazor::SummonHerald()
 {
     me->SummonCreature(NPC_HERALD_OF_THE_BURNING_END, HeraldSpawnPos);
-}
-
-void boss_alysrazor::SummonMeteor()
-{
-    Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 60.0f, true);
-    if (!target)
-        target = SelectTarget(SELECT_TARGET_RANDOM, 0, 0.0f, true);
-    if (target)
-        me->SummonCreature(NPC_METEOR_CALLER, target->GetPositionX(), target->GetPositionY(), target->GetPositionZ(), 0.0f, TEMPSUMMON_TIMED_DESPAWN, 15000);
 }
 
 void boss_alysrazor::SummonTornadoField()
@@ -1632,7 +1603,7 @@ void boss_alysrazor::SummonTornadoField()
 
 void boss_alysrazor::SummonClawshapers()
 {
-    uint8 count = IsHeroic() && Is25ManRaid() ? 4 : 2;
+    uint8 constexpr count = 2;
     for (uint8 i = 0; i < count; ++i)
     {
         float angle = i * 2.0f * float(M_PI) / count;
@@ -1770,7 +1741,7 @@ struct npc_alysrazor_blazing_broodmother : public PassiveAI
         DoCastSelf(SPELL_FIRE_HAWK_SMOKE, true);
         Talk(SAY_ADD_SPAWN);
         uint8 side = SideIndex();
-        me->GetMotionMaster()->MovePoint(POINT_BROODMOTHER_PERCH, BroodmotherPerchPos[side], false, me->GetMap()->IsHeroic() ? 0.f : 20.f);
+        me->GetMotionMaster()->MovePoint(POINT_BROODMOTHER_PERCH, BroodmotherPerchPos[side], false, 20.f);
     }
 
     void MovementInform(uint32 type, uint32 pointId) override
@@ -1779,9 +1750,7 @@ struct npc_alysrazor_blazing_broodmother : public PassiveAI
             return;
 
         uint32 eggEntry = me->GetEntry() == NPC_BLAZING_BROODMOTHER_1 ? NPC_MOLTEN_EGG_1 : NPC_MOLTEN_EGG_2;
-        uint8 eggs = me->GetMap()->IsHeroic() && me->GetMap()->Is25ManRaid() ? 2 : 1;
-        for (uint8 i = 0; i < eggs; ++i)
-            me->SummonCreature(eggEntry, me->GetPositionX() + i * 3.0f, me->GetPositionY(), me->GetPositionZ() - 4.0f, 0.0f);
+        me->SummonCreature(eggEntry, me->GetPositionX(), me->GetPositionY(), me->GetPositionZ() - 4.0f, 0.0f);
 
         me->DespawnOrUnsummon(15s);
     }
@@ -1808,7 +1777,7 @@ struct npc_alysrazor_molten_egg : public PassiveAI
         land.m_positionY += frand(-4.0f, 4.0f);
         me->SetCanFly(true);
         me->SetDisableGravity(true);
-        me->GetMotionMaster()->MovePoint(POINT_EGG_LAND, land, false, me->GetMap()->IsHeroic() ? 0.f : 25.f);
+        me->GetMotionMaster()->MovePoint(POINT_EGG_LAND, land, false, 25.f);
     }
 
     void MovementInform(uint32 type, uint32 pointId) override
@@ -2238,7 +2207,7 @@ struct npc_alysrazor_meteor_caller : public PassiveAI
         if (_impactTimer <= diff)
         {
             _impactTimer = 0;
-            me->SummonCreature(NPC_MOLTEN_METEOR, me->GetPositionX(), me->GetPositionY(), me->GetPositionZ() + 40.0f, 0.0f);
+            me->SummonCreature(NPC_MOLTEN_METEOR, me->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 25s);
         }
         else
             _impactTimer -= diff;
@@ -2248,37 +2217,57 @@ private:
     uint32 _impactTimer = 0;
 };
 
-// Molten Meteor (53784): crashes down, rolls through the arena, then rests
-// as a boulder that blocks Firestorm (LoS handled in the Firestorm script).
+// The rolling meteor is attackable. Only a destroyed one leaves cover.
+// An intact meteor hitting the rim splits into three untargetable fragments.
 struct npc_alysrazor_molten_meteor : public PassiveAI
 {
     npc_alysrazor_molten_meteor(Creature* creature) : PassiveAI(creature) { }
 
-    void IsSummonedBy(Unit* /*summoner*/) override
+    void IsSummonedBy(Unit* summoner) override
     {
-        me->GetMotionMaster()->MoveFall(POINT_METEOR_LAND);
+        _fragment = summoner->GetEntry() == NPC_MOLTEN_METEOR;
+        float angle = _fragment ? me->GetOrientation() : frand(0.0f, 2.0f * float(M_PI));
+        if (_fragment)
+        {
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
+            me->SetObjectScale(0.5f);
+        }
+        else
+            DoCastAOE(SPELL_METEORIC_IMPACT, true);
+
+        DoCastSelf(SPELL_ROLLING_METEOR, true);
+        float distance = _fragment ? 135.0f : 68.0f;
+        Position dest(me->GetPositionX() + distance * std::cos(angle),
+            me->GetPositionY() + distance * std::sin(angle), ARENA_GROUND_Z);
+        me->GetMotionMaster()->MovePoint(POINT_METEOR_ROLL_END, dest, false, _fragment ? 12.f : 5.f);
     }
 
     void MovementInform(uint32 type, uint32 pointId) override
     {
-        if (type != EFFECT_MOTION_TYPE)
+        if (type != POINT_MOTION_TYPE || pointId != POINT_METEOR_ROLL_END)
             return;
 
-        if (pointId == POINT_METEOR_LAND)
+        if (!_fragment)
         {
-            DoCastAOE(SPELL_METEORIC_IMPACT, true);
-            // Roll away from the arena center, through and past the raid
-            float angle = FlightRingCenter.GetAngle(me);
-            Position dest;
-            dest.Relocate(FlightRingCenter.GetPositionX() + 85.0f * std::cos(angle),
-                          FlightRingCenter.GetPositionY() + 85.0f * std::sin(angle),
-                          ARENA_GROUND_Z);
-            me->SetWalk(true);
-            me->GetMotionMaster()->MovePoint(POINT_METEOR_ROLL_END, dest);
-            // Rests as a boulder, then crumbles
-            me->DespawnOrUnsummon(45s);
+            float angle = me->GetAngle(&ArenaCenterGround);
+            for (int8 i = -1; i <= 1; ++i)
+            {
+                Position pos = me->GetPosition();
+                pos.SetOrientation(angle + i * float(M_PI) / 6.0f);
+                me->SummonCreature(NPC_MOLTEN_METEOR, pos, TEMPSUMMON_TIMED_DESPAWN, 13s);
+            }
         }
+        me->DespawnOrUnsummon();
     }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        if (!_fragment)
+            DoCastSelf(SPELL_METEOR_COVER, true);
+    }
+
+private:
+    bool _fragment = false;
 };
 
 // ----- Encounter spell scripts -------------------------------------------
@@ -2365,23 +2354,17 @@ class spell_alysrazor_blazing_power : public SpellScript
     }
 };
 
-// 100761 - Cataclysm (heroic Herald): completing the 5s cast is intended to
-// be a wipe. The DBC effect is only SEND_EVENT, so the raid damage is dealt
-// here (value tunable).
+// 100761 sends event 28784 when the Herald completes Cataclysm.
 class spell_alysrazor_cataclysm : public SpellScript
 {
-    void HandleWipeDamage()
+    void SummonMeteor()
     {
-        Unit* caster = GetCaster();
-        for (auto const& ref : caster->GetMap()->GetPlayers())
-            if (Player* player = ref.GetSource())
-                if (player->IsAlive() && !player->IsGameMaster())
-                    Unit::DealDamage(caster, player, 300000, 0, SPELL_DIRECT_DAMAGE, SPELL_SCHOOL_MASK_FIRE);
+        GetCaster()->SummonCreature(NPC_METEOR_CALLER, HeraldSpawnPos, TEMPSUMMON_TIMED_DESPAWN, 8s);
     }
 
     void Register() override
     {
-        AfterCast.Register(&spell_alysrazor_cataclysm::HandleWipeDamage);
+        AfterCast.Register(&spell_alysrazor_cataclysm::SummonMeteor);
     }
 };
 
@@ -2421,31 +2404,6 @@ class spell_alysrazor_gushing_wound : public AuraScript
     }
 };
 
-// 99919 - Ignition (Clawshaper channel): each live channel feeds the boss
-// The aura supplies the power directly in normal mode.
-class spell_alysrazor_ignition : public AuraScript
-{
-    void HandleApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
-    {
-        if (Creature* boss = GetTarget()->ToCreature())
-            if (boss->IsAIEnabled())
-                boss->AI()->SetData(DATA_IGNITION_CHANNELS, 1);
-    }
-
-    void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
-    {
-        if (Creature* boss = GetTarget()->ToCreature())
-            if (boss->IsAIEnabled())
-                boss->AI()->SetData(DATA_IGNITION_CHANNELS, 0);
-    }
-
-    void Register() override
-    {
-        AfterEffectApply.Register(&spell_alysrazor_ignition::HandleApply, EFFECT_0, SPELL_AURA_ANY, AURA_EFFECT_HANDLE_REAL);
-        AfterEffectRemove.Register(&spell_alysrazor_ignition::HandleRemove, EFFECT_0, SPELL_AURA_ANY, AURA_EFFECT_HANDLE_REAL);
-    }
-};
-
 // Firestorm raid damage (heroic): players sheltered behind a resting Molten
 // Meteor boulder take no tick. Trigger creatures do not block VMAP LoS, so
 // the segment test is done here in 2D.
@@ -2455,8 +2413,7 @@ class spell_alysrazor_firestorm_damage : public SpellScript
     {
         Unit* caster = GetCaster();
         std::list<Creature*> boulders;
-        GetCreatureListWithEntryInGrid(boulders, caster, NPC_MOLTEN_METEOR, 150.0f);
-        boulders.remove_if([](Creature* boulder) { return boulder->isMoving(); });
+        GetCreatureListWithEntryInGrid(boulders, caster, NPC_MOLTEN_METEOR_COVER, 180.0f);
 
         if (boulders.empty())
             return;
@@ -2473,7 +2430,9 @@ class spell_alysrazor_firestorm_damage : public SpellScript
                 float lenSq = dx * dx + dy * dy;
                 if (lenSq < 1.0f)
                     continue;
-                float t = std::clamp((bx * dx + by * dy) / lenSq, 0.0f, 1.0f);
+                float t = (bx * dx + by * dy) / lenSq;
+                if (t <= 0.0f || t >= 1.0f)
+                    continue;
                 float px = bx - t * dx, py = by - t * dy;
                 if (px * px + py * py < 36.0f) // within 6yd of the segment
                     return true;
@@ -2555,7 +2514,6 @@ void AddSC_boss_alysrazor()
     RegisterSpellScript(spell_alysrazor_blazing_power);
     RegisterSpellScript(spell_alysrazor_barrel_roll);
     RegisterSpellScript(spell_alysrazor_gushing_wound);
-    RegisterSpellScript(spell_alysrazor_ignition);
     RegisterSpellScript(spell_alysrazor_firestorm_damage);
     RegisterSpellScript(spell_alysrazor_cataclysm);
     RegisterSpellScript(spell_alysrazor_harsh_winds);

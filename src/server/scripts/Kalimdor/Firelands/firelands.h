@@ -139,7 +139,8 @@ enum FLCreatureIds
     NPC_INCENDIARY_CLOUD                    = 53541,
     NPC_BLAZING_POWER                       = 53554,
     NPC_BLAZING_TALON_CLAWSHAPER            = 53734,
-    NPC_MOLTEN_METEOR                       = 53784,
+    NPC_MOLTEN_METEOR                       = 53489,
+    NPC_MOLTEN_METEOR_COVER                 = 53784,
     NPC_METEOR_CALLER                       = 53487,
     NPC_FIERY_VORTEX                        = 53693,
     NPC_FIERY_TORNADO                       = 53698,
@@ -176,6 +177,7 @@ enum FLCreatureIds
 
 enum FLGameobjectIds
 {
+    GO_MOLTEN_METEOR                        = 208966,
     GO_LORD_RHYOLITH_BRIDGE                 = 209255,
     GO_BETH_TILAC_DOOR                      = 208877,
     GO_BALEROC_FIREWALL                     = 209066,
@@ -1186,4 +1188,3 @@ inline AI* GetFirelandsAI(T* obj)
 }
 
 #endif // FIRELANDS_H_
-
