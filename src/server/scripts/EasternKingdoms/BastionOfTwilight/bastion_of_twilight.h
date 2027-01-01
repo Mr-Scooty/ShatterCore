@@ -210,7 +210,9 @@ enum SinestraActions
     ACTION_CALEN_DEFEATED   = 14,
     ACTION_CALEN_RESET      = 15,
     ACTION_CARAPACE_DOWN    = 16,
-    ACTION_CARAPACE_UP      = 17
+    ACTION_CARAPACE_UP      = 17,
+    ACTION_CALEN_DUEL       = 18,
+    ACTION_CALEN_DUEL_END   = 19
 };
 
 enum BoTEvents
@@ -234,7 +236,10 @@ enum BoTWorldStates
     WORLD_STATE_ID_ELEMENTARY                           = 5621,
 
     // Cho'Gall
-    WORLD_STATE_ID_THE_ABYSS_WILL_GAZE_BACK_INTO_YOU    = 5659
+    WORLD_STATE_ID_THE_ABYSS_WILL_GAZE_BACK_INTO_YOU    = 5659,
+
+    // Sinestra
+    WORLD_STATE_ID_SINESTRA_ATTEMPT_FAILED               = 5620
 };
 
 enum BoTHalfusDragonFlags : uint8

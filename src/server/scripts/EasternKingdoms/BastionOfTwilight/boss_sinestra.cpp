@@ -32,6 +32,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
 #include "TemporarySummon.h"
+#include "ThreatManager.h"
 #include "Unit.h"
 #include "bastion_of_twilight.h"
 #include <cmath>
@@ -66,17 +67,19 @@ enum Spells
     SPELL_WRACK_10N                     = 89421,  // 10-man
     SPELL_FLAME_BREATH                  = 92944,  // 25-man
     SPELL_FLAME_BREATH_10N              = 90125,  // 10-man
-    SPELL_TWILIGHT_SLICER               = 92852,  // Beam contact damage
     SPELL_TWILIGHT_SLICER_BEAM          = 92851,  // Beam visual channel between the orbs
-    SPELL_TWILIGHT_PULSE                = 92958,  // Shadow Orb proximity damage
+    SPELL_TWILIGHT_PULSE_PERIODIC       = 92957,
     SPELL_TWILIGHT_BLAST                = 89280,  // Anti-kiting nuke
-    SPELL_CALL_FLAMES                   = 95855,  // Environmental effect at pull / phase transitions
-    SPELL_PHASE_TRANSITION_VISUAL       = 64651,  // Sniffed companion visual to Call Flames
+    SPELL_CALL_FLAMES                   = 95855,
+    SPELL_FLAMES                        = 95823,
+    SPELL_TWILIGHT_BLAST_CALEN          = 87947,
+    SPELL_REDUCE_PARRY_CHANCE           = 64651,
 
     // Twilight Whelps
     SPELL_TWILIGHT_SPIT                 = 92953,  // 25-man
     SPELL_TWILIGHT_SPIT_10N             = 89299,  // 10-man
-    SPELL_TWILIGHT_ESSENCE_AURA         = 89284,  // Periodic trigger aura carried by the essence pool
+    SPELL_TWILIGHT_ESSENCE_AURA         = 89284,
+    SPELL_TWILIGHT_ESSENCE_GROWTH       = 89288,
 
     // Phase 2
     SPELL_MANA_BARRIER                  = 87299,  // Converts damage taken into mana loss (spell_sinestra_mana_barrier)
@@ -90,6 +93,7 @@ enum Spells
 
     // Calen
     SPELL_CALEN_DUEL_CHANNEL            = 87221,  // Calen's endless beam at Sinestra
+    SPELL_FIERY_BARRIER_VISUAL          = 95791,
     SPELL_FIERY_BARRIER_PERIODIC        = 87229,  // Periodic dome application (spell_calen_fiery_barrier)
     SPELL_FIERY_BARRIER_PROTECTION      = 87231,  // -99% damage taken inside the dome
     SPELL_PYRRHIC_FOCUS                 = 87323,  // +500% healing taken, self-burn (spell_calen_pyrrhic_focus)
@@ -103,7 +107,7 @@ enum Spells
     SPELL_INDOMITABLE_BUFF              = 90044,  // Dispellable enrage component
 
     // Twilight Drake
-    SPELL_TWILIGHT_BREATH               = 76817,  // 10-man
+    SPELL_TWILIGHT_BREATH               = 90083,  // 10-man
     SPELL_TWILIGHT_BREATH_25            = 92942,  // 25-man
     SPELL_ABSORB_ESSENCE                = 90107,  // +10% damage/health per absorbed pool
 
@@ -125,15 +129,13 @@ enum Events
     EVENT_EXTINCTION_RESOLVE,
     EVENT_ACTIVATE_CALEN,
     EVENT_MANA_CHECK,
-    EVENT_FORCED_WINDOW,
+    EVENT_OPEN_CARAPACE_WINDOW,
     EVENT_CLOSE_CARAPACE_WINDOW,
     EVENT_SUMMON_SPITECALLER,
     EVENT_SUMMON_DRAKE,
 
     // Sinestra Phase 3
     EVENT_SLAY_CALEN,
-    EVENT_GRANT_ESSENCE,
-    EVENT_RESUME_ABILITIES,
 
     // Twilight Whelps
     EVENT_TWILIGHT_SPIT,
@@ -142,12 +144,10 @@ enum Events
     EVENT_START_FIXATE,
     EVENT_UPDATE_FIXATE_POSITION,
     EVENT_START_BEAM,
-    EVENT_BEAM_TICK,
-    EVENT_TWILIGHT_PULSE,
-    EVENT_DESPAWN_ORB,
 
     // Twilight Essence
     EVENT_CHECK_NEARBY_WHELPS,
+    EVENT_GROW_ESSENCE,
 
     // Calen
     EVENT_CALEN_TAUNT,
@@ -172,10 +172,11 @@ enum Phases
 // bastion_of_twilight.h as SinestraActions (values 10+).
 enum Actions
 {
-    ACTION_WRACK_DISPELLED = 1,
+    ACTION_ABSORB_ESSENCE = 1,
     ACTION_MARK_AS_RESPAWNED = 2,
     ACTION_SET_PAIRED_ORB = 3,
-    ACTION_SET_FIXATE_TARGET = 4
+    ACTION_SET_FIXATE_TARGET = 4,
+    DATA_REVIVED = 5
 };
 
 enum Points
@@ -201,16 +202,15 @@ Position const DrakePerchPos       = { -1195.29f, -614.29f, 500.28f };
 Position const DrakeLandingPos     = { -1043.00f, -709.00f, 438.20f }; // main floor landing point - verify in-game
 Position const CacheSpawnPos       = { -962.9202f, -749.7118f, 438.5929f, 4.031712f };
 
-// Twilight Essence revival range for dead whelps
-float const TWILIGHT_ESSENCE_REVIVAL_RANGE = 5.0f;
+// Base radius for pool damage, whelp revival and drake absorption.
+float const TWILIGHT_ESSENCE_RADIUS = 5.0f;
 
 // Phase 2 mana economy. Mana drained per barrier tick is
 // missingHealthPct * maxMana * MANA_DRAIN_FACTOR, i.e. the raid opens the
-// first carapace window (100% -> 50% mana) after dealing 50 / MANA_DRAIN_FACTOR
+// first carapace window (100% -> 40% mana) after dealing 60 / MANA_DRAIN_FACTOR
 // percent of her max health in damage.
 float const MANA_DRAIN_FACTOR       = 4.0f;
-float const WINDOW_OPEN_MANA_PCT    = 50.0f;
-float const WINDOW_REFILL_MANA_PCT  = 90.0f;
+float const WINDOW_OPEN_MANA_PCT    = 40.0f;
 
 struct boss_sinestra final : public BossAI
 {
@@ -227,7 +227,6 @@ struct boss_sinestra final : public BossAI
         _eggsDestroyed = 0;
         _windowOpen = false;
         _duelLost = false;
-        _duelBanterDone = false;
     }
 
     void JustEngagedWith(Unit* who) override
@@ -237,14 +236,14 @@ struct boss_sinestra final : public BossAI
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
 
         // Ensure Sinestra starts at 60% health with Drained debuff in Phase 1
-        me->SetHealth(me->GetMaxHealth() * 60 / 100);
+        me->SetHealth(me->CountPctFromMaxHealth(60));
         DoCastSelf(SPELL_DRAINED, true);
-        DoCastSelf(SPELL_CALL_FLAMES, true);
+        SetFlames(true);
 
         events.SetPhase(PHASE_1);
         events.ScheduleEvent(EVENT_WRACK, 15s, 0, PHASE_1);
-        events.ScheduleEvent(EVENT_FLAME_BREATH, 20s, 0, PHASE_1);
-        events.ScheduleEvent(EVENT_TWILIGHT_SLICER, 30s, 0, PHASE_1);
+        events.ScheduleEvent(EVENT_FLAME_BREATH, 21s, 0, PHASE_1);
+        events.ScheduleEvent(EVENT_TWILIGHT_SLICER, 29s, 0, PHASE_1);
         events.ScheduleEvent(EVENT_SPAWN_TWILIGHT_WHELPS, 16s, 0, PHASE_1);
         events.ScheduleEvent(EVENT_CHECK_MELEE_RANGE, 2s); // phase-agnostic, internally gated
         events.ScheduleEvent(EVENT_BERSERK, 15min);
@@ -256,7 +255,7 @@ struct boss_sinestra final : public BossAI
         Initialize();
 
         // Sinestra always appears at 60% health with Drained debuff
-        me->SetHealth(me->GetMaxHealth() * 60 / 100);
+        me->SetHealth(me->CountPctFromMaxHealth(60));
         me->SetFullPower(POWER_MANA);
         me->SetReactState(REACT_AGGRESSIVE);
         DoCastSelf(SPELL_DRAINED, true);
@@ -265,11 +264,9 @@ struct boss_sinestra final : public BossAI
     void JustDied(Unit* /*killer*/) override
     {
         _JustDied();
+        CleanupEncounter();
         Talk(SAY_DEATH);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WRACK);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WRACK_10N);
 
         // Spawn Cache of the Broodmother loot chest (604800 seconds = 7 days)
         me->SummonGameObject(Is25ManRaid() ? GO_CACHE_OF_THE_BROODMOTHER_25H : GO_CACHE_OF_THE_BROODMOTHER_10H,
@@ -279,6 +276,7 @@ struct boss_sinestra final : public BossAI
     void EnterEvadeMode(EvadeReason /*why*/) override
     {
         _EnterEvadeMode();
+        CleanupEncounter();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         summons.DespawnAll();
         // _DespawnAtEvade sets the boss state to FAIL, which makes the
@@ -314,14 +312,12 @@ struct boss_sinestra final : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        // Phase 1 -> 2 trip at 30%. Clamp the killing blow so she lands exactly
-        // on the line and can never skip the transition.
+        // StartPhaseTwo heals her immediately. Do not charge this hit to the new barrier.
         if (events.IsInPhase(PHASE_1))
         {
-            if (me->HealthBelowPctDamaged(30, damage))
+            if (int64(me->GetHealth()) - damage <= me->CountPctFromMaxHealth(30))
             {
-                uint32 threshold = me->CountPctFromMaxHealth(30);
-                damage = me->GetHealth() > threshold ? uint32(me->GetHealth() - threshold) : 0;
+                damage = 0;
                 StartPhaseTwo();
             }
             return;
@@ -338,7 +334,7 @@ struct boss_sinestra final : public BossAI
         switch (action)
         {
             case ACTION_EGG_DESTROYED:
-                if (events.IsInPhase(PHASE_2) && ++_eggsDestroyed >= 2)
+                if (events.IsInPhase(PHASE_2) && _windowOpen && ++_eggsDestroyed >= 2)
                     StartPhaseThree();
                 break;
             case ACTION_CALEN_DEFEATED:
@@ -370,15 +366,15 @@ struct boss_sinestra final : public BossAI
                     // Never a tank, never someone already afflicted.
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true, false, -int32(Is25ManRaid() ? SPELL_WRACK : SPELL_WRACK_10N)))
                         DoCast(target, Is25ManRaid() ? SPELL_WRACK : SPELL_WRACK_10N, true);
-                    events.Repeat(events.IsInPhase(PHASE_3) ? 60s : 70s);
+                    events.Repeat(61s);
                     break;
                 case EVENT_FLAME_BREATH:
                     DoCastAOE(Is25ManRaid() ? SPELL_FLAME_BREATH : SPELL_FLAME_BREATH_10N);
-                    events.Repeat(20s);
+                    events.Repeat(21s);
                     break;
                 case EVENT_TWILIGHT_SLICER:
                     SpawnTwilightSlicerOrbs();
-                    events.Repeat(30s);
+                    events.Repeat(28s);
                     break;
                 case EVENT_SPAWN_TWILIGHT_WHELPS:
                     SummonWhelpWave();
@@ -407,8 +403,7 @@ struct boss_sinestra final : public BossAI
                 case EVENT_MANA_CHECK:
                     HandleManaCheck();
                     break;
-                case EVENT_FORCED_WINDOW:
-                    // Anti-deadlock failsafe: a stalled raid still gets a window.
+                case EVENT_OPEN_CARAPACE_WINDOW:
                     OpenCarapaceWindow();
                     break;
                 case EVENT_CLOSE_CARAPACE_WINDOW:
@@ -433,24 +428,10 @@ struct boss_sinestra final : public BossAI
                     {
                         if (calen->IsAlive())
                         {
-                            me->CastSpell(calen, SPELL_TWILIGHT_BLAST, true);
+                            me->CastSpell(calen, SPELL_TWILIGHT_BLAST_CALEN, true);
                             calen->AI()->DoAction(ACTION_CALEN_FINALE);
                         }
                     }
-                    break;
-                case EVENT_GRANT_ESSENCE:
-                    // Primary path is Calen's own AoE cast in his finale; this
-                    // covers players who were out of range or a missing Calen.
-                    for (MapReference const& ref : me->GetMap()->GetPlayers())
-                        if (Player* player = ref.GetSource())
-                            if (player->IsAlive() && !player->IsGameMaster() && !player->HasAura(SPELL_ESSENCE_OF_THE_RED))
-                                me->AddAura(SPELL_ESSENCE_OF_THE_RED, player);
-                    break;
-                case EVENT_RESUME_ABILITIES:
-                    events.ScheduleEvent(EVENT_FLAME_BREATH, 20s, 0, PHASE_3);
-                    events.ScheduleEvent(EVENT_WRACK, 15s, 0, PHASE_3);
-                    events.ScheduleEvent(EVENT_TWILIGHT_SLICER, 30s, 0, PHASE_3);
-                    events.ScheduleEvent(EVENT_SPAWN_TWILIGHT_WHELPS, 50s, 0, PHASE_3);
                     break;
                 default:
                     break;
@@ -461,6 +442,30 @@ struct boss_sinestra final : public BossAI
     }
 
 private:
+    void SetFlames(bool active)
+    {
+        if (active)
+            DoCastSelf(SPELL_CALL_FLAMES, true);
+
+        std::list<Creature*> flames;
+        me->GetCreatureListWithEntryInGrid(flames, NPC_FLAMES_DND, 100.0f);
+        for (Creature* flame : flames)
+        {
+            if (active)
+                flame->CastSpell(flame, SPELL_FLAMES, true);
+            else
+                flame->RemoveAurasDueToSpell(SPELL_FLAMES);
+        }
+    }
+
+    void CleanupEncounter()
+    {
+        SetFlames(false);
+        for (uint32 spell : { SPELL_WRACK_10N, SPELL_TWILIGHT_SPIT_10N, SPELL_UNLEASH_ESSENCE,
+                              SPELL_FIERY_BARRIER_PROTECTION, SPELL_ESSENCE_OF_THE_RED })
+            instance->DoRemoveAurasDueToSpellOnPlayers(sSpellMgr->GetSpellIdForDifficulty(spell, me));
+    }
+
     void StartPhaseTwo()
     {
         events.SetPhase(PHASE_2);
@@ -480,19 +485,16 @@ private:
         me->SetFullHealth();
         me->SetFullPower(POWER_MANA);
         DoCastSelf(SPELL_MANA_BARRIER, true);
-        DoCastSelf(SPELL_PHASE_TRANSITION_VISUAL, true);
-        DoCastSelf(SPELL_CALL_FLAMES, true);
+        DoCastSelf(SPELL_REDUCE_PARRY_CHANCE, true);
+        SetFlames(false);
 
         // Visible build-up; the damage resolves via EVENT_EXTINCTION_RESOLVE.
         DoCastSelf(SPELL_TWILIGHT_EXTINCTION_CHANNEL);
-        events.ScheduleEvent(EVENT_EXTINCTION_RESOLVE, 10s, 0, PHASE_2);
+        events.ScheduleEvent(EVENT_EXTINCTION_RESOLVE, 16s, 0, PHASE_2);
 
         events.ScheduleEvent(EVENT_ACTIVATE_CALEN, 2s, 0, PHASE_2);
-        events.ScheduleEvent(EVENT_MANA_CHECK, 1s, 0, PHASE_2);
-        events.ScheduleEvent(EVENT_FORCED_WINDOW, 60s, 0, PHASE_2);
         events.ScheduleEvent(EVENT_SUMMON_SPITECALLER, 25s, 0, PHASE_2);
         events.ScheduleEvent(EVENT_SUMMON_DRAKE, 30s, 0, PHASE_2);
-        events.ScheduleEvent(EVENT_SPAWN_TWILIGHT_WHELPS, 30s, 0, PHASE_2);
     }
 
     void ResolveExtinction()
@@ -506,10 +508,15 @@ private:
         {
             // The duel is lost: she loops Extinction until the raid falls.
             DoCastSelf(SPELL_TWILIGHT_EXTINCTION_CHANNEL);
-            events.ScheduleEvent(EVENT_EXTINCTION_RESOLVE, 12s, 0, PHASE_2);
+            events.ScheduleEvent(EVENT_EXTINCTION_RESOLVE, 16s, 0, PHASE_2);
         }
         else
+        {
+            if (Creature* calen = instance->GetCreature(DATA_CALEN))
+                calen->AI()->DoAction(ACTION_CALEN_DUEL);
             BeginDuelChannel();
+            events.ScheduleEvent(EVENT_MANA_CHECK, 1s, 0, PHASE_2);
+        }
     }
 
     void BeginDuelChannel()
@@ -526,20 +533,15 @@ private:
         uint32 maxMana = me->GetMaxPower(POWER_MANA);
         float manaPct = maxMana ? 100.0f * float(me->GetPower(POWER_MANA)) / float(maxMana) : 0.0f;
 
+        // Even an empty mana bar only exposes the eggs. Both must die.
         if (_windowOpen)
+            me->ModifyPower(POWER_MANA, int32(maxMana / 30));
+        else if (manaPct <= WINDOW_OPEN_MANA_PCT)
         {
-            // Siphoning the eggs: roughly 1% max mana per second flows back.
-            if (manaPct < WINDOW_REFILL_MANA_PCT)
-                me->ModifyPower(POWER_MANA, int32(maxMana / 100));
-        }
-        else if (manaPct < WINDOW_OPEN_MANA_PCT)
-            OpenCarapaceWindow();
-
-        // Out of mana with the duel still live: the barrier collapses outright
-        // and she proceeds to Phase 3 (matches the retail zero-mana fallback).
-        if (me->GetPower(POWER_MANA) == 0 && !_duelLost)
-        {
-            StartPhaseThree();
+            if (Creature* calen = instance->GetCreature(DATA_CALEN))
+                calen->AI()->Talk(SAY_CALEN_WEAKENING);
+            Talk(SAY_WEAKNESS_FOOL);
+            events.ScheduleEvent(EVENT_OPEN_CARAPACE_WINDOW, 4s, 0, PHASE_2);
             return;
         }
 
@@ -552,17 +554,9 @@ private:
             return;
 
         _windowOpen = true;
+        events.ScheduleEvent(EVENT_MANA_CHECK, 1s, 0, PHASE_2);
         Talk(SAY_BARRIER_DISSIPATES);
         me->InterruptNonMeleeSpells(true);
-
-        if (!_duelBanterDone)
-        {
-            _duelBanterDone = true;
-            Talk(SAY_WEAKNESS_FOOL);
-            if (Creature* calen = instance->GetCreature(DATA_CALEN))
-                if (calen->IsAlive())
-                    calen->AI()->Talk(SAY_CALEN_WEAKENING);
-        }
 
         for (uint32 data : { DATA_EGG_LEFT, DATA_EGG_RIGHT })
         {
@@ -577,7 +571,6 @@ private:
         }
 
         events.ScheduleEvent(EVENT_CLOSE_CARAPACE_WINDOW, 30s, 0, PHASE_2);
-        events.RescheduleEvent(EVENT_FORCED_WINDOW, 60s, 0, PHASE_2);
     }
 
     void CloseCarapaceWindow()
@@ -592,7 +585,10 @@ private:
                     egg->AI()->DoAction(ACTION_CARAPACE_UP);
 
         if (!_duelLost && events.IsInPhase(PHASE_2))
+        {
+            me->SetFullPower(POWER_MANA);
             BeginDuelChannel();
+        }
     }
 
     void OnDuelLost()
@@ -600,15 +596,16 @@ private:
         // Calen fell: the carapace never drops again and she has infinite
         // staying power. Modeled as an Extinction loop until the raid wipes.
         _duelLost = true;
+        events.CancelEvent(EVENT_MANA_CHECK);
         if (_windowOpen)
             CloseCarapaceWindow();
 
-        events.CancelEvent(EVENT_FORCED_WINDOW);
+        events.CancelEvent(EVENT_OPEN_CARAPACE_WINDOW);
         events.CancelEvent(EVENT_CLOSE_CARAPACE_WINDOW);
 
         me->InterruptNonMeleeSpells(true);
         DoCastSelf(SPELL_TWILIGHT_EXTINCTION_CHANNEL);
-        events.ScheduleEvent(EVENT_EXTINCTION_RESOLVE, 10s, 0, PHASE_2);
+        events.ScheduleEvent(EVENT_EXTINCTION_RESOLVE, 16s, 0, PHASE_2);
     }
 
     void StartPhaseThree()
@@ -616,7 +613,7 @@ private:
         events.SetPhase(PHASE_3);
         events.CancelEvent(EVENT_EXTINCTION_RESOLVE);
         events.CancelEvent(EVENT_MANA_CHECK);
-        events.CancelEvent(EVENT_FORCED_WINDOW);
+        events.CancelEvent(EVENT_OPEN_CARAPACE_WINDOW);
         events.CancelEvent(EVENT_CLOSE_CARAPACE_WINDOW);
         events.CancelEvent(EVENT_SUMMON_SPITECALLER);
         events.CancelEvent(EVENT_SUMMON_DRAKE);
@@ -627,14 +624,16 @@ private:
         me->RemoveAurasDueToSpell(SPELL_MANA_BARRIER);
         me->SetFullHealth();
         me->SetReactState(REACT_AGGRESSIVE);
-        DoCastSelf(SPELL_PHASE_TRANSITION_VISUAL, true);
-        DoCastSelf(SPELL_CALL_FLAMES, true);
+        me->RemoveAurasDueToSpell(SPELL_REDUCE_PARRY_CHANCE);
 
-        events.ScheduleEvent(EVENT_SLAY_CALEN, 3s, 0, PHASE_3);
-        events.ScheduleEvent(EVENT_GRANT_ESSENCE, 6s, 0, PHASE_3);
-        // Grace period: she melees her tank but casts nothing while the raid
-        // clears the leftover Phase 2 adds.
-        events.ScheduleEvent(EVENT_RESUME_ABILITIES, 30s, 0, PHASE_3);
+        if (Creature* calen = instance->GetCreature(DATA_CALEN))
+            calen->AI()->DoAction(ACTION_CALEN_DUEL_END);
+        events.ScheduleEvent(EVENT_SLAY_CALEN, 22s, 0, PHASE_3);
+
+        events.ScheduleEvent(EVENT_FLAME_BREATH, 21s, 0, PHASE_3);
+        events.ScheduleEvent(EVENT_WRACK, 15s, 0, PHASE_3);
+        events.ScheduleEvent(EVENT_TWILIGHT_SLICER, 30s, 0, PHASE_3);
+        events.ScheduleEvent(EVENT_SPAWN_TWILIGHT_WHELPS, 50s, 0, PHASE_3);
     }
 
     void SummonWhelpWave()
@@ -654,55 +653,35 @@ private:
 
     void SpawnTwilightSlicerOrbs()
     {
-        // Use GetPlayerListInGrid instead of SelectTargetList to work with GM mode testing
-        // SelectTargetList relies on threat list which is empty in GM mode
-        std::list<Player*> players;
-        me->GetPlayerListInGrid(players, 100.0f);
-
-        players.remove_if([](Player* player) {
-            return !player || !player->IsAlive();
-        });
-
-        if (players.empty())
+        std::list<Unit*> targets;
+        SelectTargetList(targets, 2, SELECT_TARGET_RANDOM, 0, 100.0f, true, false);
+        if (targets.size() != 2)
             return;
 
-        std::vector<Player*> targetVec(players.begin(), players.end());
-        Trinity::Containers::RandomShuffle(targetVec);
-
-        // If only 1 target (solo testing), use the same target for both orbs
-        Unit* target1 = targetVec[0];
-        Unit* target2 = (targetVec.size() >= 2) ? targetVec[1] : targetVec[0];
-
-        Creature* orb1 = nullptr;
-        Creature* orb2 = nullptr;
-
-        if (target1)
+        Unit* target1 = targets.front();
+        Unit* target2 = targets.back();
+        auto summonOrb = [this](Unit* target, float offset) -> Creature*
         {
-            Position spawnPos = target1->GetPosition();
-            spawnPos.m_positionX += 5.0f;  // Offset slightly so orbs don't overlap
-            orb1 = me->SummonCreature(NPC_SINESTRA_SHADOW_ORB, spawnPos, TEMPSUMMON_TIMED_DESPAWN, 16s);
-            if (orb1 && orb1->AI())
-                orb1->AI()->SetGUID(target1->GetGUID(), ACTION_SET_FIXATE_TARGET);
-        }
+            Position pos = target->GetPosition();
+            pos.m_positionX += offset;
+            Creature* orb = me->SummonCreature(NPC_SINESTRA_SHADOW_ORB, pos, TEMPSUMMON_TIMED_DESPAWN, 15s);
+            if (orb)
+            {
+                orb->GetThreatManager().AddThreat(target, 1000000.0f, nullptr, true, true);
+                orb->AI()->SetGUID(target->GetGUID(), ACTION_SET_FIXATE_TARGET);
+            }
+            return orb;
+        };
 
-        if (target2)
-        {
-            Position spawnPos = target2->GetPosition();
-            spawnPos.m_positionX -= 5.0f;  // Offset in opposite direction
-            orb2 = me->SummonCreature(NPC_SINESTRA_SHADOW_ORB, spawnPos, TEMPSUMMON_TIMED_DESPAWN, 16s);
-            if (orb2 && orb2->AI())
-                orb2->AI()->SetGUID(target2->GetGUID(), ACTION_SET_FIXATE_TARGET);
-        }
-
-        // Pair the orbs together (first orb tracks second orb for beam)
-        if (orb1 && orb2 && orb1->AI())
-            orb1->AI()->SetGUID(orb2->GetGUID(), ACTION_SET_PAIRED_ORB);
+        Creature* first = summonOrb(target1, 5.0f);
+        Creature* second = summonOrb(target2, -5.0f);
+        if (first && second)
+            first->AI()->SetGUID(second->GetGUID(), ACTION_SET_PAIRED_ORB);
     }
 
     uint8 _eggsDestroyed;
     bool _windowOpen;
     bool _duelLost;
-    bool _duelBanterDone;
 };
 
 // Calen (46277) - permanent spawn. Duels Sinestra during Phase 2 from his spawn
@@ -713,6 +692,7 @@ struct npc_sinestra_calen final : public ScriptedAI
     {
         CALEN_IDLE,
         CALEN_DUELING,
+        CALEN_WEAKENED,
         CALEN_FINISHED
     };
 
@@ -728,16 +708,14 @@ struct npc_sinestra_calen final : public ScriptedAI
         _powerWanesWarned = false;
 
         me->InterruptNonMeleeSpells(true);
-        me->RemoveAurasDueToSpell(SPELL_PYRRHIC_FOCUS);
+        me->RemoveAurasDueToSpell(sSpellMgr->GetSpellIdForDifficulty(SPELL_PYRRHIC_FOCUS, me));
         me->SetStandState(UNIT_STAND_STATE_STAND);
         me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
         me->SetReactState(REACT_PASSIVE);
         me->SetFullHealth();
 
-        // The Fiery Barrier dome rides along as a creature_addon aura; restore
-        // it in case an aura wipe removed it.
-        if (!me->HasAura(SPELL_FIERY_BARRIER_PERIODIC))
-            DoCastSelf(SPELL_FIERY_BARRIER_PERIODIC, true);
+        SetBarrier(false);
+        me->SetVisible(false);
     }
 
     void DoAction(int32 action) override
@@ -748,8 +726,13 @@ struct npc_sinestra_calen final : public ScriptedAI
                 if (_state != CALEN_IDLE)
                     break;
                 _state = CALEN_DUELING;
+                me->SetVisible(true);
+                SetBarrier(true);
                 Talk(SAY_CALEN_INTRO);
                 _events.ScheduleEvent(EVENT_CALEN_TAUNT, 4s);
+                break;
+            case ACTION_CALEN_DUEL:
+                SetBarrier(false);
                 if (Creature* sinestra = _instance->GetCreature(DATA_SINESTRA))
                 {
                     me->SetFacingToObject(sinestra);
@@ -757,16 +740,26 @@ struct npc_sinestra_calen final : public ScriptedAI
                 }
                 DoCastSelf(SPELL_PYRRHIC_FOCUS, true);
                 break;
+            case ACTION_CALEN_DUEL_END:
+                _state = CALEN_WEAKENED;
+                me->InterruptNonMeleeSpells(true);
+                me->RemoveAurasDueToSpell(sSpellMgr->GetSpellIdForDifficulty(SPELL_PYRRHIC_FOCUS, me));
+                break;
             case ACTION_CALEN_FINALE:
                 if (_state == CALEN_FINISHED)
                     break;
                 _state = CALEN_FINISHED;
                 me->InterruptNonMeleeSpells(true);
-                me->RemoveAurasDueToSpell(SPELL_PYRRHIC_FOCUS);
+                me->RemoveAurasDueToSpell(sSpellMgr->GetSpellIdForDifficulty(SPELL_PYRRHIC_FOCUS, me));
                 Talk(SAY_CALEN_LAST_POWER);
-                DoCastAOE(SPELL_ESSENCE_OF_THE_RED, true);
+                // Calen is friendly to both sides. Only bless the raid.
+                me->GetMap()->DoOnPlayers([this](Player* player)
+                {
+                    if (player->IsAlive() && !player->IsGameMaster() && me->IsWithinDistInMap(player, 200.0f))
+                        me->AddAura(SPELL_ESSENCE_OF_THE_RED, player);
+                });
                 me->SetStandState(UNIT_STAND_STATE_DEAD);
-                me->DespawnOrUnsummon(15s, 5min);
+                me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
                 break;
             case ACTION_CALEN_DEFEATED:
                 // Sent by the Pyrrhic Focus burn when he runs dry.
@@ -792,20 +785,18 @@ struct npc_sinestra_calen final : public ScriptedAI
         {
             damage = 0;
             Defeated();
-            return;
-        }
-
-        if (!_powerWanesWarned && me->HealthBelowPctDamaged(25, damage))
-        {
-            _powerWanesWarned = true;
-            Talk(SAY_CALEN_POWER_WANES);
         }
     }
 
     void UpdateAI(uint32 diff) override
     {
-        _events.Update(diff);
+        if (_state == CALEN_DUELING && !_powerWanesWarned && me->HealthBelowPct(25))
+        {
+            _powerWanesWarned = true;
+            Talk(SAY_CALEN_POWER_WANES);
+        }
 
+        _events.Update(diff);
         while (uint32 eventId = _events.ExecuteEvent())
         {
             switch (eventId)
@@ -820,6 +811,23 @@ struct npc_sinestra_calen final : public ScriptedAI
     }
 
 private:
+    void SetBarrier(bool active)
+    {
+        // The dome already has a permanent stalker. Casting 87229 would summon a second one.
+        if (active)
+            me->AddAura(SPELL_FIERY_BARRIER_PERIODIC, me);
+        else
+            me->RemoveAurasDueToSpell(SPELL_FIERY_BARRIER_PERIODIC);
+
+        if (Creature* dome = me->FindNearestCreature(NPC_BARRIER_COSMETIC_STALKER, 10.0f))
+        {
+            if (active)
+                dome->AddAura(SPELL_FIERY_BARRIER_VISUAL, dome);
+            else
+                dome->RemoveAurasDueToSpell(SPELL_FIERY_BARRIER_VISUAL);
+        }
+    }
+
     void Defeated()
     {
         if (_state == CALEN_FINISHED)
@@ -828,14 +836,15 @@ private:
 
         Talk(SAY_CALEN_DEATH);
         me->InterruptNonMeleeSpells(true);
-        me->RemoveAurasDueToSpell(SPELL_PYRRHIC_FOCUS);
+        me->RemoveAurasDueToSpell(sSpellMgr->GetSpellIdForDifficulty(SPELL_PYRRHIC_FOCUS, me));
         me->SetStandState(UNIT_STAND_STATE_DEAD);
 
         if (Creature* sinestra = _instance->GetCreature(DATA_SINESTRA))
             if (sinestra->IsAIEnabled())
                 sinestra->AI()->DoAction(ACTION_CALEN_DEFEATED);
 
-        me->DespawnOrUnsummon(8s, 5min);
+        SetBarrier(false);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
     }
 
     InstanceScript* _instance;
@@ -890,6 +899,8 @@ struct npc_sinestra_pulsing_twilight_egg final : public ScriptedAI
 private:
     void ApplyCarapace(bool apply)
     {
+        me->SetImmuneToPC(apply);
+        me->ApplyModFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE, apply);
         if (apply)
         {
             me->RemoveAurasDueToSpell(SPELL_TWILIGHT_INFUSION);
@@ -1047,10 +1058,13 @@ struct npc_sinestra_twilight_drake final : public ScriptedAI
                     _events.Repeat(12s, 16s);
                     break;
                 case EVENT_ABSORB_ESSENCE_CHECK:
-                    if (Creature* pool = me->FindNearestCreature(NPC_TWILIGHT_ESSENCE_POOL, 6.0f))
+                    if (Creature* pool = me->FindNearestCreature(NPC_TWILIGHT_ESSENCE_POOL, 100.0f))
                     {
-                        pool->DespawnOrUnsummon();
-                        DoCastSelf(SPELL_ABSORB_ESSENCE, true);
+                        if (me->GetExactDist2d(pool) <= TWILIGHT_ESSENCE_RADIUS * pool->GetObjectScale())
+                        {
+                            pool->AI()->DoAction(ACTION_ABSORB_ESSENCE);
+                            DoCastSelf(SPELL_ABSORB_ESSENCE, true);
+                        }
                     }
                     _events.Repeat(1s);
                     break;
@@ -1098,7 +1112,7 @@ struct npc_sinestra_twilight_whelp final : public ScriptedAI
 
     void Initialize()
     {
-        _hasDroppedPool = false;
+        _revived = false;
     }
 
     void Reset() override
@@ -1114,9 +1128,8 @@ struct npc_sinestra_twilight_whelp final : public ScriptedAI
     void JustDied(Unit* /*killer*/) override
     {
         // First death: spawn Twilight Essence pool at whelp's location
-        if (_hasDroppedPool)
+        if (_revived)
             return;
-        _hasDroppedPool = true;
 
         // The pool is summoned by the boss so it lands in her summon list and
         // gets cleaned up on evade/kill.
@@ -1135,6 +1148,7 @@ struct npc_sinestra_twilight_whelp final : public ScriptedAI
             essence->SetReactState(REACT_PASSIVE);
             essence->AttackStop();
             essence->StopMoving();
+            essence->AI()->SetGUID(me->GetGUID());
             essence->CastSpell(essence, SPELL_TWILIGHT_ESSENCE_AURA, true);
         }
     }
@@ -1169,13 +1183,18 @@ struct npc_sinestra_twilight_whelp final : public ScriptedAI
     {
         // Revived whelps do not drop a second pool.
         if (action == ACTION_MARK_AS_RESPAWNED)
-            _hasDroppedPool = true;
+            _revived = true;
+    }
+
+    uint32 GetData(uint32 type) const override
+    {
+        return type == DATA_REVIVED && _revived;
     }
 
 private:
     InstanceScript* _instance;
     EventMap _events;
-    bool _hasDroppedPool;
+    bool _revived;
 };
 
 // Twilight Essence AI - handles reviving nearby dead Twilight Whelps
@@ -1188,21 +1207,40 @@ struct npc_sinestra_twilight_essence final : public ScriptedAI
 
     void IsSummonedBy(Unit* /*summoner*/) override
     {
-        // Start checking for nearby dead whelps
         _events.ScheduleEvent(EVENT_CHECK_NEARBY_WHELPS, 1s);
+        _events.ScheduleEvent(EVENT_GROW_ESSENCE, 10s);
+    }
+
+    void SetGUID(ObjectGuid const& guid, int32 /*id*/) override
+    {
+        _source = guid;
+    }
+
+    void DoAction(int32 action) override
+    {
+        if (action != ACTION_ABSORB_ESSENCE)
+            return;
+
+        if (Aura* growth = me->GetAura(sSpellMgr->GetSpellIdForDifficulty(SPELL_TWILIGHT_ESSENCE_GROWTH, me)))
+            growth->ModStackAmount(-1);
+        else
+            me->DespawnOrUnsummon();
     }
 
     void UpdateAI(uint32 diff) override
     {
         _events.Update(diff);
-
         while (uint32 eventId = _events.ExecuteEvent())
         {
             switch (eventId)
             {
                 case EVENT_CHECK_NEARBY_WHELPS:
                     ReviveNearbyWhelps();
-                    _events.Repeat(2s);
+                    _events.Repeat(1s);
+                    break;
+                case EVENT_GROW_ESSENCE:
+                    DoCastSelf(SPELL_TWILIGHT_ESSENCE_GROWTH, true);
+                    _events.Repeat(10s);
                     break;
                 default:
                     break;
@@ -1213,46 +1251,45 @@ struct npc_sinestra_twilight_essence final : public ScriptedAI
 private:
     void ReviveNearbyWhelps()
     {
-        // Find all dead Twilight Whelps within range
-        std::list<Creature*> whelps;
-        me->GetCreatureListWithEntryInGrid(whelps, NPC_TWILIGHT_WHELP_10N, TWILIGHT_ESSENCE_REVIVAL_RANGE);
-        me->GetCreatureListWithEntryInGrid(whelps, NPC_TWILIGHT_WHELP_10H, TWILIGHT_ESSENCE_REVIVAL_RANGE);
-        me->GetCreatureListWithEntryInGrid(whelps, NPC_TWILIGHT_WHELP_25N, TWILIGHT_ESSENCE_REVIVAL_RANGE);
-        me->GetCreatureListWithEntryInGrid(whelps, NPC_TWILIGHT_WHELP_25H, TWILIGHT_ESSENCE_REVIVAL_RANGE);
+        Creature* sinestra = me->GetInstanceScript()->GetCreature(DATA_SINESTRA);
+        if (!sinestra || !sinestra->IsAlive())
+            return;
 
+        float radius = TWILIGHT_ESSENCE_RADIUS * me->GetObjectScale();
+        std::list<Creature*> whelps;
+        me->GetCreatureListWithEntryInGrid(whelps, Is25ManRaid() ? NPC_TWILIGHT_WHELP_25H : NPC_TWILIGHT_WHELP_10H, radius);
         for (Creature* whelp : whelps)
         {
-            if (!whelp->IsAlive())
+            if (whelp->IsAlive() || whelp->GetGUID() == _source || whelp->AI()->GetData(DATA_REVIVED) || me->GetExactDist2d(whelp) > radius)
+                continue;
+
+            // Keep the original corpse out of subsequent pool scans, even on this update.
+            if (Creature* revived = sinestra->SummonCreature(whelp->GetEntry(), whelp->GetPosition(), TEMPSUMMON_CORPSE_TIMED_DESPAWN, 5s))
             {
-                // Properly revive the whelp in place
-                whelp->setDeathState(JUST_RESPAWNED);
-                whelp->SetFullHealth();
-                whelp->SetReactState(REACT_AGGRESSIVE);
-                whelp->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
-                whelp->RemoveFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_DEAD);
-
-                // Mark it as respawned so it won't drop a pool on next death
-                if (whelp->AI())
-                {
-                    whelp->AI()->DoAction(ACTION_MARK_AS_RESPAWNED);
-                    whelp->AI()->Reset();
-                }
-
-                // Put it back in combat - find a player target
-                if (Player* target = whelp->SelectNearestPlayer(100.0f))
-                    whelp->AI()->AttackStart(target);
-
-                // Display the revival emote
-                whelp->TextEmote("%s is revived by the commingled essences!", whelp, true);
-
-                // Despawn this essence pool after reviving a whelp
-                me->DespawnOrUnsummon(500ms);
-                return;
+                whelp->AI()->DoAction(ACTION_MARK_AS_RESPAWNED);
+                revived->AI()->DoAction(ACTION_MARK_AS_RESPAWNED);
+                whelp->DespawnOrUnsummon();
             }
         }
     }
 
+    ObjectGuid _source;
     EventMap _events;
+};
+
+class spell_sinestra_twilight_essence final : public SpellScript
+{
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        Unit* pool = GetCaster();
+        float radius = TWILIGHT_ESSENCE_RADIUS * pool->GetObjectScale();
+        targets.remove_if([pool, radius](WorldObject* target) { return pool->GetExactDist2d(target) > radius; });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_sinestra_twilight_essence::FilterTargets, EFFECT_1, TARGET_UNIT_SRC_AREA_ENEMY);
+    }
 };
 
 // Shadow Orb AI (for Twilight Slicer mechanic)
@@ -1272,7 +1309,6 @@ struct npc_sinestra_shadow_orb final : public ScriptedAI
     {
         _fixateTarget = ObjectGuid::Empty;
         _pairedOrb = ObjectGuid::Empty;
-        _isFirstOrb = false;
     }
 
     void SetGUID(ObjectGuid const& guid, int32 id) override
@@ -1281,7 +1317,6 @@ struct npc_sinestra_shadow_orb final : public ScriptedAI
         {
             case ACTION_SET_PAIRED_ORB:
                 _pairedOrb = guid;
-                _isFirstOrb = true; // The orb that receives the paired GUID is the "first" one responsible for beam
                 break;
             case ACTION_SET_FIXATE_TARGET:
                 _fixateTarget = guid;
@@ -1296,14 +1331,10 @@ struct npc_sinestra_shadow_orb final : public ScriptedAI
         // Make the orb float and move fast (speed ~2.5 from sniff data)
         me->SetDisableGravity(true);
         me->SetCanFly(true);
-        me->SetSpeed(MOVE_RUN, 2.5f);
-        me->SetSpeed(MOVE_WALK, 2.5f);
-        me->SetSpeed(MOVE_FLIGHT, 2.5f);
-
-        _events.ScheduleEvent(EVENT_START_FIXATE, 200ms);  // Start following quickly
-        _events.ScheduleEvent(EVENT_TWILIGHT_PULSE, 1s);   // Start pulsing every 1 sec
-        _events.ScheduleEvent(EVENT_START_BEAM, 3s);       // Beam starts after 3s
-        _events.ScheduleEvent(EVENT_DESPAWN_ORB, 15s);     // Despawn after 15s
+        me->SetSpeed(MOVE_RUN, 0.75f);
+        me->SetSpeed(MOVE_FLIGHT, 0.75f);
+        _events.ScheduleEvent(EVENT_START_FIXATE, 3s);
+        _events.ScheduleEvent(EVENT_START_BEAM, 5s);
     }
 
     void UpdateAI(uint32 diff) override
@@ -1328,33 +1359,11 @@ struct npc_sinestra_shadow_orb final : public ScriptedAI
                     _events.Repeat(500ms);  // Update movement target every 500ms
                     break;
 
-                case EVENT_TWILIGHT_PULSE:
-                    // Cast Twilight Pulse - AoE damage to players within 5 yards
-                    CastTwilightPulse();
-                    _events.Repeat(1s);
-                    break;
-
                 case EVENT_START_BEAM:
-                    // Only the first orb handles beam damage to avoid double-damage
-                    if (_isFirstOrb)
-                    {
-                        // Cast triggered beam visual so it doesn't interrupt MoveFollow
-                        if (Creature* otherOrb = ObjectAccessor::GetCreature(*me, _pairedOrb))
-                            me->CastSpell(otherOrb, SPELL_TWILIGHT_SLICER_BEAM, true);  // 92851 - triggered to not stop movement
-
-                        _events.ScheduleEvent(EVENT_BEAM_TICK, 300ms);  // 0.3 second ticks per Wowhead
-                    }
+                    DoCastSelf(SPELL_TWILIGHT_PULSE_PERIODIC, true);
+                    if (Creature* otherOrb = ObjectAccessor::GetCreature(*me, _pairedOrb))
+                        me->CastSpell(otherOrb, SPELL_TWILIGHT_SLICER_BEAM, true);
                     break;
-
-                case EVENT_BEAM_TICK:
-                    DamagePlayersInBeam();
-                    _events.Repeat(300ms);  // 0.3 second ticks
-                    break;
-
-                case EVENT_DESPAWN_ORB:
-                    me->DespawnOrUnsummon();
-                    break;
-
                 default:
                     break;
             }
@@ -1362,92 +1371,29 @@ struct npc_sinestra_shadow_orb final : public ScriptedAI
     }
 
 private:
-    void CastTwilightPulse()
-    {
-        // Twilight Pulse hits all players within 5 yards of the orb
-        std::list<Player*> players;
-        me->GetPlayerListInGrid(players, 5.0f);
-
-        for (Player* player : players)
-        {
-            if (!player->IsAlive())
-                continue;
-
-            me->CastSpell(player, SPELL_TWILIGHT_PULSE, true);
-        }
-    }
-
-    void DamagePlayersInBeam()
-    {
-        Creature* otherOrb = ObjectAccessor::GetCreature(*me, _pairedOrb);
-        if (!otherOrb || !otherOrb->IsAlive())
-            return;
-
-        // Get positions of both orbs
-        Position pos1 = me->GetPosition();
-        Position pos2 = otherOrb->GetPosition();
-
-        // Find all players and check if they're in the beam
-        std::list<Player*> players;
-        me->GetPlayerListInGrid(players, 100.0f);
-
-        for (Player* player : players)
-        {
-            if (!player->IsAlive())
-                continue;
-
-            // Check if player is between the two orbs (within the beam)
-            if (IsInBeam(player, pos1, pos2))
-            {
-                // Deal Twilight Slicer damage (SpellID 92852)
-                me->CastSpell(player, SPELL_TWILIGHT_SLICER, true);
-            }
-        }
-    }
-
-    bool IsInBeam(Unit* target, Position const& orbPos1, Position const& orbPos2)
-    {
-        // Beam width tolerance (how wide the beam is) - approximately player hitbox width
-        float const BEAM_WIDTH = 3.0f;
-
-        Position targetPos = target->GetPosition();
-
-        // Calculate the line segment between the two orbs
-        float dx = orbPos2.GetPositionX() - orbPos1.GetPositionX();
-        float dy = orbPos2.GetPositionY() - orbPos1.GetPositionY();
-        float lineLength = std::sqrt(dx * dx + dy * dy);
-
-        if (lineLength < 0.1f)
-            return false;
-
-        // Calculate the perpendicular distance from target to the line
-        float tx = targetPos.GetPositionX() - orbPos1.GetPositionX();
-        float ty = targetPos.GetPositionY() - orbPos1.GetPositionY();
-
-        // Project target position onto the line
-        float t = (tx * dx + ty * dy) / (lineLength * lineLength);
-
-        // Check if projection falls between the two orbs
-        if (t < 0.0f || t > 1.0f)
-            return false;
-
-        // Calculate closest point on line to target
-        float closestX = orbPos1.GetPositionX() + t * dx;
-        float closestY = orbPos1.GetPositionY() + t * dy;
-
-        // Calculate distance from target to closest point
-        float distX = targetPos.GetPositionX() - closestX;
-        float distY = targetPos.GetPositionY() - closestY;
-        float distance = std::sqrt(distX * distX + distY * distY);
-
-        // Check if within beam width
-        return distance <= BEAM_WIDTH;
-    }
-
     EventMap _events;
     ObjectGuid _fixateTarget;
     ObjectGuid _pairedOrb;
-    bool _isFirstOrb;
+};
+
+// The beam aura on the second orb already triggers damage every 300 ms.
+class spell_sinestra_twilight_slicer final : public SpellScript
+{
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        Unit* orb = GetCaster();
+        Aura* beam = orb->GetAura(SPELL_TWILIGHT_SLICER_BEAM);
+        Unit* other = beam ? beam->GetCaster() : nullptr;
+        targets.remove_if([orb, other](WorldObject* target)
+        {
+            return !other || !target->IsInBetween(orb, other, 3.0f);
+        });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_sinestra_twilight_slicer::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
+    }
 };
 
 // Wrack (89421 / 92955). The DoT ramps every tick; a dispel bounces it to the
@@ -1629,6 +1575,8 @@ void AddSC_boss_sinestra()
     RegisterBastionOfTwilightCreatureAI(npc_sinestra_twilight_whelp);
     RegisterBastionOfTwilightCreatureAI(npc_sinestra_twilight_essence);
     RegisterBastionOfTwilightCreatureAI(npc_sinestra_shadow_orb);
+    RegisterSpellScript(spell_sinestra_twilight_slicer);
+    RegisterSpellScript(spell_sinestra_twilight_essence);
     RegisterSpellScript(spell_sinestra_wrack);
     RegisterSpellScript(spell_sinestra_mana_barrier);
     RegisterSpellScript(spell_calen_fiery_barrier);

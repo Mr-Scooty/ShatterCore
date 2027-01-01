@@ -83,13 +83,6 @@ enum MapEvents
 
 Position const BreathFlightTargetStalkerSortPos = { -740.677f, -592.328f, 859.455f };
 
-enum SinestraInstanceSpells
-{
-    SPELL_WRACK_10                  = 89421,
-    SPELL_WRACK_25                  = 92955,
-    SPELL_ESSENCE_OF_THE_RED        = 87946
-};
-
 class instance_bastion_of_twilight final : public InstanceMapScript
 {
     public:
@@ -217,8 +210,31 @@ class instance_bastion_of_twilight final : public InstanceMapScript
                     go->SetGoState(GO_STATE_ACTIVE);
             }
 
+            void OnUnitDeath(Unit* unit) override
+            {
+                if (instance->IsHeroic() && unit->IsPlayer() && GetBossState(DATA_SINESTRA) == IN_PROGRESS)
+                    FailSinestraAttempt();
+            }
+
+            void WriteSaveDataMore(std::ostringstream& data) override
+            {
+                // A reload during combat also consumes the first attempt.
+                if (instance->IsHeroic())
+                    data << uint32(_sinestraAttemptFailed || GetBossState(DATA_SINESTRA) == IN_PROGRESS);
+            }
+
+            void ReadSaveDataMore(std::istringstream& data) override
+            {
+                uint32 failed;
+                if (instance->IsHeroic() && data >> failed && failed)
+                    FailSinestraAttempt();
+            }
+
             bool SetBossState(uint32 type, EncounterState state) override
             {
+                if (type == DATA_SINESTRA && state == FAIL && GetBossState(type) == IN_PROGRESS)
+                    FailSinestraAttempt();
+
                 if (!InstanceScript::SetBossState(type, state))
                     return false;
 
@@ -434,7 +450,7 @@ class instance_bastion_of_twilight final : public InstanceMapScript
             }
 
             // Sinestra is only reachable once Cho'gall has fallen on heroic in this
-            // instance save. Until then she is present but hidden and inert.
+            // instance save. Also guard spawns created outside the encounter group.
             void UpdateSinestraAvailability(Creature* sinestra)
             {
                 if (instance->IsHeroic() && GetBossState(DATA_CHOGALL) == DONE)
@@ -451,8 +467,13 @@ class instance_bastion_of_twilight final : public InstanceMapScript
                 }
             }
 
-            // The eggs and Calen are permanent map spawns, not summons, so a wipe
-            // has to restore them from here rather than from the boss' summon list.
+            void FailSinestraAttempt()
+            {
+                _sinestraAttemptFailed = true;
+                DoUpdateWorldState(WORLD_STATE_ID_SINESTRA_ATTEMPT_FAILED, 1);
+            }
+
+            // Eggs and Calen are permanent spawns outside the boss summon list.
             void ResetSinestraEncounter()
             {
                 for (ObjectGuid guid : { _eggLeftGUID, _eggRightGUID })
@@ -473,10 +494,6 @@ class instance_bastion_of_twilight final : public InstanceMapScript
                     else if (calen->IsAIEnabled())
                         calen->AI()->DoAction(ACTION_CALEN_RESET);
                 }
-
-                DoRemoveAurasDueToSpellOnPlayers(SPELL_WRACK_10);
-                DoRemoveAurasDueToSpellOnPlayers(SPELL_WRACK_25);
-                DoRemoveAurasDueToSpellOnPlayers(SPELL_ESSENCE_OF_THE_RED);
             }
 
             void CheckFullHeroicCompleted()
@@ -505,6 +522,7 @@ class instance_bastion_of_twilight final : public InstanceMapScript
             ObjectGuid _eggRightGUID;
             uint8 _activeDragonFlags;
             bool _fullHeroicCompleted;
+            bool _sinestraAttemptFailed = false;
         };
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override
@@ -519,4 +537,3 @@ void AddSC_instance_bastion_of_twilight()
     using namespace BastionOfTwilight;
     new instance_bastion_of_twilight();
 }
-
