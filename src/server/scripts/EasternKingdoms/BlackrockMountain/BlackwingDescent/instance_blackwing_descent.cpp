@@ -137,6 +137,7 @@ class instance_blackwing_descent : public InstanceMapScript
 
             void Create() override
             {
+                InstanceScript::Create();
                 instance->SpawnGroupSpawn(SPAWN_GROUP_ANCIENT_DWARVEN_SHIELDS, true);
                 instance->SpawnGroupSpawn(SPAWN_GROUP_DWARVEN_SPIRITS_LEFT, true);
                 instance->SpawnGroupSpawn(SPAWN_GROUP_DWARVEN_SPIRITS_RIGHT, true);
@@ -212,6 +213,10 @@ class instance_blackwing_descent : public InstanceMapScript
 
                 switch (go->GetEntry())
                 {
+                    case GO_ANCIENT_BELL:
+                        if (_bellReady)
+                            go->RemoveFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
+                        break;
                     case GO_INNER_CHAMBER_DOOR:
                         if (GetBossState(DATA_MAGMAW) == DONE && GetBossState(DATA_OMNOTRON_DEFENSE_SYSTEM) == DONE)
                             go->SetGoState(GO_STATE_ACTIVE);
@@ -296,15 +301,18 @@ class instance_blackwing_descent : public InstanceMapScript
                 switch (type)
                 {
                     case DATA_DWARVEN_SPIRIT_DIED:
-                        if (data == DWARVEN_SPIRIT_GROUP_LEFT)
-                            ++_deadDwarfSpiritsLeft;
-                        else
-                            ++_deadDwarfSpiritsRight;
+                    {
+                        uint8& killed = data == DWARVEN_SPIRIT_GROUP_LEFT ? _deadDwarfSpiritsLeft : _deadDwarfSpiritsRight;
+                        if (killed >= 4)
+                            break;
 
-                        if ((_deadDwarfSpiritsLeft + _deadDwarfSpiritsRight) == 8)
+                        if (++killed < 4)
+                            break;
+
+                        instance->SetSpawnGroupInactive(data == DWARVEN_SPIRIT_GROUP_LEFT ? SPAWN_GROUP_DWARVEN_SPIRITS_LEFT : SPAWN_GROUP_DWARVEN_SPIRITS_RIGHT);
+                        if (_deadDwarfSpiritsLeft == 4 && _deadDwarfSpiritsRight == 4)
                         {
-                            _atramedesIntroState = DONE;
-                            SaveToDB();
+                            _atramedesIntroState = IN_PROGRESS;
 
                             std::list<TempSummon*> summoned;
                             instance->SummonCreatureGroup(SUMMON_GROUP_ATRAMEDES_INTRO, &summoned);
@@ -314,7 +322,9 @@ class instance_blackwing_descent : public InstanceMapScript
                             instance->SummonCreature(NPC_COLUMN_OF_LIGHT, ColumnOfLightPosition);
                             _events.ScheduleEvent(EVENT_MAKE_ANCIENT_BELL_SELECTABLE, 4s + 500ms);
                         }
+                        SaveToDB();
                         break;
+                    }
                     case DATA_RESET_DWARVEN_SPIRIT_GROUP:
                         if (data == DWARVEN_SPIRIT_GROUP_LEFT)
                         {
@@ -331,7 +341,7 @@ class instance_blackwing_descent : public InstanceMapScript
 
                         break;
                     case DATA_ATRAMEDES_INTRO:
-                        if (!GetCreature(DATA_ATRAMEDES))
+                        if (_bellReady && GetBossState(DATA_ATRAMEDES) != DONE && !GetCreature(DATA_ATRAMEDES))
                         {
                             if (Creature* atramedes = instance->SummonCreature(BOSS_ATRAMEDES, AtramedesIntroSummonPosition))
                             {
@@ -345,6 +355,10 @@ class instance_blackwing_descent : public InstanceMapScript
 
                                 if (atramedes->IsAIEnabled())
                                     atramedes->AI()->DoAction(ACTION_START_ATRAMEDES_INTRO);
+
+                                _bellReady = false;
+                                _atramedesIntroState = DONE;
+                                SaveToDB();
                             }
                         }
                         break;
@@ -450,6 +464,7 @@ class instance_blackwing_descent : public InstanceMapScript
                     switch (eventId)
                     {
                         case EVENT_MAKE_ANCIENT_BELL_SELECTABLE:
+                            _bellReady = true;
                             if (GameObject* bell = GetGameObject(DATA_ANCIENT_BELL))
                                 bell->RemoveFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
 
@@ -481,12 +496,29 @@ class instance_blackwing_descent : public InstanceMapScript
 
             void WriteSaveDataMore(std::ostringstream& data) override
             {
-                data << _atramedesIntroState;
+                data << _atramedesIntroState << ' ' << (_deadDwarfSpiritsLeft == 4) << ' ' << (_deadDwarfSpiritsRight == 4);
             }
 
             void ReadSaveDataMore(std::istringstream& data) override
             {
-                data >> _atramedesIntroState;
+                // Previously, unvisited encounters could be saved as TO_BE_DECIDED.
+                for (uint32 boss = 0; boss < EncounterCount; ++boss)
+                    if (GetBossState(boss) == TO_BE_DECIDED)
+                        InstanceScript::SetBossState(boss, NOT_STARTED);
+                UpdateSpawnGroups();
+
+                // Old saves wrote a single uint8 as a character, including a raw 0x03 for DONE.
+                data >> std::ws;
+                if (data.peek() == DONE)
+                    _atramedesIntroState = DONE;
+                else
+                {
+                    bool leftCleared = false;
+                    bool rightCleared = false;
+                    data >> _atramedesIntroState >> leftCleared >> rightCleared;
+                    _deadDwarfSpiritsLeft = leftCleared ? 4 : 0;
+                    _deadDwarfSpiritsRight = rightCleared ? 4 : 0;
+                }
 
                 if (GetBossState(DATA_ATRAMEDES) != DONE)
                 {
@@ -494,10 +526,17 @@ class instance_blackwing_descent : public InstanceMapScript
 
                     if (_atramedesIntroState == DONE)
                         instance->SummonCreature(BOSS_ATRAMEDES, AtramedesRespawnPosition);
+                    else if (_atramedesIntroState == IN_PROGRESS)
+                    {
+                        instance->SummonCreature(NPC_COLUMN_OF_LIGHT, ColumnOfLightPosition);
+                        _events.ScheduleEvent(EVENT_MAKE_ANCIENT_BELL_SELECTABLE, 1ms);
+                    }
                     else
                     {
-                        instance->SpawnGroupSpawn(SPAWN_GROUP_DWARVEN_SPIRITS_LEFT, true);
-                        instance->SpawnGroupSpawn(SPAWN_GROUP_DWARVEN_SPIRITS_RIGHT, true);
+                        if (!_deadDwarfSpiritsLeft)
+                            instance->SpawnGroupSpawn(SPAWN_GROUP_DWARVEN_SPIRITS_LEFT, true);
+                        if (!_deadDwarfSpiritsRight)
+                            instance->SpawnGroupSpawn(SPAWN_GROUP_DWARVEN_SPIRITS_RIGHT, true);
                     }
                 }
 
@@ -515,7 +554,8 @@ class instance_blackwing_descent : public InstanceMapScript
             GuidVector _atramedesIntroGUIDs;
             uint8 _deadDwarfSpiritsLeft;
             uint8 _deadDwarfSpiritsRight;
-            uint8 _atramedesIntroState;
+            uint32 _atramedesIntroState;
+            bool _bellReady = false;
             bool _nefariansEndIntroDone;
 
             bool IsNefarianAvailable() const
