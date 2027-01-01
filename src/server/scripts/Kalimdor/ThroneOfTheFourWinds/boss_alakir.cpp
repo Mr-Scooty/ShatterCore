@@ -85,6 +85,7 @@ enum Spells
 
     // Stormling
     SPELL_FEEDBACK                                          = 87904,
+    SPELL_STORMLING_DAMAGE                                  = 87908,
 
     // Relentless Storm Initial Vehicle
     SPELL_RELENTLESS_STORM_INITIAL_VEHICLE_RIDE             = 89527,
@@ -305,7 +306,7 @@ struct boss_alakir : public BossAI
         events.ScheduleEvent(EVENT_BERSERK, 10min);
 
         if (IsHeroic())
-            events.ScheduleEvent(EVENT_STATIC_SHOCK, 5s, 0, PHASE_ONE);
+            events.ScheduleEvent(EVENT_STATIC_SHOCK, 5s);
 
         summons.DespawnEntry(NPC_SLIPSTREAM);
     }
@@ -324,9 +325,16 @@ struct boss_alakir : public BossAI
             Talk(SAY_SLAY);
     }
 
-    void ClearPlayerEffects()
+    void ClearPhaseTwoEffects()
     {
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_ACID_RAIN_DAMAGE);
+        if (IsHeroic())
+            instance->DoRemoveAurasDueToSpellOnPlayers(sSpellMgr->GetSpellIdForDifficulty(SPELL_STORMLING_DAMAGE, me));
+    }
+
+    void ClearPlayerEffects()
+    {
+        ClearPhaseTwoEffects();
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_RELENTLESS_STORM_INITIAL_VEHICLE_RIDE);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_RELENTLESS_STORM_RIDE);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_EYE_OF_THE_STORM);
@@ -402,7 +410,7 @@ struct boss_alakir : public BossAI
             me->InterruptNonMeleeSpells(true);
             me->RemoveAurasDueToSpell(SPELL_ACID_RAIN);
             me->RemoveAurasDueToSpell(SPELL_TOO_CLOSE_KNOCKBACK);
-            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_ACID_RAIN_DAMAGE);
+            ClearPhaseTwoEffects();
             instance->SetData(DATA_ACID_RAIN_WEATHER, NOT_STARTED);
             summons.DespawnEntry(NPC_SQUALL_LINE_SE);
             summons.DespawnEntry(NPC_SQUALL_LINE_SW);
@@ -416,6 +424,7 @@ struct boss_alakir : public BossAI
             DoCastAOE(SPELL_RELENTLESS_STORM_INITIAL_VEHICLE_RIDE_TRIGGER, true);
             DoCastAOE(SPELL_RELENTLESS_STORM_CHANNEL, true);
             events.CancelEvent(EVENT_SQUALL_LINE);
+            events.CancelEvent(EVENT_STATIC_SHOCK);
             events.SetPhase(PHASE_THREE);
             events.ScheduleEvent(EVENT_WIND_BURST_PERIODIC, 5s, 0, PHASE_THREE);
             events.ScheduleEvent(EVENT_LIGHTNING_ROD_PERIODIC, 5s, 0, PHASE_THREE);
@@ -1092,6 +1101,34 @@ class spell_alakir_lightning_clouds_dummy : public SpellScript
     }
 };
 
+// 89666 - Lightning Rod (damage aura after the warning)
+class spell_alakir_lightning_rod_periodic : public AuraScript
+{
+    bool Load() override
+    {
+        return GetUnitOwner()->GetMap()->IsHeroic();
+    }
+
+    void HandleApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        SetMaxDuration(5 * IN_MILLISECONDS);
+        SetDuration(GetMaxDuration());
+    }
+
+    void HandlePeriodic(AuraEffect const* aurEff)
+    {
+        // The first pulse fires immediately. Do not add a sixth on expiry.
+        if (aurEff->GetTickNumber() == aurEff->GetTotalTicks())
+            PreventDefaultAction();
+    }
+
+    void Register() override
+    {
+        AfterEffectApply.Register(&spell_alakir_lightning_rod_periodic::HandleApply, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL_OR_REAPPLY_MASK);
+        OnEffectPeriodic.Register(&spell_alakir_lightning_rod_periodic::HandlePeriodic, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
+    }
+};
+
 class LightningRodTargetSelector
 {
     public:
@@ -1111,6 +1148,10 @@ class spell_alakir_lightning_rod_damage : public SpellScript
     {
         if (targets.empty())
             return;
+
+        // A heroic rod carried away from the raid should have no victims.
+        if (GetCaster()->GetMap()->IsHeroic())
+            targets.remove(GetCaster());
 
         targets.remove_if(LightningRodTargetSelector(GetCaster()));
     }
@@ -1179,14 +1220,14 @@ class spell_alakir_storm_distance_check: public SpellScript
     }
 };
 
-class spell_alakir_lightning_script: public SpellScript
+class spell_alakir_lightning_script : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (targets.empty())
-            return;
-
-        Trinity::Containers::RandomResize(targets, 1);
+        // The size-specific limit belongs to the periodic aura, not its shared trigger.
+        SpellInfo const* lightning = GetTriggeringSpell();
+        targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
+        Trinity::Containers::RandomResize(targets, lightning ? lightning->MaxAffectedTargets : 1);
     }
 
     void HandleScriptEffect(SpellEffIndex effIndex)
@@ -1226,6 +1267,7 @@ void AddSC_boss_alakir()
     RegisterSpellScript(spell_alakir_lightning_clouds_damage);
     RegisterSpellScript(spell_alakir_lightning_clouds_targeting);
     RegisterSpellScript(spell_alakir_lightning_clouds_dummy);
+    RegisterSpellScript(spell_alakir_lightning_rod_periodic);
     RegisterSpellScript(spell_alakir_lightning_rod_damage);
     RegisterSpellScript(spell_alakir_relentless_storm);
     RegisterSpellScript(spell_alakir_storm_distance_check);
