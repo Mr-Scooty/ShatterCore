@@ -22,6 +22,7 @@
 #include "ScriptedCreature.h"
 #include "SpellScript.h"
 #include "SpellAuraEffects.h"
+#include "SpellHistory.h"
 #include "SpellMgr.h"
 #include "Vehicle.h"
 #include "InstanceScript.h"
@@ -615,6 +616,12 @@ struct boss_alakir : public BossAI
                     DoCastSelf(SPELL_LIGHTNING_ROD_PERIODIC);
                     break;
                 case EVENT_STATIC_SHOCK:
+                    // Wind Burst also starts their shared cooldown on completion.
+                    if (me->GetSpellHistory()->HasCooldown(SPELL_STATIC_SHOCK))
+                    {
+                        events.Repeat(250ms);
+                        break;
+                    }
                     DoCastAOE(SPELL_STATIC_SHOCK);
                     events.Repeat(6s);
                     break;
