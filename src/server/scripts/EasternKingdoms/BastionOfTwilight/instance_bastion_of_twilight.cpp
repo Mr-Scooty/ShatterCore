@@ -20,10 +20,12 @@
 #include "Containers.h"
 #include "bastion_of_twilight.h"
 #include "GameObject.h"
+#include "InstanceSaveMgr.h"
 #include "InstanceScript.h"
 #include "Map.h"
 #include "MotionMaster.h"
 #include "TemporarySummon.h"
+#include <random>
 
 namespace BastionOfTwilight
 {
@@ -106,11 +108,11 @@ class instance_bastion_of_twilight final : public InstanceMapScript
 
                 if (!map->IsHeroic())
                 {
-                    _activeDragonFlags = 0;
-                    std::vector<BoTHalfusDragonFlags> activeDragons = { DRAGON_FLAG_NETHER_SCION, DRAGON_FLAG_SLATE_DRAGON, DRAGON_FLAG_STORM_RIDER, DRAGON_FLAG_TIME_WARDEN, DRAGON_FLAG_EMERALD_WHELPS };
-                    Trinity::Containers::RandomResize(activeDragons, 3);
-                    for (BoTHalfusDragonFlags flag : activeDragons)
-                        _activeDragonFlags |= flag;
+                    // Both normal sizes share a selection for the entire raid week, even after a grid or instance reload.
+                    std::mt19937 rotation(uint32(sInstanceSaveMgr->GetResetTimeFor(map->GetId(), RAID_DIFFICULTY_10MAN_NORMAL)));
+                    std::array dragons = { DRAGON_FLAG_NETHER_SCION, DRAGON_FLAG_SLATE_DRAGON, DRAGON_FLAG_STORM_RIDER, DRAGON_FLAG_TIME_WARDEN, DRAGON_FLAG_EMERALD_WHELPS };
+                    std::shuffle(dragons.begin(), dragons.end(), rotation);
+                    _activeDragonFlags = dragons[0] | dragons[1] | dragons[2];
                 }
 
                 if ((_activeDragonFlags & DRAGON_FLAG_TIME_WARDEN) != 0)
@@ -181,8 +183,25 @@ class instance_bastion_of_twilight final : public InstanceMapScript
             void OnCreatureRemove(Creature* creature) override
             {
                 InstanceScript::OnCreatureRemove(creature);
-                if (creature->GetEntry() == NPC_INVISIBLE_STALKER)
-                    _dancingFlamesInvisibleStalkerGUIDs.erase(creature->GetGUID());
+                switch (creature->GetEntry())
+                {
+                    case NPC_INVISIBLE_STALKER:
+                        _dancingFlamesInvisibleStalkerGUIDs.erase(creature->GetGUID());
+                        break;
+                    case NPC_VALIONA_DUMMY:
+                        _valionaDummyGUIDs.erase(creature->GetGUID());
+                        if (_valionaAuraDummyGUID == creature->GetGUID())
+                            _valionaAuraDummyGUID.Clear();
+                        break;
+                    case NPC_UNSTABLE_TWILIGHT:
+                        _unstableTwilightGUIDs.erase(creature->GetGUID());
+                        break;
+                    case NPC_COLLAPSING_TWILIGHT_PORTAL:
+                        _collapsingTwilightPortalGUIDs.erase(creature->GetGUID());
+                        break;
+                    default:
+                        break;
+                }
             }
 
             void OnGameObjectCreate(GameObject* go) override
@@ -210,29 +229,27 @@ class instance_bastion_of_twilight final : public InstanceMapScript
                         }
                         break;
                     case DATA_THERALION_AND_VALIONA:
-                        if (state == FAIL)
+                        if (state == FAIL || state == DONE)
                         {
-                            for (ObjectGuid guid : _valionaDummyGUIDs)
+                            // Despawning a creature can call OnCreatureRemove synchronously.
+                            GuidSet dummies;
+                            dummies.swap(_valionaDummyGUIDs);
+                            dummies.merge(_unstableTwilightGUIDs);
+                            for (ObjectGuid guid : dummies)
                                 if (Creature* creature = instance->GetCreature(guid))
-                                    creature->DespawnOrUnsummon(0ms, 30s);
+                                    creature->DespawnOrUnsummon(0ms, state == FAIL ? 30s : 0s);
 
-                            for (ObjectGuid guid : _unstableTwilightGUIDs)
-                                if (Creature* creature = instance->GetCreature(guid))
-                                    creature->DespawnOrUnsummon(0ms, 30s);
-
-                            _valionaDummyGUIDs.clear();
+                            _valionaAuraDummyGUID.Clear();
                             _collapsingTwilightPortalGUIDs.clear();
                         }
-                        else if (state == DONE)
+                        // The airborne sibling can retain a victim after the ground dragon evades.
+                        if (state == FAIL)
+                            for (uint32 sibling : { DATA_VALIONA, DATA_THERALION })
+                                if (Creature* dragon = GetCreature(sibling); dragon && dragon->IsEngaged())
+                                    dragon->AI()->EnterEvadeMode();
+
+                        if (state == DONE)
                         {
-                            for (ObjectGuid guid : _valionaDummyGUIDs)
-                                if (Creature* creature = instance->GetCreature(guid))
-                                    creature->DespawnOrUnsummon();
-
-                            for (ObjectGuid guid : _unstableTwilightGUIDs)
-                                if (Creature* creature = instance->GetCreature(guid))
-                                    creature->DespawnOrUnsummon();
-
                             events.ScheduleEvent(EVENT_CHOGALL_TALK_THERALION_AND_VALIONA_DEAD, 6s);
                             CheckFullHeroicCompleted();
                         }
@@ -312,7 +329,7 @@ class instance_bastion_of_twilight final : public InstanceMapScript
                 switch (type)
                 {
                     case DATA_RANDOM_VALIONA_DUMMY:
-                        return Trinity::Containers::SelectRandomContainerElement(_valionaDummyGUIDs);
+                        return _valionaDummyGUIDs.empty() ? ObjectGuid::Empty : Trinity::Containers::SelectRandomContainerElement(_valionaDummyGUIDs);
                     case DATA_VALIONA_AURA_DUMMY:
                         return _valionaAuraDummyGUID;
                     case DATA_EGG_LEFT:
@@ -365,7 +382,7 @@ class instance_bastion_of_twilight final : public InstanceMapScript
                             }
 
                             // Between one and three stalkers cast the dancing flames at the same time. We now have to select a range within the guidset
-                            uint32 castingStalkerNum = std::min<uint32>(urand(1, 3), (_dancingFlamesInvisibleStalkerGUIDs.size() - 1));
+                            uint32 castingStalkerNum = std::min<uint32>(urand(1, 3), _dancingFlamesInvisibleStalkerGUIDs.size());
                             GuidSet::const_iterator startIterator = _dancingFlamesInvisibleStalkerGUIDs.begin();
                             GuidSet::const_iterator endIterator = _dancingFlamesInvisibleStalkerGUIDs.begin();
                             std::advance(endIterator, castingStalkerNum);
@@ -404,7 +421,7 @@ class instance_bastion_of_twilight final : public InstanceMapScript
                     case EVENT_ID_NETHER_SCION_FREED:
                     case EVENT_ID_STORM_RIDER_FREED:
                     case EVENT_ID_TIME_WARDEN_FREED:
-                        if (objTarget->IsCreature())
+                        if (objTarget && objTarget->IsCreature())
                             if (CreatureAI* ai = objTarget->ToCreature()->AI())
                                 ai->DoAction(ACTION_DRAGON_FREED);
                         break;
