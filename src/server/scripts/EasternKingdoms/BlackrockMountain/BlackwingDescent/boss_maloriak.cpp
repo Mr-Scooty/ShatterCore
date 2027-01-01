@@ -637,6 +637,11 @@ struct npc_maloriak_flash_freeze : public NullCreatureAI
 
     void JustAppeared() override
     {
+        // Flash Freeze never engages a victim. Passive regeneration
+        // would restore a third of the block's health every two seconds.
+        if (!me->GetMap()->IsHeroic())
+            me->setRegeneratingHealth(false);
+
         me->ApplySpellImmune(0, IMMUNITY_ID, sSpellMgr->GetSpellIdForDifficulty(SPELL_GROWTH_CATALYST, me), true);
         DoCastSelf(SPELL_FLASH_FREEZE_VISUAL);
         Creature* creature = me;
