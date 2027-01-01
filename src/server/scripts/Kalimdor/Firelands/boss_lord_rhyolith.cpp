@@ -379,6 +379,10 @@ struct boss_lord_rhyolith : public BossAI
                 }, 1s);
                 summons.Summon(summon);
                 break;
+            case NPC_LIQUID_OBSIDIAN:
+                summon->SetWalk(true);
+                summons.Summon(summon);
+                break;
             case NPC_UNLEASHED_FLAME:
                 summon->CastSpell(nullptr, SPELL_UNLEASHED_FLAME_AURA);
                 summon->CastSpell(nullptr, SPELL_UNLEASHED_FLAME_CHANNELING);
@@ -442,6 +446,7 @@ struct boss_lord_rhyolith : public BossAI
             }
 
             // Despawn all summons except for volcanos that have been turned into craters
+            summons.DespawnEntry(NPC_LIQUID_OBSIDIAN);
             summons.DespawnEntry(NPC_FRAGMENT_OF_RHYOLITH);
             summons.DespawnEntry(NPC_SPARK_OF_RHYOLITH);
             summons.DespawnEntry(NPC_VOLCANO);
@@ -648,7 +653,8 @@ struct boss_lord_rhyolith : public BossAI
                 case EVENT_UNLEASHED_FLAME:
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 50.f, true))
                         DoCast(target, SPELL_UNLEASHED_FLAME);
-                    events.Repeat(6s);
+                    // Each beam lasts 20 seconds. Keep three paths in play.
+                    events.Repeat(7s);
                     break;
                 case EVENT_SUPERHEATED:
                     DoCastSelf(SPELL_SUPERHEATED);
@@ -1032,10 +1038,14 @@ struct npc_rhyolith_liquid_obsidian : public PassiveAI
                     if (Creature* rhyolith = _instance->GetCreature(DATA_LORD_RHYOLITH))
                     {
                         if (me->GetExactDist2d(rhyolith) < 10.f)
-                            DoCastAOE(SPELL_FUSE); // restores Obsidian Armor and kills the caster via its instakill effect
+                        {
+                            me->StopMoving();
+                            DoCast(rhyolith, SPELL_FUSE);
+                            _events.Repeat(2s);
+                        }
                         else
                         {
-                            me->GetMotionMaster()->MovePoint(POINT_NONE, rhyolith->GetPosition());
+                            me->GetMotionMaster()->MovePoint(POINT_NONE, rhyolith->GetPosition(), false);
                             _events.Repeat(1s);
                         }
                     }

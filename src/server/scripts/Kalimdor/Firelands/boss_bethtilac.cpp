@@ -86,7 +86,8 @@ enum Spells
     SPELL_SEEPING_VENOM             = 97079,  // Leap onto a player within reach + fire DoT (99130 is the finder dummy)
 
     // Engorged Broodling (heroic)
-    SPELL_BROODLING_FIXATE          = 100011, // Triggers 100014 (threat lock, aura script below)
+    SPELL_BROODLING_FIXATE          = 100011,
+    SPELL_BROODLING_FIXATE_AURA     = 100014,
     SPELL_VOLATILE_BURST            = 99990,  // Explosion; eff2 = native self-instakill. Difficulty chained.
     SPELL_VOLATILE_POISON           = 99276,  // Puddle aura, carried by an Invisible Man (54295): ticks 99278 (damage + 50% slow)
 
@@ -149,6 +150,7 @@ enum Points
     POINT_DRONE_ATTACH,
     POINT_FILAMENT_TOP,
     POINT_SPINNER_FALL,
+    POINT_CAVE_EXIT,
 };
 
 enum Texts
@@ -196,6 +198,17 @@ Position const CavePositions[] =
     {  97.9861f, 451.188f, 86.2171f, 3.73500f  },
     {   4.66146f, 484.189f, 79.1088f, 5.65487f },
 };
+
+// The northeast cave is separated from the floor mesh by a ledge.
+// Descend its ramp before requesting a follow path through the arena.
+bool LeaveNortheastCave(Creature* add)
+{
+    if (add->GetExactDist2d(&CavePositions[2]) > 6.0f)
+        return false;
+
+    add->GetMotionMaster()->MovePoint(POINT_CAVE_EXIT, Position(86.f, 431.f, 76.35f), false);
+    return true;
+}
 
 uint32 const NPC_VOLATILE_POISON_TRIGGER = 54295; // "Invisible Man", carries the puddle aura
 
@@ -953,8 +966,15 @@ struct npc_cinderweb_spiderling : public ScriptedAI
 
     void IsSummonedBy(Unit* /*summoner*/) override
     {
-        _events.ScheduleEvent(EVENT_SPIDERLING_MOVE, 1s);
+        if (!LeaveNortheastCave(me))
+            _events.ScheduleEvent(EVENT_SPIDERLING_MOVE, 1s);
         _events.ScheduleEvent(EVENT_SPIDERLING_VENOM, 2s);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == POINT_MOTION_TYPE && id == POINT_CAVE_EXIT)
+            _events.ScheduleEvent(EVENT_SPIDERLING_MOVE, 1ms);
     }
 
     void UpdateAI(uint32 diff) override
@@ -1027,8 +1047,17 @@ struct npc_engorged_broodling : public ScriptedAI
 
     void IsSummonedBy(Unit* /*summoner*/) override
     {
-        AcquireTarget();
-        _events.ScheduleEvent(EVENT_BROODLING_CHECK_CONTACT, 500ms);
+        if (!LeaveNortheastCave(me))
+        {
+            AcquireTarget();
+            _events.ScheduleEvent(EVENT_BROODLING_CHECK_CONTACT, 500ms);
+        }
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == POINT_MOTION_TYPE && id == POINT_CAVE_EXIT)
+            _events.ScheduleEvent(EVENT_BROODLING_CHECK_CONTACT, 1ms);
     }
 
     void UpdateAI(uint32 diff) override
@@ -1066,6 +1095,22 @@ private:
     ObjectGuid _victimGUID;
     bool _exploded;
 
+    void JustDied(Unit* /*killer*/) override
+    {
+        ClearFixate();
+    }
+
+    void ClearFixate()
+    {
+        if (Player* oldTarget = ObjectAccessor::GetPlayer(*me, _victimGUID))
+        {
+            oldTarget->RemoveAurasDueToSpell(SPELL_BROODLING_FIXATE, me->GetGUID());
+            oldTarget->RemoveAurasDueToSpell(SPELL_BROODLING_FIXATE_AURA, me->GetGUID());
+        }
+        _victimGUID.Clear();
+        me->GetMotionMaster()->Clear();
+    }
+
     void AcquireTarget()
     {
         std::vector<Player*> candidates;
@@ -1074,22 +1119,31 @@ private:
                 if (player->IsAlive() && !player->IsGameMaster() && !IsOnWeb(player))
                     candidates.push_back(player);
 
+        me->InterruptNonMeleeSpells(true);
+        ClearFixate();
         if (candidates.empty())
             return;
 
         Player* target = Trinity::Containers::SelectRandomContainerElement(candidates);
         _victimGUID = target->GetGUID();
         DoCast(target, SPELL_BROODLING_FIXATE, true); // triggers 100014 (threat lock)
-        me->GetMotionMaster()->MoveFollow(target, 0.0f, 0.0f);
+        me->GetMotionMaster()->MoveFollow(target, 0.0f, 0.0f); // keep chasing until contact
     }
 
     void Explode()
     {
         _exploded = true;
+        // The infinite Fixate channel otherwise blocks Volatile Burst.
+        me->InterruptNonMeleeSpells(true);
+        ClearFixate();
         // The puddle outlives the corpse: an invisible trigger carries the aura.
-        if (Creature* trigger = me->SummonCreature(NPC_VOLATILE_POISON_TRIGGER, me->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 45000))
-            trigger->CastSpell(trigger, SPELL_VOLATILE_POISON, true);
-        DoCastAOE(SPELL_VOLATILE_BURST); // eff2 = self-instakill
+        if (Creature* beth = me->GetInstanceScript()->GetCreature(DATA_BETHTILAC))
+            if (Creature* trigger = beth->SummonCreature(NPC_VOLATILE_POISON_TRIGGER, me->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 45s))
+            {
+                trigger->SetFaction(me->GetFaction());
+                trigger->CastSpell(trigger, SPELL_VOLATILE_POISON, true);
+            }
+        DoCastAOE(SPELL_VOLATILE_BURST, true); // eff2 = self-instakill
     }
 };
 
@@ -1157,6 +1211,31 @@ class spell_bethtilac_smoldering_devastation : public SpellScript
     }
 };
 
+// Both spells search the entire area even when cast on a specific unit.
+// Keep the single ground target chosen by the spinner or drone AI.
+class spell_bethtilac_ground_target : public SpellScript
+{
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        targets.remove_if([](WorldObject* obj) { return !obj->IsPlayer() || IsOnWeb(obj); });
+        if (!_target)
+        {
+            if (Unit* chosen = GetExplTargetUnit())
+                _target = chosen->GetGUID();
+            else if (!targets.empty())
+                _target = Trinity::Containers::SelectRandomContainerElement(targets)->GetGUID();
+        }
+        targets.remove_if([this](WorldObject* obj) { return obj->GetGUID() != _target; });
+    }
+
+    ObjectGuid _target;
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_bethtilac_ground_target::FilterTargets, EFFECT_ALL, TARGET_UNIT_SRC_AREA_ENEMY);
+    }
+};
+
 // 99526 (drone) / 100014 (broodling) Fixate: hard threat lock for the aura's
 // duration; the caster returns to its tank when the lock ends.
 class spell_bethtilac_fixate : public AuraScript
@@ -1164,13 +1243,17 @@ class spell_bethtilac_fixate : public AuraScript
     void OnApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         if (Unit* caster = GetCaster())
-            caster->GetThreatManager().AddThreat(GetTarget(), 50000000.0f, nullptr, true, true);
+        {
+            caster->GetThreatManager().AddThreat(GetTarget(), 0.0f);
+            caster->GetThreatManager().FixateTarget(GetTarget());
+        }
     }
 
     void OnRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
         if (Unit* caster = GetCaster())
-            caster->GetThreatManager().AddThreat(GetTarget(), -50000000.0f, nullptr, true, true);
+            if (caster->GetThreatManager().GetFixateTarget() == GetTarget())
+                caster->GetThreatManager().ClearFixate();
     }
 
     void Register() override
@@ -1219,6 +1302,7 @@ void AddSC_boss_bethtilac()
     RegisterSpellScript(spell_bethtilac_ember_flare);
     RegisterSpellScript(spell_bethtilac_venom_rain);
     RegisterSpellScript(spell_bethtilac_smoldering_devastation);
+    RegisterSpellScript(spell_bethtilac_ground_target);
     RegisterSpellScript(spell_bethtilac_fixate);
     RegisterSpellScript(spell_bethtilac_widows_kiss);
 }

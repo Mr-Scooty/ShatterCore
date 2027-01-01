@@ -4951,6 +4951,25 @@ void SpellMgr::LoadSpellInfoCorrections()
         spellInfo->Effects[EFFECT_0].TargetARadiusEntry = sSpellRadiusStore.LookupEntry(EFFECT_RADIUS_3_YARDS);
     });
 
+    // Fuse. Rhyolith's body is untargetable while players steer the feet.
+    // Liquid Obsidian already knows its target through the instance.
+    ApplySpellFix({ 99875 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->AttributesEx6 |= SPELL_ATTR6_CAN_TARGET_UNTARGETABLE;
+        for (SpellEffIndex index : { EFFECT_0, EFFECT_2 })
+        {
+            spellInfo->Effects[index].TargetA = SpellImplicitTargetInfo(TARGET_UNIT_TARGET_ANY);
+            spellInfo->Effects[index].TargetB = SpellImplicitTargetInfo();
+        }
+    });
+
+    // Ragnaros - Dreadflame. The persistent area has no client radius.
+    // Patches occupy adjacent points on a five-yard grid.
+    ApplySpellFix({ 100692 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->Effects[EFFECT_0].TargetARadiusEntry = sSpellRadiusStore.LookupEntry(EFFECT_RADIUS_3_YARDS);
+    });
+
     // Al'Akir
 
     // Normal Acid Rain gained a 20 second interval in 4.2. Keep the
