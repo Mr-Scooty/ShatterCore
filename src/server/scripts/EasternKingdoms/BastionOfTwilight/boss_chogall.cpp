@@ -427,7 +427,9 @@ struct boss_chogall final : public BossAI
 
             if (!events.IsInPhase(PHASE_HEROIC_DEATH))
             {
+                events.Reset();
                 events.SetPhase(PHASE_HEROIC_DEATH);
+                me->InterruptNonMeleeSpells(true);
                 me->AttackStop();
                 me->SetReactState(REACT_PASSIVE);
                 Talk(SAY_DEATH_HEROIC);
