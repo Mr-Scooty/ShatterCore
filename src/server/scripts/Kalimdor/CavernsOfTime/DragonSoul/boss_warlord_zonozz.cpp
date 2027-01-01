@@ -274,7 +274,7 @@ struct boss_warlord_zonozz : public BossAI
         DoCastSelf(SPELL_DARKNESS, true);
 
         StartBlackBlood();
-        if (IsHeroicZonozz(me->GetMap()))
+        if (!IsLFR(instance))
             SummonTentacles();
 
         events.ScheduleEvent(EVENT_BLACK_BLOOD_END, 30s, 0, PHASE_BLACK_BLOOD);
@@ -440,6 +440,11 @@ private:
         };
 
         summonRing(EyePositions, is25 ? 8 : 5);
+        // On normal the eyes fire Shadow Gaze from the edge, but the
+        // attackable tentacles and their stacking debuff are heroic only.
+        if (!IsHeroicZonozz(me->GetMap()))
+            return;
+
         summonRing(FlailPositions, is25 ? 4 : 1);
         summonRing(ClawPositions, is25 ? 2 : 1);
     }

@@ -16,7 +16,10 @@
  */
 
 #include "dragon_soul.h"
+#include "GameObject.h"
+#include "GameObjectAI.h"
 #include "InstanceScript.h"
+#include "Log.h"
 #include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
@@ -100,7 +103,9 @@ enum Spells
     // Intro assault event
     SPELL_FROSTBOLT                     = 109334, // Twilight Frost Evoker
     SPELL_SHACKLES_OF_ICE               = 109423, // Twilight Frost Evoker
-    SPELL_FROST_CORRUPTION              = 109333, // Twilight Frost Evoker
+    SPELL_FROST_CORRUPTION              = 109333, // Lieutenant Shara
+    SPELL_SHATTER                       = 109393,
+    SPELL_BLIZZARD                      = 109360,
     SPELL_CHAIN_LIGHTNING               = 109348, // Stormborn Myrmidon
     SPELL_SPARK                         = 109368, // Stormborn Myrmidon
     SPELL_CHAIN_LIGHTNING_ADEPT         = 109427, // Stormbinder Adept
@@ -136,7 +141,8 @@ enum Actions
     // Crystal Conductor visual states (boss AI owns the charge bookkeeping)
     ACTION_CONDUCTOR_INERT = 1,
     ACTION_CONDUCTOR_CHARGE,
-    ACTION_CONDUCTOR_RESET
+    ACTION_CONDUCTOR_RESET,
+    ACTION_START_INTRO
 };
 
 enum Points
@@ -147,6 +153,7 @@ enum Points
 
 enum MiscConst
 {
+    NPC_LIEUTENANT_SHARA = 57821,
     NPC_WORLD_TRIGGER  = 22515, // Frostflake Snare patch stalker
     GUID_TOMB_VICTIM   = 1,
     GUID_LANCE_TARGET  = 2
@@ -267,23 +274,21 @@ void ApplyLFRDamageReduction(InstanceScript const* instance, uint32& damage)
         damage = damage * LFR_DAMAGE_PCT / 100;
 }
 
-// Intro assault event: six waves from the Twilight Portals. 25 player raids
+// Assault on the Eye. The final wave is Lieutenant Shara. 25 player raids
 // use the dedicated (entry + 1) templates at higher counts.
 struct IntroWaveEntry
 {
     uint32 Entry;
-    uint8 Count10;
-    uint8 Count25;
+    uint8 Count;
 };
 
-std::vector<IntroWaveEntry> const IntroWaves[6] =
+std::vector<IntroWaveEntry> const IntroWaves[] =
 {
-    { { NPC_TWILIGHT_FROST_EVOKER, 2, 3 } },
-    { { NPC_STORMBORN_MYRMIDON,    2, 3 } },
-    { { NPC_STORMBINDER_ADEPT,     2, 3 }, { NPC_CORRUPTED_FRAGMENT, 4, 8 } },
-    { { NPC_TWILIGHT_FROST_EVOKER, 2, 3 }, { NPC_STORMBORN_MYRMIDON, 1, 2 } },
-    { { NPC_STORMBINDER_ADEPT,     2, 3 }, { NPC_TWILIGHT_FROST_EVOKER, 2, 3 } },
-    { { NPC_TWILIGHT_FROST_EVOKER, 1, 2 }, { NPC_STORMBORN_MYRMIDON, 1, 2 }, { NPC_STORMBINDER_ADEPT, 1, 2 }, { NPC_CORRUPTED_FRAGMENT, 6, 10 } }
+    { { NPC_TWILIGHT_FROST_EVOKER, 2 }, { NPC_STORMBORN_MYRMIDON, 2 } },
+    { { NPC_STORMBINDER_ADEPT, 1 }, { NPC_CORRUPTED_FRAGMENT, 6 } },
+    { { NPC_TWILIGHT_FROST_EVOKER, 2 }, { NPC_STORMBINDER_ADEPT, 2 }, { NPC_STORMBORN_MYRMIDON, 2 } },
+    { { NPC_CORRUPTED_FRAGMENT, 10 } },
+    { { NPC_LIEUTENANT_SHARA, 1 } }
 };
 
 bool IsIntroAddEntry(uint32 entry)
@@ -298,12 +303,31 @@ bool IsIntroAddEntry(uint32 entry)
         case NPC_STORMBINDER_ADEPT + 1:
         case NPC_CORRUPTED_FRAGMENT:
         case NPC_CORRUPTED_FRAGMENT + 1:
+        case NPC_LIEUTENANT_SHARA:
+        case NPC_LIEUTENANT_SHARA + 1:
             return true;
         default:
             return false;
     }
 }
 }
+
+struct go_ds_focusing_iris : public GameObjectAI
+{
+    explicit go_ds_focusing_iris(GameObject* go) : GameObjectAI(go) { }
+
+    bool GossipHello(Player* player) override
+    {
+        InstanceScript* instance = me->GetInstanceScript();
+        if (instance && player->IsAlive() && !player->IsInCombat()
+            && !instance->IsEncounterInProgress() && instance->GetBossState(DATA_HAGARA_THE_STORMBINDER) != DONE
+            && instance->CheckRequiredBosses(DATA_HAGARA_THE_STORMBINDER, player))
+            if (Creature* hagara = instance->GetCreature(DATA_HAGARA_THE_STORMBINDER))
+                hagara->AI()->DoAction(ACTION_START_INTRO);
+
+        return true;
+    }
+};
 
 struct boss_hagara : public BossAI
 {
@@ -342,16 +366,6 @@ struct boss_hagara : public BossAI
         // scripts; this handles melee and periodic ticks
         if (damageType != SPELL_DIRECT_DAMAGE)
             ApplyLFRDamageReduction(instance, damage);
-    }
-
-    void MoveInLineOfSight(Unit* who) override
-    {
-        if (!_introRunning && !instance->GetData(DATA_HAGARA_INTRO_DONE)
-            && who->GetTypeId() == TYPEID_PLAYER && !who->ToPlayer()->IsGameMaster()
-            && me->IsWithinDistInMap(who, 60.0f))
-            StartIntroEvent();
-
-        BossAI::MoveInLineOfSight(who);
     }
 
     void JustEngagedWith(Unit* who) override
@@ -424,7 +438,11 @@ struct boss_hagara : public BossAI
         _DespawnAtEvade();
     }
 
-    void DoAction(int32 /*action*/) override { }
+    void DoAction(int32 action) override
+    {
+        if (action == ACTION_START_INTRO && !_introRunning && !instance->GetData(DATA_HAGARA_INTRO_DONE))
+            StartIntroEvent();
+    }
 
     void MovementInform(uint32 type, uint32 pointId) override
     {
@@ -607,7 +625,7 @@ private:
         _introWave = 0;
         _introAlive = 0;
         summons.DespawnEntry(NPC_HAGARA_TWILIGHT_PORTAL);
-        for (uint32 entry : { NPC_TWILIGHT_FROST_EVOKER, NPC_STORMBORN_MYRMIDON, NPC_STORMBINDER_ADEPT, NPC_CORRUPTED_FRAGMENT })
+        for (uint32 entry : std::initializer_list<uint32>{ NPC_TWILIGHT_FROST_EVOKER, NPC_STORMBORN_MYRMIDON, NPC_STORMBINDER_ADEPT, NPC_CORRUPTED_FRAGMENT, NPC_LIEUTENANT_SHARA })
         {
             summons.DespawnEntry(entry);
             summons.DespawnEntry(entry + 1); // 25 player templates
@@ -624,7 +642,7 @@ private:
 
         for (IntroWaveEntry const& waveEntry : IntroWaves[_introWave])
         {
-            uint8 const count = is25 ? waveEntry.Count25 : waveEntry.Count10;
+            uint8 const count = waveEntry.Count;
             for (uint8 i = 0; i < count; ++i)
             {
                 Position pos = TwilightPortalPositions[portal];
@@ -1522,6 +1540,20 @@ struct npc_hagara_intro_add : public ScriptedAI
                 _scheduler.Schedule(6s, 10s, [this](TaskContext context)
                 {
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 60.0f, true))
+                        DoCast(target, SPELL_BLIZZARD);
+                    context.Repeat(14s, 18s);
+                });
+                break;
+            case NPC_LIEUTENANT_SHARA:
+            case NPC_LIEUTENANT_SHARA + 1:
+                _scheduler.Schedule(3s, [this](TaskContext context)
+                {
+                    DoCastVictim(SPELL_SHATTER);
+                    context.Repeat(6s, 8s);
+                });
+                _scheduler.Schedule(6s, [this](TaskContext context)
+                {
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 60.0f, true))
                         DoCast(target, SPELL_FROST_CORRUPTION);
                     context.Repeat(14s, 18s);
                 });
@@ -1896,6 +1928,7 @@ void AddSC_boss_hagara()
     using namespace DragonSoul;
     using namespace DragonSoul::Hagara;
 
+    RegisterGameObjectAI(go_ds_focusing_iris);
     RegisterDragonSoulCreatureAI(boss_hagara);
     RegisterDragonSoulCreatureAI(npc_hagara_ice_tomb);
     RegisterDragonSoulCreatureAI(npc_hagara_ice_lance);
