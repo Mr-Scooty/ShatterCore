@@ -1250,6 +1250,10 @@ void Group::NeedBeforeGreed(Loot* loot, WorldObject* lootedObject)
 
                 loot->items[itemSlot].is_blocked = true;
 
+                // Trade eligibility must use the same kill snapshot as the roll.
+                if (isLFRGroup())
+                    std::erase_if(i->allowedGUIDs, [&r](ObjectGuid guid) { return !r->playerVote.count(guid); });
+
                 //Broadcast Pass and Send Rollstart
                 for (Roll::PlayerVote::const_iterator itr = r->playerVote.begin(); itr != r->playerVote.end(); ++itr)
                 {
@@ -1388,6 +1392,82 @@ void Group::MasterLoot(Loot* loot, WorldObject* pLootedObject)
     }
 }
 
+// Patch 4.3 used the assigned Raid Finder role, independent of the active
+// talent tree. Dragon Soul's item records contain class masks but no role mask.
+static bool HasRaidFinderNeedBonus(Player const* player, uint8 role, Roll& roll)
+{
+    using namespace lfg;
+
+    if (!player->GetInstanceScript() || !player->GetInstanceScript()->IsLFR() ||
+        !(role & (PLAYER_ROLE_TANK | PLAYER_ROLE_HEALER | PLAYER_ROLE_DAMAGE)))
+        return false;
+
+    // 4.3.2 removed the bonus after winning another copy on this kill.
+    for (LootItem const& item : roll.getLoot()->items)
+        if (item.itemid == roll.itemid && item.rollWinnerGUID == player->GetGUID())
+            return false;
+
+    if (roll.itemid >= 78862 && roll.itemid <= 78876) // Tier 13 tokens
+        return true;
+
+    // Procs cannot be inferred from base stats alone.
+    switch (roll.itemid)
+    {
+        case 77969: // Seal of the Seven Signs
+        case 77976: // Heart of Unliving
+        case 77981: // Windward Heart
+        case 78485: // Maw of the Dragonlord
+            return role & PLAYER_ROLE_HEALER;
+        case 77970: // Soulshifter Vortex
+        case 77978: // Resolve of Undying
+        case 77983: // Indomitable Pride
+        case 78488: // Souldrinker
+            return role & PLAYER_ROLE_TANK;
+        case 77973: // Starcatcher Compass
+        case 77974: // Wrath of Unchaining
+        case 77979: // Vial of Shadows
+            return (role & PLAYER_ROLE_DAMAGE) || ((role & PLAYER_ROLE_TANK) && player->getClass() == CLASS_DRUID);
+        case 77971: // Insignia of the Corrupted Mind
+        case 77972: // Creche of the Final Dragon
+        case 77975: // Will of Unbinding
+        case 77977: // Eye of Unmaking
+        case 77980: // Cunning of the Cruel
+        case 77982: // Bone-Link Fetish
+        case 78484: // Rathrak, the Poisonous Mind
+            return role & PLAYER_ROLE_DAMAGE;
+        default:
+            break;
+    }
+
+    ItemTemplate const* item = sObjectMgr->GetItemTemplate(roll.itemid);
+    if (!item)
+        return false;
+
+    bool agility = false, intellect = false, hit = false, spirit = false;
+    for (uint32 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
+        switch (item->GetItemStatType(i))
+        {
+            case ITEM_MOD_DODGE_RATING:
+            case ITEM_MOD_PARRY_RATING:
+                return role & PLAYER_ROLE_TANK;
+            case ITEM_MOD_AGILITY:    agility = true; break;
+            case ITEM_MOD_INTELLECT:  intellect = true; break;
+            case ITEM_MOD_HIT_RATING: hit = true; break;
+            case ITEM_MOD_SPIRIT:     spirit = true; break;
+            default: break;
+        }
+
+    if (role & PLAYER_ROLE_TANK)
+        return agility && player->getClass() == CLASS_DRUID;
+    if (role & PLAYER_ROLE_HEALER)
+        return intellect && !hit;
+    if (intellect && (player->getClass() == CLASS_WARRIOR || player->getClass() == CLASS_DEATH_KNIGHT ||
+        player->getClass() == CLASS_HUNTER || player->getClass() == CLASS_ROGUE || player->getClass() == CLASS_PALADIN))
+        return false;
+    return (role & PLAYER_ROLE_DAMAGE) && (!spirit || player->getClass() == CLASS_DRUID ||
+        player->getClass() == CLASS_PRIEST || player->getClass() == CLASS_SHAMAN);
+}
+
 void Group::CountRollVote(ObjectGuid playerGUID, ObjectGuid Guid, uint8 Choice)
 {
     Rolls::iterator rollI = GetRoll(Guid);
@@ -1403,6 +1483,19 @@ void Group::CountRollVote(ObjectGuid playerGUID, ObjectGuid Guid, uint8 Choice)
     if (roll->getLoot())
         if (roll->getLoot()->items.empty())
             return;
+
+    if (isLFRGroup() && Choice < MAX_ROLL_TYPE)
+    {
+        if (itr->second != NOT_EMITED_YET)
+            return;
+        if (Choice == ROLL_NEED)
+        {
+            Player* player = ObjectAccessor::FindConnectedPlayer(playerGUID);
+            if (!player || !(roll->rollVoteMask & ROLL_FLAG_TYPE_NEED) ||
+                !player->CanRollNeedForItem(sObjectMgr->GetItemTemplate(roll->itemid)))
+                return;
+        }
+    }
 
     switch (Choice)
     {
@@ -1477,6 +1570,8 @@ void Group::CountTheRoll(Rolls::iterator rollI, Map* allowedMap)
                 }
 
                 uint8 randomN = urand(1, 100);
+                if (isLFRGroup() && HasRaidFinderNeedBonus(player, GetLfgRoles(itr->first), *roll))
+                    randomN += 100;
                 SendLootRoll(ObjectGuid::Empty, itr->first, randomN, ROLL_NEED, *roll);
                 if (maxresul < randomN)
                 {
@@ -1492,7 +1587,7 @@ void Group::CountTheRoll(Rolls::iterator rollI, Map* allowedMap)
 
                 if (player && player->GetSession())
                 {
-                    player->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_ROLL_NEED_ON_LOOT, roll->itemid, maxresul);
+                    player->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_ROLL_NEED_ON_LOOT, roll->itemid, maxresul > 100 ? maxresul - 100 : maxresul);
 
                     ItemPosCountVec dest;
                     LootItem* item = &(roll->itemSlot >= roll->getLoot()->items.size() ? roll->getLoot()->quest_items[roll->itemSlot - roll->getLoot()->items.size()] : roll->getLoot()->items[roll->itemSlot]);
@@ -1500,6 +1595,8 @@ void Group::CountTheRoll(Rolls::iterator rollI, Map* allowedMap)
                     if (msg == EQUIP_ERR_OK)
                     {
                         item->is_looted = true;
+                        if (isLFRGroup())
+                            item->rollWinnerGUID = maxguid;
                         roll->getLoot()->NotifyItemRemoved(roll->itemSlot);
                         roll->getLoot()->unlootedCount--;
                         player->StoreNewItem(dest, roll->itemid, true, item->randomPropertyId, item->GetAllowedLooters());

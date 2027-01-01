@@ -8298,6 +8298,12 @@ void Player::SendLoot(ObjectGuid guid, LootType loot_type)
     if (ObjectGuid lguid = GetLootGUID())
         m_session->DoLootRelease(lguid);
 
+    auto eligibleForLoot = [this](WorldObject const* source)
+    {
+        InstanceScript const* instance = GetInstanceScript();
+        return !instance || !instance->IsLFR() || instance->IsEligibleForLootRoll(this, source);
+    };
+
     Loot* loot;
     PermissionTypes permission = ALL_PERMISSION;
 
@@ -8331,7 +8337,9 @@ void Player::SendLoot(ObjectGuid guid, LootType loot_type)
             return false;
         };
 
-        if (shouldLootRelease(go, loot_type))
+        // A Raid Finder player saved on a previous kill may still help the raid.
+        // Use this kill's snapshot for both caches and corpses, including passed loot.
+        if (shouldLootRelease(go, loot_type) || !eligibleForLoot(go))
         {
             SendLootRelease(guid);
             return;
@@ -8528,7 +8536,8 @@ void Player::SendLoot(ObjectGuid guid, LootType loot_type)
             return;
         }
 
-        if (loot_type == LOOT_PICKPOCKETING && IsFriendlyTo(creature))
+        if ((loot_type == LOOT_CORPSE && !eligibleForLoot(creature)) ||
+            (loot_type == LOOT_PICKPOCKETING && IsFriendlyTo(creature)))
         {
             SendLootRelease(guid);
             return;
