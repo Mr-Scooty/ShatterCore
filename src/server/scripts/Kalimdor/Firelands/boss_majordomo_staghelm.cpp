@@ -348,9 +348,6 @@ struct boss_majordomo_staghelm : public BossAI
                     break;
                 case EVENT_BALEROC_DIED_3:
                     Talk(SAY_BALEROC_DIED_3);
-                    // The summoned boss has no database spawn to return on grid reload.
-                    if (IsHeroic() && !me->IsEngaged())
-                        me->setActive(false);
                     break;
                 default:
                     break;
