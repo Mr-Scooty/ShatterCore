@@ -227,12 +227,12 @@ public:
         bool SetBossState(uint32 type, EncounterState state) override
         {
             // Loading a saved instance must never re-award a defeated encounter.
-            bool const normalKill = type < EncounterCount && state == DONE && GetBossState(type) == IN_PROGRESS
-                && !IsLFR() && !instance->IsHeroic();
+            bool const raidKill = type < EncounterCount && state == DONE && GetBossState(type) == IN_PROGRESS
+                && !IsLFR();
             if (!InstanceScript::SetBossState(type, state))
                 return false;
 
-            if (normalKill)
+            if (raidKill)
             {
                 constexpr uint32 MoteOfDarkness = 614;
                 constexpr uint32 EssenceOfCorruptedDeathwing = 615;
@@ -316,7 +316,7 @@ public:
                 _spineRollCount = data == expected ? _spineRollCount + 1 : uint32(data == 1);
             }
             else if (type == DATA_ASPECTS_DISABLED && data && !_aspectsDisabled
-                && !IsLFR() && !instance->IsHeroic() && !IsEncounterInProgress())
+                && !IsLFR() && !IsEncounterInProgress())
             {
                 _aspectsDisabled = true;
                 RemovePowerOfTheAspects();
@@ -390,11 +390,11 @@ public:
             return true;
         }
 
-        // Retail heroic progression: prior encounters must have been defeated
-        // on heroic (within this lockout) before a heroic attempt may begin
+        // Only the two Deathwing encounters require an all-heroic save.
+        // The first six still follow the ordinary wing prerequisites.
         bool CheckHeroicGate(uint32 bossId, Player const* player = nullptr) const
         {
-            if (!instance->IsHeroic() || bossId >= EncounterCount)
+            if (!instance->IsHeroic() || (bossId != DATA_SPINE_OF_DEATHWING && bossId != DATA_MADNESS_OF_DEATHWING))
                 return true;
 
             uint32 required = RequiredBossMask[bossId];
@@ -548,7 +548,7 @@ public:
         {
             // Hostile raid creatures only. The friendly Skyfire, the Aspects,
             // player summons and travel vehicles must keep their own stats.
-            if (instance->IsHeroic() || IsLFR() || _aspectsDisabled || !creature->IsAlive()
+            if (IsLFR() || _aspectsDisabled || !creature->IsAlive()
                 || (creature->GetFaction() != 14 && creature->GetFaction() != 16)
                 || creature->IsControlledByPlayer() || creature->IsPet() || creature->IsTotem()
                 || creature->IsTrigger() || creature->HasAura(SpellPresenceOfTheDragonSoul))
@@ -748,7 +748,7 @@ struct npc_ds_lord_afrasastrasz : public ScriptedAI
     {
         InstanceScript* instance = me->GetInstanceScript();
         Group const* group = player->GetGroup();
-        return !instance->IsLFR() && !me->GetMap()->IsHeroic() && !instance->GetData(DATA_ASPECTS_DISABLED)
+        return !instance->IsLFR() && !instance->GetData(DATA_ASPECTS_DISABLED)
             && !instance->IsEncounterInProgress() && !player->IsInCombat()
             && (!group || group->IsLeader(player->GetGUID()));
     }

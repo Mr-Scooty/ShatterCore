@@ -356,7 +356,7 @@ struct boss_morchok : public BossAI
             uint32 const morchokHealthBefore = (combinedHealth + 1) / 2;
             uint32 const morchokHealthAfter = combinedHealthAfter / 2;
 
-            me->SetMaxHealth(GetKohcromHealth(me->GetMap()));
+            SetDragonSoulHealth(me, GetKohcromHealth(me->GetMap()));
             me->SetHealth(morchokHealthBefore);
             _kohcromSpawnHealth = combinedHealthAfter - morchokHealthAfter;
             damage = morchokHealthBefore - morchokHealthAfter;
@@ -406,7 +406,7 @@ struct boss_morchok : public BossAI
             // Both heroic bars use the supplied per-creature value and begin
             // after the hit which crossed 90%, not at the pre-damage value
             // exposed while DamageTaken is running.
-            summon->SetMaxHealth(me->GetMaxHealth());
+            SetDragonSoulHealth(summon, GetKohcromHealth(me->GetMap()));
             summon->SetHealth(_kohcromSpawnHealth ? _kohcromSpawnHealth : me->GetHealth());
             _kohcromSpawnHealth = 0;
         }
@@ -731,7 +731,7 @@ struct npc_kohcrom : public ScriptedAI
         _summons.Summon(summon);
     }
 
-    void JustDied(Unit* /*killer*/) override
+    void JustDied(Unit* killer) override
     {
         _summons.DespawnAll();
         if (_instance)
@@ -739,7 +739,7 @@ struct npc_kohcrom : public ScriptedAI
             _instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
             if (Creature* morchok = _instance->GetCreature(DATA_MORCHOK))
                 if (morchok->IsAlive())
-                    morchok->KillSelf();
+                    Unit::Kill(killer ? killer : morchok, morchok);
         }
     }
 
