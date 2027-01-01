@@ -300,7 +300,7 @@ struct boss_baleroc : public BossAI
                         Talk(EMOTE_DECIMATION_BLADE);
                         Talk(ABILITY_DECIMATION_BLADE);
                     }
-                    events.Repeat(47s);
+                    events.Repeat(45s); // 15s active, then 30s until the next blade
                     break;
                 case EVENT_RESTORE_WEAPONS:
                     SetEquipmentSlots(true);
@@ -755,17 +755,21 @@ class spell_baleroc_tormented_AuraScript : public AuraScript
     {
         Unit* healer = eventInfo.GetActor();
         return healer && healer->GetTypeId() == TYPEID_PLAYER && healer != GetUnitOwner()
+            && !healer->HasAura(SPELL_VITAL_FLAME)
             && eventInfo.GetHealInfo() && eventInfo.GetHealInfo()->GetHeal();
     }
 
     void HandleProc(ProcEventInfo& eventInfo)
     {
         Unit* healer = eventInfo.GetActor();
-        uint32 total = std::max<uint32>(1, GetStackAmount() / 3);
-        if (Aura* spark = healer->GetAura(SPELL_VITAL_SPARK))
-            total += spark->GetStackAmount();
+        uint32 const gained = GetStackAmount() / 3;
+        if (!gained)
+            return;
 
-        healer->CastSpell(healer, SPELL_VITAL_SPARK, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellMod(SPELLVALUE_AURA_STACK, total));
+        if (Aura* spark = healer->GetAura(SPELL_VITAL_SPARK))
+            spark->ModStackAmount(gained);
+        else
+            healer->CastSpell(healer, SPELL_VITAL_SPARK, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellMod(SPELLVALUE_AURA_STACK, gained));
     }
 
     void Register() override
@@ -783,6 +787,7 @@ class spell_baleroc_blaze_of_glory : public AuraScript
     {
         Unit* healer = eventInfo.GetActor();
         return healer && healer->GetTypeId() == TYPEID_PLAYER && healer->HasAura(SPELL_VITAL_SPARK)
+            && !healer->HasAura(SPELL_VITAL_FLAME)
             && eventInfo.GetHealInfo() && eventInfo.GetHealInfo()->GetHeal();
     }
 
@@ -793,12 +798,8 @@ class spell_baleroc_blaze_of_glory : public AuraScript
         if (!spark)
             return;
 
-        // +5% healing per consumed spark; stacks consumed while a Flame is already
-        // burning add to the existing bonus. Sparks are restored when Flame expires.
+        // Flame prevents further Spark gains until it returns these stacks.
         int32 bonus = 5 * spark->GetStackAmount();
-        if (Aura* flame = healer->GetAura(SPELL_VITAL_FLAME))
-            if (AuraEffect const* eff = flame->GetEffect(EFFECT_0))
-                bonus += eff->GetAmount();
 
         healer->RemoveAurasDueToSpell(SPELL_VITAL_SPARK);
         healer->CastSpell(healer, SPELL_VITAL_FLAME, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellBP0(bonus));

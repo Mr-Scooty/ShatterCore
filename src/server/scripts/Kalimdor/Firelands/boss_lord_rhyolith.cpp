@@ -212,10 +212,10 @@ static std::array<uint32, 3> TransformationEntries =
     NPC_LORD_RHYOLITH_PHASE_TWO
 };
 
-static std::array<float, 2> BalanceDamageThresholds =
+static constexpr std::array<uint32, 2> BalanceDamageThresholds =
 {
-    3000.f, // Hotfix (2011-07-01): Rhyolith is now slightly easier to turn in 10-player mode.
-    9000.f
+    3000, // Hotfix (2011-07-01): Rhyolith is now slightly easier to turn in 10-player mode.
+    9000
 };
 
 struct boss_lord_rhyolith : public BossAI
@@ -409,17 +409,18 @@ struct boss_lord_rhyolith : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if ((me->HealthBelowPctDamaged(75, damage) && _transformationCount == 0)
-            || (me->HealthBelowPctDamaged(50, damage) && _transformationCount == 1)
-            || (me->HealthBelowPctDamaged(25, damage) && _transformationCount == 2))
+        // A single shared-health update from both feet can cross several
+        // thresholds. Apply the final model even if no more damage follows.
+        uint8 stage = _transformationCount;
+        while (stage < TransformationEntries.size() && me->HealthBelowPctDamaged(75 - stage * 25, damage))
+            ++stage;
+
+        if (stage != _transformationCount && me->UpdateEntry(TransformationEntries[stage - 1], nullptr, false))
         {
-            me->UpdateEntry(TransformationEntries[_transformationCount], nullptr, false);
-            {
-                // UpdateEntry resets the react state and clears the combat flag which causes false evades, so we gotta handle that problem
-                me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IN_COMBAT);
-                me->SetReactState(REACT_PASSIVE);
-            }
-            ++_transformationCount;
+            // UpdateEntry resets both the combat flag and react state.
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IN_COMBAT);
+            me->SetReactState(REACT_PASSIVE);
+            _transformationCount = stage;
         }
 
         if (_transformationCount == 3 && !events.IsInPhase(PHASE_TWO))
@@ -459,6 +460,8 @@ struct boss_lord_rhyolith : public BossAI
 
             // The volcanos empowering Lord Rhyolith are gone at this point
             me->RemoveAurasDueToSpell(SPELL_MOLTEN_ARMOR);
+            me->RemoveAurasDueToSpell(SPELL_OBSIDIAN_ARMOR);
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BALANCE_BAR);
 
             events.SetPhase(PHASE_TWO);
             events.ScheduleEvent(EVENT_STAND_UP, 3s);
@@ -539,7 +542,6 @@ struct boss_lord_rhyolith : public BossAI
                 {
                     uint32 damageLeft = 0;
                     uint32 damageRight = 0;
-                    int16 balanceOffset = 0;
 
                     if (Creature* footLeft = instance->GetCreature(DATA_LEFT_FOOT))
                         if (CreatureAI* ai = footLeft->AI())
@@ -549,14 +551,9 @@ struct boss_lord_rhyolith : public BossAI
                         if (CreatureAI* ai = footRight->AI())
                             damageRight = ai->GetData(DATA_DAMAGE_PER_SECOND);
 
-                    if (damageLeft != damageRight)
-                    {
-                        uint8 is25ManRaid = Is25ManRaid();
-                        balanceOffset -= uint8(static_cast<float>(damageLeft) / BalanceDamageThresholds[is25ManRaid]);
-                        balanceOffset += uint8(static_cast<float>(damageRight) / BalanceDamageThresholds[is25ManRaid]);
-                    }
-
-                    _currentBalance = std::clamp<int8>(CENTER_BALANCE + balanceOffset, MIN_LEFT_BALANCE, MAX_RIGHT_BALANCE);
+                    uint32 const threshold = BalanceDamageThresholds[Is25ManRaid()];
+                    int32 const offset = int32(damageRight / threshold) - int32(damageLeft / threshold);
+                    _currentBalance = uint8(std::clamp<int32>(CENTER_BALANCE + offset, MIN_LEFT_BALANCE, MAX_RIGHT_BALANCE));
 
                     if (!_achievementFailed && _currentBalance < CENTER_BALANCE)
                     {

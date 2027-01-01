@@ -75,7 +75,6 @@ enum Spells
     SPELL_INVISIBILITY_AND_STEALTH_DETECTION    = 18950,
 
     // Egg Pile
-    SPELL_SUMMON_SMOULDERING_HATCHLING          = 100096,
     SPELL_MOLTEN_EGG_TRASH_CALL_L               = 100097,
     SPELL_MOLTEN_EGG_TRASH_CALL_R               = 100098,
     SPELL_ALYSRAZOR_COSMETIC_EGG_XPLOSION       = 100099,
@@ -470,7 +469,9 @@ class npc_egg_pile : public CreatureScript
                             if (!eggs.empty())
                             {
                                 Creature* egg = Trinity::Containers::SelectRandomContainerElement(eggs);
-                                egg->CastSpell(egg, SPELL_SUMMON_SMOULDERING_HATCHLING, TRIGGERED_FULL_MASK);
+                                // 100096 also triggers the missing server spell 100408.
+                                // Summon its hatchling directly and restore the egg below.
+                                egg->SummonCreature(NPC_SMOULDERING_HATCHLING, egg->GetPosition(), TEMPSUMMON_CORPSE_TIMED_DESPAWN, 5s);
                                 egg->SetDisplayId(MODEL_INVISIBLE_STALKER);
                                 egg->m_Events.AddEvent(new RespawnEggEvent(egg), egg->m_Events.CalculateTime(5000));
                             }
@@ -696,6 +697,7 @@ enum EncounterSpells
     SPELL_ANIM_REPLACEMENT_SET          = 99595,   // pull cosmetic
     SPELL_PULL_FIRESTORM                = 99605,   // engage blast: raid damage + knockback, triggers 99606 pulses
     SPELL_BURNOUT                       = 99432,   // +50% damage taken (DBC), transform
+    SPELL_SPARK                         = 99921,
     SPELL_IGNITED                       = 99922,   // native +2 energy/s + Blazing Buffet pulse
     SPELL_FULL_POWER                    = 99925,   // native raid damage + knockback
     SPELL_BLAZING_CLAW                  = 99843,   // self aura, pulses 99844 frontal every 1.5s natively
@@ -881,7 +883,7 @@ uint8 const MAX_INITIATE_WAVES          = 6;
 struct boss_alysrazor : public BossAI
 {
     boss_alysrazor(Creature* creature) : BossAI(creature, DATA_ALYSRAZOR),
-        _cycleCount(0), _initiateWave(0), _moltCount(0), _firestormCount(0),
+        _moltenPower(IsHeroic() ? POWER_ENERGY : POWER_MANA), _cycleCount(0), _initiateWave(0), _moltCount(0), _firestormCount(0),
         _ignitionChannels(0), _barrelRoll(true), _ignited(false)
     {
         me->setActive(true);
@@ -890,9 +892,11 @@ struct boss_alysrazor : public BossAI
     void InitializeAI() override
     {
         BossAI::InitializeAI();
-        me->SetPowerType(POWER_ENERGY);
-        me->SetMaxPower(POWER_ENERGY, MAX_FIRE_ENERGY);
-        me->SetPower(POWER_ENERGY, MAX_FIRE_ENERGY);
+        // Spark, Ignition, Ignited and Zero Power all use power index 0
+        // (mana) in 15595. Rogue energy would regenerate 10 per second.
+        me->SetPowerType(_moltenPower);
+        me->SetMaxPower(_moltenPower, MAX_FIRE_ENERGY);
+        me->SetPower(_moltenPower, MAX_FIRE_ENERGY);
     }
 
     void Reset() override
@@ -907,7 +911,7 @@ struct boss_alysrazor : public BossAI
         _ignited = false;
         me->SetReactState(REACT_PASSIVE);
         SetFlying(true);
-        me->SetPower(POWER_ENERGY, MAX_FIRE_ENERGY);
+        me->SetPower(_moltenPower, MAX_FIRE_ENERGY);
     }
 
     void IsSummonedBy(Unit* /*summoner*/) override
@@ -929,7 +933,7 @@ struct boss_alysrazor : public BossAI
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
 
         // Energy/power setup + pull cosmetics (sniffed engage volley)
-        me->SetPower(POWER_ENERGY, MAX_FIRE_ENERGY);
+        me->SetPower(_moltenPower, MAX_FIRE_ENERGY);
         DoCastSelf(SPELL_ZERO_POWER_ZERO_REGEN, true);
         DoCastSelf(SPELL_ENERGY_FULL, true);
         DoCastSelf(SPELL_FIRE_HAWK_SMOKE, true);
@@ -961,7 +965,10 @@ struct boss_alysrazor : public BossAI
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         DespawnMoltenFeathers();
         summons.DespawnAll();
-        _DespawnAtEvade();
+        // Alysrazor is an intro summon. _DespawnAtEvade returns before marking
+        // temporary summons failed, so the terrace would never reset.
+        instance->SetBossState(DATA_ALYSRAZOR, FAIL);
+        me->DespawnOrUnsummon();
     }
 
     void DoAction(int32 action) override
@@ -1043,12 +1050,25 @@ private:
             // ----- Intro / first-cycle opener [sniff timeline] -----------
             case EVENT_INTRO_CROSS:
                 // Cross into the arena at altitude and engage mid-flight
-                me->GetMotionMaster()->MovePoint(POINT_INTRO_FLYBY, 5.97f, -310.50f, 79.50f, false);
+                me->GetMotionMaster()->MovePoint(POINT_INTRO_FLYBY, 5.97f, -310.50f, 79.50f, false, 40.0f);
                 events.ScheduleEvent(EVENT_INTRO_ENGAGE, 3s, 0, PHASE_INTRO);
                 break;
             case EVENT_INTRO_ENGAGE:
                 events.SetPhase(PHASE_NONE);
+                me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
                 DoZoneInCombat();
+                // While airborne, all ground targets can initially be offline
+                // on the threat list even though the raid is in combat.
+                if (!IsEngaged())
+                    for (auto const& ref : me->GetMap()->GetPlayers())
+                        if (Player* player = ref.GetSource())
+                            if (player->IsAlive() && me->IsInCombatWith(player))
+                            {
+                                EngagementStart(player);
+                                break;
+                            }
+                if (!IsEngaged())
+                    EnterEvadeMode(EVADE_REASON_NO_HOSTILES);
                 break;
             case EVENT_OPENING_CLAW:
                 // +14.6s: claw pulse while descending for the feather pass
@@ -1084,11 +1104,13 @@ private:
                 break;
             case EVENT_BROODMOTHERS:
                 SummonBroodmothers();
-                events.ScheduleEvent(EVENT_BROODMOTHERS, 50s, 0, PHASE_FLIGHT);
+                if (IsHeroic())
+                    events.ScheduleEvent(EVENT_BROODMOTHERS, 50s, 0, PHASE_FLIGHT);
                 break;
             case EVENT_LAVA_WORMS:
                 SummonLavaWorms();
-                events.ScheduleEvent(EVENT_LAVA_WORMS, 60s, 0, PHASE_FLIGHT);
+                if (IsHeroic() || ++_wormWaves < 2)
+                    events.ScheduleEvent(EVENT_LAVA_WORMS, 60s, 0, PHASE_FLIGHT);
                 break;
             case EVENT_FLIGHT_HAZARD:
                 SpawnFlightHazard();
@@ -1160,7 +1182,8 @@ private:
         _initiateWave = 0;
         _moltCount = 0;
         _firestormCount = 0;
-        me->SetPower(POWER_ENERGY, MAX_FIRE_ENERGY);
+        _wormWaves = 0;
+        me->SetPower(_moltenPower, MAX_FIRE_ENERGY);
 
         if (firstCycle)
         {
@@ -1182,7 +1205,7 @@ private:
         if (IsHeroic())
             events.ScheduleEvent(EVENT_BROODMOTHERS, firstCycle ? 32s : 12s, 0, PHASE_FLIGHT);
         else
-            events.ScheduleEvent(EVENT_BROODMOTHERS, firstCycle ? 37s : 22s, 0, PHASE_FLIGHT);
+            events.ScheduleEvent(EVENT_BROODMOTHERS, firstCycle ? 27s : 12s, 0, PHASE_FLIGHT);
 
         if (IsHeroic())
         {
@@ -1300,9 +1323,11 @@ private:
         SetFlying(false);
         Talk(SAY_BURNOUT);
         Talk(EMOTE_BURNOUT);
-        me->SetPower(POWER_ENERGY, 0);
+        me->SetPower(_moltenPower, 0);
         _ignited = false;
         DoCastSelf(SPELL_BURNOUT);
+        if (!IsHeroic())
+            DoCastSelf(SPELL_SPARK, true);
         SummonClawshapers();
         events.ScheduleEvent(EVENT_ENERGY_TICK, 1s);
     }
@@ -1311,16 +1336,21 @@ private:
 
     void HandleEnergyTick()
     {
-        // Regen is native: each Ignition channel feeds +1/s (aura 21), Ignited
-        // itself +2/s. This tick only monitors thresholds, plus a slow base
-        // creep so a clawshaper-less Burnout can't stall forever (tunable).
-        if (events.IsInPhase(PHASE_BURNOUT) && _ignitionChannels == 0 && (++_energyTickParity % 2) == 0)
-            me->SetPower(POWER_ENERGY, std::min<int32>(me->GetPower(POWER_ENERGY) + 1, MAX_FIRE_ENERGY));
+        // Normal Spark, Ignition and Ignited provide the regeneration.
+        // Preserve the existing heroic fallback when no one is channeling.
+        if (IsHeroic() && events.IsInPhase(PHASE_BURNOUT) && _ignitionChannels == 0 && (++_energyTickParity % 2) == 0)
+            me->SetPower(_moltenPower, std::min<int32>(me->GetPower(_moltenPower) + 1, MAX_FIRE_ENERGY));
 
-        if (!_ignited && me->GetPower(POWER_ENERGY) >= IGNITED_ENERGY)
+        if (!_ignited && me->GetPower(_moltenPower) >= IGNITED_ENERGY)
         {
             _ignited = true;
             me->RemoveAurasDueToSpell(SPELL_BURNOUT);
+            if (!IsHeroic())
+            {
+                me->RemoveAurasDueToSpell(SPELL_SPARK);
+                me->RemoveAurasDueToSpell(SPELL_IGNITION);
+                summons.DespawnEntry(NPC_BLAZING_TALON_CLAWSHAPER);
+            }
             DoCastSelf(SPELL_IGNITED);
             Talk(EMOTE_IGNITED);
             events.SetPhase(PHASE_REIGNITED);
@@ -1328,7 +1358,7 @@ private:
             events.ScheduleEvent(EVENT_BLAZING_CLAW, 2s, 0, PHASE_REIGNITED);
         }
 
-        if (me->GetPower(POWER_ENERGY) >= MAX_FIRE_ENERGY)
+        if (me->GetPower(_moltenPower) >= MAX_FIRE_ENERGY)
         {
             BeginFullPower();
             return;
@@ -1341,6 +1371,7 @@ private:
     {
         Talk(EMOTE_FULL_POWER);
         Talk(SAY_FULL_POWER);
+        me->RemoveAurasDueToSpell(SPELL_IGNITED);
         DoCastSelf(SPELL_FULL_POWER);
         summons.DespawnEntry(NPC_BLAZING_TALON_CLAWSHAPER);
         me->AttackStop();
@@ -1352,6 +1383,8 @@ private:
         ScheduleStageOne(false);
     }
 
+    Powers const _moltenPower;
+    uint8 _wormWaves = 0;
     uint8 _cycleCount;
     uint8 _initiateWave;
     uint8 _moltCount;
@@ -1379,7 +1412,7 @@ struct npc_alysrazor_majordomo_staghelm_intro : public ScriptedAI
 
     void MoveInLineOfSight(Unit* who) override
     {
-        if (_started || !who->IsPlayer() || me->GetDistance(who) > 50.0f)
+        if (_started || !who->IsPlayer() || !who->IsAlive() || who->ToPlayer()->IsGameMaster() || me->GetDistance(who) > 50.0f)
             return;
 
         if (_instance->GetBossState(DATA_ALYSRAZOR) == DONE || _instance->GetBossState(DATA_ALYSRAZOR) == IN_PROGRESS)
@@ -1392,8 +1425,14 @@ struct npc_alysrazor_majordomo_staghelm_intro : public ScriptedAI
     {
         if (action == ACTION_RESET_ALYSRAZOR_INTRO)
         {
+            _events.Reset();
             _started = false;
             me->SetVisible(true);
+            // Visibility changes do not cause a new line of sight notification
+            // for a raid already standing on the terrace.
+            for (auto const& ref : me->GetMap()->GetPlayers())
+                if (Player* player = ref.GetSource())
+                    MoveInLineOfSight(player);
         }
     }
 
@@ -1421,7 +1460,9 @@ struct npc_alysrazor_majordomo_staghelm_intro : public ScriptedAI
                     me->SetVisible(false);
                     break;
                 case EVENT_INTRO_SUMMON_BOSS:
-                    _instance->instance->SummonCreature(BOSS_ALYSRAZOR, AlysrazorIntroSpawn);
+                    // IsSummonedBy starts the flight. A map summon has no owner
+                    // and never receives that callback.
+                    me->SummonCreature(BOSS_ALYSRAZOR, AlysrazorIntroSpawn);
                     break;
                 default:
                     break;
@@ -1532,7 +1573,7 @@ void boss_alysrazor::SummonInitiateWave(uint8 side)
 
 void boss_alysrazor::SummonBroodmothers()
 {
-    if (Is25ManRaid())
+    if (!IsHeroic() || Is25ManRaid())
     {
         me->SummonCreature(NPC_BLAZING_BROODMOTHER_1, BroodmotherLiftoffPos[0]);
         me->SummonCreature(NPC_BLAZING_BROODMOTHER_2, BroodmotherLiftoffPos[1]);
@@ -1547,7 +1588,7 @@ void boss_alysrazor::SummonBroodmothers()
 
 void boss_alysrazor::SummonLavaWorms()
 {
-    uint8 count = Is25ManRaid() ? 4 : 2;
+    uint8 count = !IsHeroic() || Is25ManRaid() ? 4 : 2;
     uint8 first = _wormSetIndex++ % 4;
     for (uint8 i = 0; i < count; ++i)
         me->SummonCreature(NPC_PLUMP_LAVA_WORM, LavaWormPositions[(first + i) % 4]);
@@ -1590,7 +1631,7 @@ void boss_alysrazor::SummonTornadoField()
 
 void boss_alysrazor::SummonClawshapers()
 {
-    uint8 count = Is25ManRaid() ? 4 : 2;
+    uint8 count = IsHeroic() && Is25ManRaid() ? 4 : 2;
     for (uint8 i = 0; i < count; ++i)
     {
         float angle = i * 2.0f * float(M_PI) / count;
@@ -1722,7 +1763,7 @@ struct npc_alysrazor_blazing_broodmother : public PassiveAI
         DoCastSelf(SPELL_FIRE_HAWK_SMOKE, true);
         Talk(SAY_ADD_SPAWN);
         uint8 side = SideIndex();
-        me->GetMotionMaster()->MovePoint(POINT_BROODMOTHER_PERCH, BroodmotherPerchPos[side], false);
+        me->GetMotionMaster()->MovePoint(POINT_BROODMOTHER_PERCH, BroodmotherPerchPos[side], false, me->GetMap()->IsHeroic() ? 0.f : 20.f);
     }
 
     void MovementInform(uint32 type, uint32 pointId) override
@@ -1731,7 +1772,7 @@ struct npc_alysrazor_blazing_broodmother : public PassiveAI
             return;
 
         uint32 eggEntry = me->GetEntry() == NPC_BLAZING_BROODMOTHER_1 ? NPC_MOLTEN_EGG_1 : NPC_MOLTEN_EGG_2;
-        uint8 eggs = me->GetMap()->Is25ManRaid() ? 2 : 1;
+        uint8 eggs = me->GetMap()->IsHeroic() && me->GetMap()->Is25ManRaid() ? 2 : 1;
         for (uint8 i = 0; i < eggs; ++i)
             me->SummonCreature(eggEntry, me->GetPositionX() + i * 3.0f, me->GetPositionY(), me->GetPositionZ() - 4.0f, 0.0f);
 
@@ -1760,7 +1801,7 @@ struct npc_alysrazor_molten_egg : public PassiveAI
         land.m_positionY += frand(-4.0f, 4.0f);
         me->SetCanFly(true);
         me->SetDisableGravity(true);
-        me->GetMotionMaster()->MovePoint(POINT_EGG_LAND, land, false);
+        me->GetMotionMaster()->MovePoint(POINT_EGG_LAND, land, false, me->GetMap()->IsHeroic() ? 0.f : 25.f);
     }
 
     void MovementInform(uint32 type, uint32 pointId) override
@@ -2114,7 +2155,7 @@ private:
 // ----- Stage 3 support NPC -----------------------------------------------
 
 // Blazing Talon Clawshaper (53734): flies in during Burnout and channels
-// Ignition into the boss, refueling her energy (+2/s per live channel).
+// Ignition into the boss, refueling her energy.
 struct npc_alysrazor_blazing_talon_clawshaper : public ScriptedAI
 {
     npc_alysrazor_blazing_talon_clawshaper(Creature* creature) : ScriptedAI(creature),
@@ -2441,7 +2482,7 @@ class spell_alysrazor_gushing_wound : public AuraScript
 };
 
 // 99919 - Ignition (Clawshaper channel): each live channel feeds the boss
-// +2 energy/s in the Burnout energy tick.
+// The aura supplies the power directly in normal mode.
 class spell_alysrazor_ignition : public AuraScript
 {
     void HandleApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)

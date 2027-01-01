@@ -433,7 +433,8 @@ struct boss_ragnaros_firelands : public BossAI
 
     void EnterEvadeMode(EvadeReason /*why*/) override
     {
-        EndEncounter(false);
+        if (instance->GetBossState(DATA_RAGNAROS) != DONE)
+            EndEncounter(false);
     }
 
     void JustDied(Unit* /*killer*/) override
@@ -584,8 +585,8 @@ struct boss_ragnaros_firelands : public BossAI
         }
         else if (!IsHeroic() && !_defeated && me->HealthBelowPctDamaged(10, damage) && events.IsInPhase(PHASE_THREE))
         {
-            EndEncounter(true);
             _defeated = true;
+            EndEncounter(true);
         }
         else if (IsHeroic() && me->HealthBelowPctDamaged(10, damage) && events.IsInPhase(PHASE_THREE))
         {
@@ -646,6 +647,11 @@ struct boss_ragnaros_firelands : public BossAI
 
     void UpdateAI(uint32 diff) override
     {
+        // During the four-second retreat the boss is passive and has no victim.
+        // Calling UpdateVictim here would turn the victory into an evade.
+        if (!IsHeroic() && _defeated)
+            return;
+
         if (!UpdateVictim() && !events.IsInPhase(PHASE_INTRO))
             return;
 
