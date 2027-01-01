@@ -272,7 +272,9 @@ struct boss_warlord_zonozz : public BossAI
         me->SetReactState(REACT_PASSIVE);
 
         TalkPairToRaid(SAY_PHASE);
-        DoCastSelf(SPELL_TANTRUM, true);   // strips Focused Anger, pulses the shadow burst
+        // Tantrum's base spell removal misses the difficulty-specific aura.
+        me->RemoveAurasDueToSpell(sSpellMgr->GetSpellIdForDifficulty(SPELL_FOCUSED_ANGER, me));
+        DoCastSelf(SPELL_TANTRUM, true);
         DoCastSelf(SPELL_DARKNESS, true);
 
         StartBlackBlood();
@@ -558,6 +560,14 @@ private:
         float y = me->GetPositionY() + std::sin(_angle) * SphereSegmentLength;
         ReflectOffWall(x, y);
 
+        // Raid Finder eventually steers the Void back even without a clean bounce.
+        if (_returning)
+            if (Creature* boss = _instance->GetCreature(DATA_WARLORD_ZONOZZ))
+            {
+                x = boss->GetPositionX();
+                y = boss->GetPositionY();
+            }
+
         // The room floor slopes - the sphere hovers a fixed height above it
         float z = me->GetMapHeight(x, y, me->GetPositionZ());
         if (z > INVALID_HEIGHT)
@@ -609,6 +619,18 @@ private:
             if (zonozz->IsAlive() && zonozz->IsInCombat() && me->GetExactDist2d(zonozz) < BossHitRadius)
             {
                 Detonate(zonozz);
+                return;
+            }
+
+            if (_returning)
+                return;
+
+            if (IsLFR(_instance) && (_bounces >= _returnBounces ||
+                zonozz->GetAuraCount(sSpellMgr->GetSpellIdForDifficulty(SPELL_FOCUSED_ANGER, zonozz)) >= 11))
+            {
+                _returning = true;
+                me->StopMoving();
+                LaunchSegment();
                 return;
             }
         }
@@ -664,6 +686,8 @@ private:
     uint32 _bounces = 0;
     uint32 _graceTimer = SphereSpawnGraceMs;
     uint32 _checkTimer = CollisionPeriodMs;
+    uint32 const _returnBounces = urand(5, 7);
+    bool _returning = false;
     bool _detonated = false;
 };
 
@@ -867,6 +891,9 @@ class spell_zonozz_disrupting_shadows_aura : public AuraScript
 {
     void HandleDispel(DispelInfo* /*dispelInfo*/)
     {
+        if (IsLFR(GetUnitOwner()->GetInstanceScript()))
+            return;
+
         // Dispelling detonates the shadows: damage and a knockback that can
         // throw the target into (or out of) the void sphere's path. The
         // player self-cast resolves the heroic AoE forks by map difficulty.

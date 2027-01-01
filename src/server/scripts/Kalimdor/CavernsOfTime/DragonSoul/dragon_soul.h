@@ -138,38 +138,38 @@ constexpr uint32 NPC_YORSAHJ_FORGOTTEN_ONE_LFR_STATS = 58230; // ~1.1M
 
 constexpr uint32 NPC_ZONOZZ_LFR_STATS                = 58231; // ~143.0M (70% of 25N)
 
-// Hagara LFR stats templates (70% of 25N, user-approved)
+// Hagara LFR stats templates
 constexpr uint32 NPC_HAGARA_LFR_STATS                = 58242; // ~72.1M
-constexpr uint32 NPC_HAGARA_CRYSTAL_LFR_STATS        = 58243; // ~814k
-constexpr uint32 NPC_HAGARA_ELEMENTAL_LFR_STATS      = 58244; // ~2.4M
+constexpr uint32 NPC_HAGARA_CRYSTAL_LFR_STATS        = 58243; // ~872k
+constexpr uint32 NPC_HAGARA_ELEMENTAL_LFR_STATS      = 58244; // ~2.6M
 
-constexpr uint32 NPC_ULTRAXION_LFR_STATS             = 58245; // ~129.0M (70% of 25N, user-approved)
+constexpr uint32 NPC_ULTRAXION_LFR_STATS             = 58245; // ~111M
 
-// Warmaster Blackhorn LFR stats templates (70% of 25N, user-approved).
+// Warmaster Blackhorn LFR stats templates.
 // 58250/58251 are live Bound Lightning Elemental rows - skipped.
-constexpr uint32 NPC_BLACKHORN_LFR_STATS             = 58246; // ~36.07M
-constexpr uint32 NPC_GORIONA_LFR_STATS               = 58247; // ~1.28M
-constexpr uint32 NPC_ASSAULT_DRAKE_LFR_STATS         = 58248; // ~165.9k
-constexpr uint32 NPC_TWILIGHT_ELITE_LFR_STATS        = 58249; // ~506.8k
+constexpr uint32 NPC_BLACKHORN_LFR_STATS             = 58246; // ~39M
+constexpr uint32 NPC_GORIONA_LFR_STATS               = 58247; // ~35M
+constexpr uint32 NPC_ASSAULT_DRAKE_LFR_STATS         = 58248; // ~2.4M
+constexpr uint32 NPC_TWILIGHT_ELITE_LFR_STATS        = 58249; // ~7.5M
 constexpr uint32 NPC_SKYFIRE_LFR_STATS               = 58252; // ~10.5M
 
-// Spine of Deathwing LFR stats templates (70% of 25N, user-approved)
-constexpr uint32 NPC_SPINE_CORRUPTION_LFR_STATS      = 58253; // ~993k
-constexpr uint32 NPC_SPINE_AMALGAMATION_LFR_STATS    = 58254; // ~15.8M
-constexpr uint32 NPC_SPINE_BLOOD_LFR_STATS           = 58255; // ~360k
-constexpr uint32 NPC_SPINE_TENDONS_LFR_STATS         = 58256; // ~6.5M
+// Spine of Deathwing LFR stats templates
+constexpr uint32 NPC_SPINE_CORRUPTION_LFR_STATS      = 58253; // ~1.2M
+constexpr uint32 NPC_SPINE_AMALGAMATION_LFR_STATS    = 58254; // ~19M
+constexpr uint32 NPC_SPINE_BLOOD_LFR_STATS           = 58255; // ~440k
+constexpr uint32 NPC_SPINE_TENDONS_LFR_STATS         = 58256; // ~7M
 
-// Madness of Deathwing LFR stats templates (70% of 25N, user-approved).
+// Madness of Deathwing LFR stats templates.
 // Deathwing body and head share one donor - they mirror damage through the
 // Share Health aura pair and must always have identical max health.
-constexpr uint32 NPC_MADNESS_DEATHWING_LFR_STATS     = 58257; // ~267.0M
-constexpr uint32 NPC_MADNESS_LIMB_LFR_STATS          = 58258; // ~58.6M
-constexpr uint32 NPC_MUTATED_CORRUPTION_LFR_STATS    = 58259; // ~23.4M
-constexpr uint32 NPC_REGENERATIVE_BLOOD_LFR_STATS    = 58260; // ~1.4M
-constexpr uint32 NPC_BLISTERING_TENTACLE_LFR_STATS   = 58261; // ~349k
-constexpr uint32 NPC_ELEMENTIUM_BOLT_LFR_STATS       = 58262; // ~1.7M
-constexpr uint32 NPC_ELEMENTIUM_FRAGMENT_LFR_STATS   = 58263; // ~813k
-constexpr uint32 NPC_ELEMENTIUM_TERROR_LFR_STATS     = 58264; // ~6.1M
+constexpr uint32 NPC_MADNESS_DEATHWING_LFR_STATS     = 58257; // ~285M
+constexpr uint32 NPC_MADNESS_LIMB_LFR_STATS          = 58258; // ~63M
+constexpr uint32 NPC_MUTATED_CORRUPTION_LFR_STATS    = 58259; // ~25M
+constexpr uint32 NPC_REGENERATIVE_BLOOD_LFR_STATS    = 58260; // ~1.5M
+constexpr uint32 NPC_BLISTERING_TENTACLE_LFR_STATS   = 58261; // ~373k
+constexpr uint32 NPC_ELEMENTIUM_BOLT_LFR_STATS       = 58262; // ~1.5M
+constexpr uint32 NPC_ELEMENTIUM_FRAGMENT_LFR_STATS   = 58263; // ~871k
+constexpr uint32 NPC_ELEMENTIUM_TERROR_LFR_STATS     = 58264; // ~6.5M
 
 // Ultraxion: the Twilight Realm phase id. Twilight Shift (106368) carries the
 // legacy 4.3.4 phasemask 16, remapped to phase id 16 in LoadSpellInfoCorrections.

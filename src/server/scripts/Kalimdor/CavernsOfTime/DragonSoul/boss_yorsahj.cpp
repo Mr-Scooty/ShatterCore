@@ -382,8 +382,6 @@ struct boss_yorsahj : public BossAI
                     if (!me->HasAura(SPELL_COBALT_BLOOD_OF_SHUMA))
                         break;
                     DoCastSelf(SPELL_SUMMON_MANA_VOID, true);
-                    if (_manaVoids && --_manaVoids)
-                        events.Repeat(12s);
                     break;
                 case EVENT_BERSERK:
                     DoCastSelf(SPELL_BERSERK, true);
@@ -500,7 +498,6 @@ private:
         if (me->HasAura(SPELL_COBALT_BLOOD_OF_SHUMA))
         {
             // A second Void comes from a later blue globule.
-            _manaVoids = glowing && IsLFR(instance) ? 2 : 1;
             events.ScheduleEvent(EVENT_SUMMON_MANA_VOID, 3s);
         }
 
@@ -547,7 +544,6 @@ private:
     TaskScheduler _scheduler;
     uint8 _pendingGlobules = 0;
     uint8 _minionWaves = 0;
-    uint8 _manaVoids = 0;
     int32 _lastCombination = -1;
     bool _introDone = false;
 };
