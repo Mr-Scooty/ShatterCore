@@ -22,6 +22,7 @@
 #include "GameObject.h"
 #include "InstanceScript.h"
 #include "Map.h"
+#include "TemporarySummon.h"
 
 namespace BaradinHold
 {
@@ -63,8 +64,12 @@ class instance_baradin_hold: public InstanceMapScript
                 switch (creature->GetEntry())
                 {
                     case NPC_FEL_FLAMES:
-                        if (Creature* argaloth = GetCreature(DATA_ARGALOTH))
-                            argaloth->AI()->JustSummoned(creature);
+                        // Argaloth already receives JustSummoned for his own
+                        // flames. The targeted ones are summoned by players.
+                        if (TempSummon* flame = creature->ToTempSummon())
+                            if (Creature* argaloth = GetCreature(DATA_ARGALOTH))
+                                if (flame->GetSummonerGUID() != argaloth->GetGUID())
+                                    argaloth->AI()->JustSummoned(flame);
                         break;
                     default:
                         break;
