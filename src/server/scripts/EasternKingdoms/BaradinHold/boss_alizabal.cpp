@@ -18,10 +18,9 @@
 #include "ScriptMgr.h"
 #include "baradin_hold.h"
 #include "InstanceScript.h"
-#include "MotionMaster.h"
-#include "MoveSpline.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
+#include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "SpellScript.h"
 
@@ -67,6 +66,7 @@ enum Events
     EVENT_SKEWER,
     EVENT_BLADE_DANCE,
     EVENT_BLADE_DANCE_CHARGE,
+    EVENT_END_BLADE_DANCE,
     EVENT_BERSERK
 };
 
@@ -79,10 +79,9 @@ struct boss_alizabal : public BossAI
         BossAI::JustEngagedWith(who);
         Talk(SAY_AGGRO);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
-        events.ScheduleEvent(EVENT_SEETHING_HATE, 9s + 500ms);
-        events.ScheduleEvent(EVENT_SKEWER, 18s);
+        ScheduleSpecials(true);
         events.ScheduleEvent(EVENT_BLADE_DANCE, 27s + 500ms);
-        events.ScheduleEvent(EVENT_BERSERK, 10min);
+        events.ScheduleEvent(EVENT_BERSERK, 5min);
     }
 
     void JustDied(Unit* /*killer*/) override
@@ -133,15 +132,6 @@ struct boss_alizabal : public BossAI
         }
     }
 
-    void MovementInform(uint32 motionType, uint32 id) override
-    {
-        if (motionType != POINT_MOTION_TYPE)
-            return;
-
-        if (id == EVENT_CHARGE)
-            DoCastSelf(SPELL_BLADE_DANCE_ROOT);
-    }
-
     void UpdateAI(uint32 diff) override
     {
         if (!UpdateVictim())
@@ -163,24 +153,37 @@ struct boss_alizabal : public BossAI
                     DoCastVictim(SPELL_SKEWER);
                     break;
                 case EVENT_BLADE_DANCE:
+                    me->SetReactState(REACT_PASSIVE);
+                    me->AttackStop();
+                    me->StopMoving();
                     Talk(SAY_BLADE_DANCE, me);
                     DoCastSelf(SPELL_BLADE_DANCE);
                     _bladeDanceChargeCount = 0;
                     events.ScheduleEvent(EVENT_BLADE_DANCE_CHARGE, 100ms);
+                    events.ScheduleEvent(EVENT_END_BLADE_DANCE, 13s);
                     events.Repeat(1min);
-                    ScheduleEvents();
+                    ScheduleSpecials(false);
                     break;
                 case EVENT_BLADE_DANCE_CHARGE:
-                    if (_bladeDanceChargeCount < 3)
+                {
+                    // EffectChargeDest casts the four-second root on arrival.
+                    // Let it expire before starting the next charge.
+                    if (me->HasAura(SPELL_BLADE_DANCE_ROOT))
                     {
-                        if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 1, 100.f, true))
-                            DoCast(target, SPELL_BLADE_DANCE_CHARGE);
-                        else
-                            DoCastVictim(SPELL_BLADE_DANCE_CHARGE);
-
-                        events.Repeat(4s + 100ms);
-                        ++_bladeDanceChargeCount;
+                        events.Repeat(100ms);
+                        break;
                     }
+
+                    Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.f, true);
+                    if (!target || DoCast(target, SPELL_BLADE_DANCE_CHARGE) != SPELL_CAST_OK)
+                        events.Repeat(200ms);
+                    else if (++_bladeDanceChargeCount < 3)
+                        events.Repeat(4s + 100ms);
+                    break;
+                }
+                case EVENT_END_BLADE_DANCE:
+                    events.CancelEvent(EVENT_BLADE_DANCE_CHARGE);
+                    me->SetReactState(REACT_AGGRESSIVE);
                     break;
                 case EVENT_BERSERK:
                     DoCastSelf(SPELL_BERSERK, true);
@@ -188,18 +191,34 @@ struct boss_alizabal : public BossAI
                 default:
                     break;
             }
+
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
-        DoMeleeAttackIfReady();
+
+        if (!me->HasReactState(REACT_PASSIVE))
+            DoMeleeAttackIfReady();
     }
 private:
     uint8 _bladeDanceChargeCount;
 
-    void ScheduleEvents()
+    void ScheduleSpecials(bool opening)
     {
-        events.ScheduleEvent(EVENT_SKEWER, 23s);
-        events.ScheduleEvent(EVENT_SEETHING_HATE, 31s + 400ms);
-        events.ScheduleEvent(EVENT_SKEWER, 43s + 400ms);
-        events.ScheduleEvent(EVENT_SEETHING_HATE, 51s + 800ms);
+        Events first = EVENT_SKEWER;
+        Events second = EVENT_SEETHING_HATE;
+        if (roll_chance_i(50))
+            std::swap(first, second);
+
+        // The two abilities share an eight-second category cooldown.
+        Milliseconds delay = opening ? 6s : 23s;
+        events.ScheduleEvent(first, delay);
+        events.ScheduleEvent(second, delay + 8400ms);
+        if (!opening)
+        {
+            delay += 20500ms;
+            events.ScheduleEvent(first, delay);
+            events.ScheduleEvent(second, delay + 8400ms);
+        }
     }
 };
 
@@ -207,21 +226,10 @@ class spell_alizabal_seething_hate : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
-        if (targets.empty())
-            return;
-
-        Unit* caster = GetCaster();
-
+        targets.remove_if([](WorldObject const* target) { return !target->IsPlayer(); });
         if (targets.size() > 1)
-        {
-            targets.remove_if([caster](WorldObject* target)->bool
-            {
-                return caster->GetVictim() == target;
-            });
-        }
-
-        if (targets.size() > 1)
-            Trinity::Containers::RandomResize(targets, 1);
+            targets.remove(GetCaster()->GetVictim());
+        Trinity::Containers::RandomResize(targets, 1);
     }
 
     void HandleDummyEffect(SpellEffIndex /*effIndex*/)
@@ -234,6 +242,23 @@ class spell_alizabal_seething_hate : public SpellScript
     {
         OnObjectAreaTargetSelect.Register(&spell_alizabal_seething_hate::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
         OnEffectHitTarget.Register(&spell_alizabal_seething_hate::HandleDummyEffect, EFFECT_0, SPELL_EFFECT_DUMMY);
+    }
+};
+
+// 105067 - Seething Hate
+class spell_alizabal_seething_hate_periodic : public AuraScript
+{
+    void HandleTick(AuraEffect const* effect)
+    {
+        PreventDefaultAction();
+        // Center the split on the afflicted player, but attribute the damage
+        // to Alizabal so the player AoE cap does not reduce the 25-player hit.
+        GetTarget()->CastSpell(GetTarget(), effect->GetSpellInfo()->Effects[EFFECT_0].TriggerSpell, { effect, GetCasterGUID() });
+    }
+
+    void Register() override
+    {
+        OnEffectPeriodic.Register(&spell_alizabal_seething_hate_periodic::HandleTick, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
     }
 };
 
@@ -260,5 +285,6 @@ void AddSC_boss_alizabal()
     using namespace BaradinHold::Alizabal;
     RegisterBaradinHoldCreatureAI(boss_alizabal);
     RegisterSpellScript(spell_alizabal_seething_hate);
+    RegisterSpellScript(spell_alizabal_seething_hate_periodic);
     new at_alizabal_intro();
 }
