@@ -92,8 +92,6 @@ enum Spells
     SPELL_VITAL_SPARK               = 99262,
     SPELL_VITAL_FLAME               = 99263,
 
-    SPELL_SMOULDERING               = 101093,
-
     SPELL_BERSERK                   = 26662
 };
 
@@ -133,9 +131,7 @@ enum Misc
     GUID_TORMENTED                  = 1,
     DATA_SHARE_THE_PAIN             = 5830,
 
-    ACTION_WAVE_OF_TORMENT          = 1,
-
-    QUEST_ITEM_HEART_OF_FLAME       = 69848
+    ACTION_WAVE_OF_TORMENT          = 1
 };
 
 uint32 const TormentedIds[] = { 99257, 99402, 99403, 99404 };
@@ -207,20 +203,6 @@ struct boss_baleroc : public BossAI
         SetEquipmentSlots(true);
         me->SetCanDualWield(true);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-
-        if (!IsHeroic())
-            return; // Normal corpse auras are handled by the instance.
-
-        Map::PlayerList const& playerList = me->GetMap()->GetPlayers();
-        for (auto const& playerRef : playerList)
-        {
-            Player* player = playerRef.GetSource();
-            if (player && player->HasQuestForItem(QUEST_ITEM_HEART_OF_FLAME))
-            {
-                DoCastAOE(SPELL_SMOULDERING);
-                break;
-            }
-        }
     }
 
     void EnterEvadeMode(EvadeReason /*why*/) override

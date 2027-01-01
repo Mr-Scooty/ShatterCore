@@ -70,8 +70,6 @@ enum Spells
     SPELL_SUMMON_ARMOR_FRAGMENT         = 98558,
     SPELL_SUPERHEATED                   = 101304,
     SPELL_BURNING_FEET                  = 98837,
-    SPELL_SMOULDERING_1                 = 101089,
-    SPELL_SMOULDERING_2                 = 101092,
 
     // Feet
     SPELL_RIDE_VEHICLE                  = 98843,
@@ -307,11 +305,6 @@ struct boss_lord_rhyolith : public BossAI
     void JustDied(Unit* killer) override
     {
         Talk(SAY_DEATH);
-        if (IsHeroic())
-        {
-            DoCastSelf(SPELL_SMOULDERING_1, true);
-            DoCastSelf(SPELL_SMOULDERING_2, true);
-        }
         CleanupEncounter();
         BossAI::JustDied(killer);
     }

@@ -32,7 +32,7 @@ class spell_firelands_siphon_essence : public SpellScript
 {
     bool Load() override
     {
-        return GetCaster()->IsPlayer() && GetCaster()->GetMapId() == 720 && !GetCaster()->GetMap()->IsHeroic();
+        return GetCaster()->IsPlayer() && GetCaster()->GetMapId() == 720;
     }
 
     bool CanDrain(Unit const* target) const
@@ -57,7 +57,9 @@ class spell_firelands_siphon_essence : public SpellScript
         }
 
         Player* player = GetCaster()->ToPlayer();
-        uint32 const count = player->GetMap()->Is25ManRaid() ? urand(7, 9) : urand(3, 5);
+        Map const* map = player->GetMap();
+        uint32 const count = map->IsHeroic() ? (map->Is25ManRaid() ? urand(9, 11) : urand(6, 8))
+            : (map->Is25ManRaid() ? urand(7, 9) : urand(3, 5));
         for (uint32 i = 0; i < count; ++i)
             player->KilledMonsterCredit(NPC_SMOULDERING_ESSENCE);
     }
