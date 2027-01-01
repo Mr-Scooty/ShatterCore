@@ -259,12 +259,12 @@ enum Events
 enum Phases
 {
     // Ascendant Council Controller
-    PHASE_FELUDIUS_IGNACIOUS        = 0,
-    PHASE_ARION_TERRASTRA           = 1,
-    PHASE_ELEMENTIUM_MONSTROSITY    = 2,
+    PHASE_FELUDIUS_IGNACIOUS        = 1,
+    PHASE_ARION_TERRASTRA           = 2,
+    PHASE_ELEMENTIUM_MONSTROSITY    = 3,
 
-    PHASE_INTRO                     = 0,
-    PHASE_COMBAT                    = 1
+    PHASE_INTRO                     = 1,
+    PHASE_COMBAT                    = 2
 };
 
 enum Actions
@@ -367,6 +367,9 @@ struct boss_ascendant_council_controller final : public BossAI
 
                 break;
             case ACTION_STOP_ENCOUNTER:
+                if (instance->GetBossState(DATA_ASCENDANT_COUNCIL) != IN_PROGRESS)
+                    break;
+
                 if (Creature* feludius = instance->GetCreature(DATA_FELUDIUS))
                 {
                     instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, feludius);
@@ -404,7 +407,7 @@ struct boss_ascendant_council_controller final : public BossAI
                 events.ScheduleEvent(EVENT_RESET_BOSS_STATE, 30s);
                 break;
             case ACTION_SWITCH_COUNCILLORS:
-                if (!events.IsInPhase(PHASE_ARION_TERRASTRA) && !events.IsInPhase(PHASE_ELEMENTIUM_MONSTROSITY))
+                if (events.IsInPhase(PHASE_FELUDIUS_IGNACIOUS))
                 {
                     if (Creature* feludius = instance->GetCreature(DATA_FELUDIUS))
                     {
@@ -431,7 +434,7 @@ struct boss_ascendant_council_controller final : public BossAI
                 }
                 break;
             case ACTION_UNITE_COUNCILLORS:
-                if (!events.IsInPhase(PHASE_ELEMENTIUM_MONSTROSITY))
+                if (events.IsInPhase(PHASE_ARION_TERRASTRA))
                 {
                     if (Creature* feludius = instance->GetCreature(DATA_FELUDIUS))
                         feludius->AI()->DoAction(ACTION_PREPARE_FUSION);
@@ -506,7 +509,7 @@ struct boss_ascendant_council_controller final : public BossAI
                         if (Creature* ignacious = instance->GetCreature(DATA_IGNACIOUS))
                             ignacious->AI()->DoAction(ACTION_PREPARE_ULTIMATE_ABILITY);
 
-                        events.Repeat(30s);
+                        events.Repeat(IsHeroic() ? 30s : 33s);
                     }
                     break;
                 default:
@@ -520,10 +523,11 @@ struct boss_ascendant_council_controller final : public BossAI
 private:
     void RemoveAurasFromPlayers()
     {
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_STATIC_OVERLOAD);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_GRAVITY_CORE);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SWIRLING_WINDS);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_GROUNDED);
+        for (uint32 spell : { SPELL_STATIC_OVERLOAD, SPELL_GRAVITY_CORE, SPELL_SWIRLING_WINDS, SPELL_GROUNDED,
+                              SPELL_WATERLOGGED, SPELL_FROZEN, SPELL_HEART_OF_ICE, SPELL_BURNING_BLOOD,
+                              SPELL_FROST_IMBUED, SPELL_FLAME_IMBUED, SPELL_LIGHTNING_ROD, SPELL_MAGNETIC_PULL_SLOW,
+                              SPELL_ELEMENTAL_STASIS, SPELL_GRAVITY_CRUSH })
+            instance->DoRemoveAurasDueToSpellOnPlayers(sSpellMgr->GetSpellIdForDifficulty(spell, me));
     }
 };
 
@@ -568,7 +572,7 @@ struct npc_feludius final : public ScriptedAI
         if (attacker && attacker->HasAura(SPELL_FLAME_IMBUED))
             damage *= 2;
 
-        if (me->HealthBelowPctDamaged(25, damage))
+        if (int64(me->GetHealth()) - damage <= me->CountPctFromMaxHealth(25))
             if (Creature* controller = _instance->GetCreature(DATA_ASCENDANT_COUNCIL_CONTROLLER))
                 controller->AI()->DoAction(ACTION_SWITCH_COUNCILLORS);
 
@@ -590,6 +594,7 @@ struct npc_feludius final : public ScriptedAI
                 break;
             case ACTION_PREPARE_FUSION:
                 _events.Reset();
+                me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
                 me->SetWalk(true);
                 me->CastStop();
                 _summons.DespawnAll();
@@ -658,6 +663,7 @@ struct npc_feludius final : public ScriptedAI
                     _events.ScheduleEvent(EVENT_SWITCH_POSITIONS, 1s + 200ms);
                     break;
                 case EVENT_SWITCH_POSITIONS:
+                    me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
                     DoCastSelf(SPELL_TELEPORT_RIGHT_BALCONY);
                     DoCastSelf(SPELL_CLEAR_ALL_DEBUFFS);
                     break;
@@ -706,6 +712,9 @@ struct npc_ignacious final : public ScriptedAI
         if (Creature* controller = _instance->GetCreature(DATA_ASCENDANT_COUNCIL_CONTROLLER))
             controller->AI()->DoAction(ACTION_START_ENCOUNTER);
 
+        // On normal, Aegis has its own one-minute cycle, independent of Inferno Leap.
+        if (!IsHeroic())
+            _events.ScheduleEvent(EVENT_AEGIS_OF_FLAME, 31s + 500ms);
         _events.ScheduleEvent(EVENT_TALK_ENGAGE, 5s);
         _events.ScheduleEvent(EVENT_FLAME_TORRENT, 8s + 500ms);
         _events.ScheduleEvent(EVENT_BURNING_BLOOD, 30s);
@@ -736,7 +745,7 @@ struct npc_ignacious final : public ScriptedAI
         if (attacker && attacker->HasAura(SPELL_FROST_IMBUED))
             damage *= 2;
 
-        if (me->HealthBelowPctDamaged(25, damage))
+        if (int64(me->GetHealth()) - damage <= me->CountPctFromMaxHealth(25))
             if (Creature* controller = _instance->GetCreature(DATA_ASCENDANT_COUNCIL_CONTROLLER))
                 controller->AI()->DoAction(ACTION_SWITCH_COUNCILLORS);
 
@@ -801,6 +810,7 @@ struct npc_ignacious final : public ScriptedAI
                 break;
             case ACTION_PREPARE_FUSION:
                 _events.Reset();
+                me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
                 me->SetWalk(true);
                 me->CastStop();
                 _summons.DespawnAll();
@@ -811,7 +821,8 @@ struct npc_ignacious final : public ScriptedAI
                 break;
             case ACTION_PREPARE_ULTIMATE_ABILITY:
                 _events.ScheduleEvent(EVENT_INFERNO_LEAP, 500ms);
-                _events.ScheduleEvent(EVENT_AEGIS_OF_FLAME, 16s + 500ms);
+                if (IsHeroic())
+                    _events.ScheduleEvent(EVENT_AEGIS_OF_FLAME, 16s + 500ms);
                 if (Aura* aura = me->GetAura(SPELL_RISING_FLAMES))
                     if (int32(_events.GetTimeUntilEvent(EVENT_FLAME_TORRENT)) < aura->GetDuration())
                         _events.RescheduleEvent(EVENT_FLAME_TORRENT, aura->GetDuration() + 1000);
@@ -850,12 +861,11 @@ struct npc_ignacious final : public ScriptedAI
                         break;
                     }
 
-                    if (SelectTarget(SELECT_TARGET_RANDOM, 0, NonTankTargetSelector(me)))
-                    {
-                        me->MakeInterruptable(true);
-                        DoCastSelf(SPELL_AEGIS_OF_FLAME);
-                        _events.ScheduleEvent(EVENT_RISING_FLAMES, 3s + 500ms);
-                    }
+                    me->MakeInterruptable(true);
+                    DoCastSelf(SPELL_AEGIS_OF_FLAME);
+                    _events.ScheduleEvent(EVENT_RISING_FLAMES, 3s + 500ms);
+                    if (!IsHeroic())
+                        _events.Repeat(1min);
                     break;
                 case EVENT_RISING_FLAMES:
                     Talk(SAY_ANNOUNCE_ABILITY);
@@ -908,6 +918,7 @@ struct npc_ignacious final : public ScriptedAI
                     _events.ScheduleEvent(EVENT_SWITCH_POSITIONS, 1s + 200ms);
                     break;
                 case EVENT_SWITCH_POSITIONS:
+                    me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
                     DoCastSelf(SPELL_TELEPORT_LEFT_BALCONY);
                     DoCastSelf(SPELL_CLEAR_ALL_DEBUFFS);
                     break;
@@ -951,6 +962,7 @@ struct npc_arion final : public ScriptedAI
     {
         me->SetReactState(REACT_PASSIVE);
         me->MakeInterruptable(false);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
         _events.SetPhase(PHASE_FELUDIUS_IGNACIOUS);
     }
 
@@ -973,7 +985,7 @@ struct npc_arion final : public ScriptedAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (me->HealthBelowPctDamaged(25, damage))
+        if (int64(me->GetHealth()) - damage <= me->CountPctFromMaxHealth(25))
             if (Creature* controller = _instance->GetCreature(DATA_ASCENDANT_COUNCIL_CONTROLLER))
                 controller->AI()->DoAction(ACTION_UNITE_COUNCILLORS);
 
@@ -1045,6 +1057,7 @@ struct npc_arion final : public ScriptedAI
                     _events.ScheduleEvent(EVENT_ATTACK_PLAYERS, 100ms);
                     break;
                 case EVENT_ATTACK_PLAYERS:
+                    me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
                     _events.SetPhase(PHASE_ARION_TERRASTRA);
                     _events.ScheduleEvent(EVENT_CALL_WINDS, 9s + 300ms);
                     _events.ScheduleEvent(EVENT_THUNDERSHOCK_PRE_WARNING, 55s + 700ms);
@@ -1065,7 +1078,7 @@ struct npc_arion final : public ScriptedAI
                 case EVENT_THUNDERSHOCK_PRE_WARNING:
                     if (Creature* controller = _instance->GetCreature(DATA_ASCENDANT_COUNCIL_CONTROLLER))
                         controller->AI()->Talk(SAY_ANNOUNCE_THUNDERSHOCK_WARNING);
-                    _events.Repeat(1min);
+                    _events.Repeat(IsHeroic() ? 60s : 68s);
                     _events.ScheduleEvent(EVENT_THUNDERSHOCK, 10s);
                     break;
                 case EVENT_LIGHTNING_ROD:
@@ -1127,6 +1140,7 @@ struct npc_terrastra final : public ScriptedAI
     void Reset() override
     {
         me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
         _events.SetPhase(PHASE_FELUDIUS_IGNACIOUS);
     }
 
@@ -1149,7 +1163,7 @@ struct npc_terrastra final : public ScriptedAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (me->HealthBelowPctDamaged(25, damage))
+        if (int64(me->GetHealth()) - damage <= me->CountPctFromMaxHealth(25))
             if (Creature* controller = _instance->GetCreature(DATA_ASCENDANT_COUNCIL_CONTROLLER))
                 controller->AI()->DoAction(ACTION_UNITE_COUNCILLORS);
 
@@ -1213,6 +1227,7 @@ struct npc_terrastra final : public ScriptedAI
                     _events.ScheduleEvent(EVENT_ATTACK_PLAYERS, 100ms);
                     break;
                 case EVENT_ATTACK_PLAYERS:
+                    me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
                     _events.SetPhase(PHASE_ARION_TERRASTRA);
                     _events.ScheduleEvent(EVENT_GRAVITY_WELL, 6s + 900ms);
                     _events.ScheduleEvent(EVENT_HARDEN_SKIN, 22s + 700ms);
@@ -1368,6 +1383,7 @@ struct npc_elementium_monstrosity final : public ScriptedAI
             switch (eventId)
             {
                 case EVENT_ATTACK_PLAYERS:
+                    _events.SetPhase(PHASE_COMBAT);
                     me->SetReactState(REACT_AGGRESSIVE);
                     break;
                 case EVENT_APPLY_PERIODIC_EFFECTS:
