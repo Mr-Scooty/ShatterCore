@@ -100,7 +100,6 @@ struct npc_bwd_lord_victor_nefarius : public NullCreatureAI
                 case EVENT_MOCKING_SHADOWS:
                     Talk(SAY_PHASE_2);
                     DoCastSelf(SPELL_MOCKING_SHADOWS);
-                    me->AddAura(SPELL_MOCKING_SHADOWS, me); // Tempfix until player only attribute spells accept creatures as original caster
                     break;
                 case EVENT_TALK_CHIMAERON_DIED:
                     Talk(SAY_CHIMAERON_LOST);
@@ -167,6 +166,7 @@ struct npc_bwd_lord_victor_nefarius : public NullCreatureAI
                 break;
             case ACTION_CHIMAERON_DEFEATED:
                 // This is only going to be triggered on heroic difficulty
+                me->InterruptNonMeleeSpells(true);
                 me->RemoveAllAurasExceptType(SPELL_AURA_DUMMY);
                 _events.Reset();
                 _events.ScheduleEvent(EVENT_TALK_CHIMAERON_DIED, 2s + 500ms);
@@ -309,9 +309,6 @@ struct npc_bwd_vault_drake : public ScriptedAI
 
     void JustEngagedWith(Unit* /*who*/) override
     {
-        if (IsHeroic())
-            return;
-
         switch (me->GetEntry())
         {
             case NPC_PYRECRAW:
@@ -438,9 +435,6 @@ struct npc_bwd_drakeadon_mongrel : public ScriptedAI
 
     void JustEngagedWith(Unit* /*who*/) override
     {
-        if (IsHeroic())
-            return;
-
         _events.ScheduleEvent(EVENT_BROOD_POWER, 1ms);
         _events.ScheduleEvent(EVENT_CHARGE, 6s, 10s);
     }

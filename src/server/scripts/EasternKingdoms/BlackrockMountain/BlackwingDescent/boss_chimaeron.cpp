@@ -151,11 +151,10 @@ struct boss_chimaeron : public BossAI
         events.SetPhase(PHASE_1);
         events.ScheduleEvent(EVENT_CAUSTIC_SLIME, 5s, 0, PHASE_1);
         if (!IsHeroic())
-        {
             events.ScheduleEvent(EVENT_CAUSTIC_SLIME, 10s, 0, PHASE_1);
-            // Feud is a long channel. Berserk must still fire on the pull timer.
-            scheduler.ClearValidator().Schedule(7min + 30s, [this](TaskContext) { DoCastSelf(SPELL_BERSERK, true); });
-        }
+
+        // Feud is a long channel. Berserk must still fire on the pull timer.
+        scheduler.ClearValidator().Schedule(7min + 30s, [this](TaskContext) { DoCastSelf(SPELL_BERSERK, true); });
         events.ScheduleEvent(EVENT_BREAK, 5s, 0, PHASE_1);
         events.ScheduleEvent(EVENT_DOUBLE_ATTACK, 5s, 0, PHASE_1);
         events.ScheduleEvent(EVENT_MASSACRE, 26s, 0, PHASE_1);
@@ -529,7 +528,7 @@ class spell_chimaeron_caustic_slime_targeting : public SpellScript
 
         targets.remove_if(Trinity::Predicates::IsVictimOf(GetCaster()));
 
-        uint8 size = GetCaster()->GetMap()->Is25ManRaid() ? 4 : 2;
+        uint8 size = GetCaster()->GetMap()->Is25ManRaid() ? 5 : 2;
         if (targets.size() > size)
             Trinity::Containers::RandomResize(targets, size);
     }
@@ -678,6 +677,19 @@ class spell_chimaeron_feud : public AuraScript
     }
 };
 
+class spell_chimaeron_mocking_shadows : public AuraScript
+{
+    bool CheckTarget(Unit* target)
+    {
+        return target->IsPlayer();
+    }
+
+    void Register() override
+    {
+        DoCheckAreaTarget.Register(&spell_chimaeron_mocking_shadows::CheckTarget);
+    }
+};
+
 class spell_chimaeron_shadow_whip : public SpellScript
 {
     void HandleDummyEffect(SpellEffIndex /*effIndex*/)
@@ -705,5 +717,6 @@ void AddSC_boss_chimaeron()
     RegisterSpellScript(spell_chimaeron_finkles_mixture);
     RegisterSpellScript(spell_chimaeron_reroute_power);
     RegisterSpellScript(spell_chimaeron_feud);
+    RegisterSpellScript(spell_chimaeron_mocking_shadows);
     RegisterSpellScript(spell_chimaeron_shadow_whip);
 }

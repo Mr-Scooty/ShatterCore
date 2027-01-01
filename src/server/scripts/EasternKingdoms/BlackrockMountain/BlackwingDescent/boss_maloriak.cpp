@@ -278,8 +278,8 @@ struct boss_maloriak : public BossAI
 
         if (IsHeroic())
             DoSummon(NPC_LORD_VICTOR_NEFARIUS_MALORIAK, LordVictorNefariusSummonPosition, 0, TEMPSUMMON_MANUAL_DESPAWN);
-        else
-            scheduler.ClearValidator().Schedule(7min, [this](TaskContext) { DoCastSelf(SPELL_BERSERK, true); });
+
+        scheduler.ClearValidator().Schedule(IsHeroic() ? 12min : 7min, [this](TaskContext) { DoCastSelf(SPELL_BERSERK, true); });
     }
 
     void EnterEvadeMode(EvadeReason /*why*/) override
@@ -424,7 +424,9 @@ struct boss_maloriak : public BossAI
     {
         if (me->HealthBelowPctDamaged(25, damage) && !events.IsInPhase(PHASE_TWO))
         {
-            // Cancel pending vial movement and casts, including a drink already in flight.
+            // End Engulfing Darkness and the black vial's taunt immunity.
+            me->InterruptNonMeleeSpells(true);
+            me->RemoveAurasDueToSpell(SPELL_SHADOW_IMBUED);
             events.Reset();
             events.SetPhase(PHASE_TWO);
             events.ScheduleEvent(EVENT_ENTER_PHASE_TWO, 1ms, 0, PHASE_TWO);
@@ -511,7 +513,8 @@ struct boss_maloriak : public BossAI
                     me->GetMotionMaster()->MovePoint(POINT_CAULDRON, CauldronMovePosition);
                     break;
                 case EVENT_DRINK_BOTTLE:
-                    DoCastSelf(vialData[_currentVial].DrinkSpellId);
+                    if (uint32 drink = vialData[_currentVial].DrinkSpellId)
+                        DoCastSelf(drink);
                     events.ScheduleEvent(EVENT_IMBUED_BUFF, 2s + 500ms);
 
                     if (_currentVial == VIAL_GREEN)

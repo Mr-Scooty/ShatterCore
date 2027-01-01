@@ -35,6 +35,7 @@ namespace BlackwingDescent::OmnotronDefenseSystem
 enum Spells
 {
     // Omnotron
+    SPELL_BERSERK                               = 26662,
     SPELL_COUNCIL_ENERGY_DRAIN                  = 78725,
     SPELL_CONTROLLER_RECHARGE                   = 78696,
     SPELL_RECHARGING_ELECTRON                   = 78697,
@@ -130,6 +131,7 @@ enum Events
     EVENT_LINK_GOLEM_HEALTH = 1,
     EVENT_POWER_UP_FIRST_GOLEM,
     EVENT_TALK_ACTIVATED_GOLEM,
+    EVENT_BERSERK,
 
     // Omnotron Defense System
 
@@ -312,7 +314,10 @@ struct boss_omnotron_defense_system : public BossAI
                 instance->DoUpdateWorldState(WORLD_STATE_ID_FLAMETHROWER, 0);
 
                 if (IsHeroic())
+                {
                     DoSummon(NPC_LORD_VICTOR_NEFARIUS_OMNOTRON, LordVictorNefariusSummonPosition, 0, TEMPSUMMON_MANUAL_DESPAWN);
+                    events.ScheduleEvent(EVENT_BERSERK, 10min);
+                }
 
                 for (ObjectGuid guid : _golemGuidVector)
                     if (Creature* golem = ObjectAccessor::GetCreature(*me, guid))
@@ -364,6 +369,12 @@ struct boss_omnotron_defense_system : public BossAI
         {
             switch (eventId)
             {
+                case EVENT_BERSERK:
+                    // The controller never attacks. Enrage all four golems, including the ones recharging.
+                    for (ObjectGuid guid : _golemGuidVector)
+                        if (Creature* golem = ObjectAccessor::GetCreature(*me, guid))
+                            golem->CastSpell(golem, SPELL_BERSERK, true);
+                    break;
                 case EVENT_LINK_GOLEM_HEALTH:
                     for (ObjectGuid guid : _golemGuidVector)
                         if (Creature* golem = ObjectAccessor::GetCreature(*me, guid))

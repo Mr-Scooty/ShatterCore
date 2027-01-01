@@ -128,6 +128,7 @@ enum BWDCreatureIds
     NPC_REVERBERATING_FLAME                 = 41962,
     NPC_LORD_VICTOR_NEFARIUS_ATRAMEDES      = 49580,
     NPC_OBNOXIOUS_FIEND                     = 49740,
+    NPC_IMP_PORTAL_STALKER                  = 49801,
 
     /*Chimaeron*/
     NPC_FINKLE_EINHORN                      = 44202,
