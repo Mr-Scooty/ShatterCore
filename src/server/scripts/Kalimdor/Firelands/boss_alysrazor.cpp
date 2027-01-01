@@ -717,10 +717,9 @@ enum EncounterSpells
 
     // Stage 1 hazards and adds
     SPELL_INCENDIARY_CLOUD              = 99426,
-    SPELL_INCENDIARY_CLOUD_DAMAGE       = 99427,
     SPELL_FIEROBLAST                    = 101223,
-    SPELL_BRUSHFIRE_SUMMON              = 98884,
-    SPELL_BRUSHFIRE_DAMAGE              = 98885,
+    SPELL_BRUSHFIRE_SUMMON              = 98879,
+    SPELL_BRUSHFIRE_PULSE               = 98884,
     SPELL_IMPRINTED                     = 99389,
     SPELL_HUNGRY                        = 99361,
     SPELL_TANTRUM                       = 99362,
@@ -730,8 +729,8 @@ enum EncounterSpells
     SPELL_LAVA_SPEW                     = 99335,
 
     // Stage 2
-    SPELL_FIERY_VORTEX_DAMAGE           = 99794,
-    SPELL_FIERY_TORNADO_DAMAGE          = 99816,   // chain 3832
+    SPELL_FIERY_VORTEX                  = 99793,
+    SPELL_FIERY_TORNADO                 = 99817,
     SPELL_HARSH_WINDS                   = 100640,
 
     // Stage 3
@@ -1084,6 +1083,7 @@ private:
                 break;
             case EVENT_RING_ASCEND:
             {
+                me->RemoveAurasDueToSpell(SPELL_BLAZING_CLAW);
                 Position ringPoint = NearestRingPoint();
                 me->GetMotionMaster()->MoveTakeoff(POINT_TAKEOFF, ringPoint, 15.0f);
                 break;
@@ -1372,6 +1372,7 @@ private:
         Talk(EMOTE_FULL_POWER);
         Talk(SAY_FULL_POWER);
         me->RemoveAurasDueToSpell(SPELL_IGNITED);
+        me->RemoveAurasDueToSpell(SPELL_BLAZING_CLAW);
         DoCastSelf(SPELL_FULL_POWER);
         summons.DespawnEntry(NPC_BLAZING_TALON_CLAWSHAPER);
         me->AttackStop();
@@ -1620,10 +1621,10 @@ void boss_alysrazor::SummonTornadoField()
         for (uint8 i = 0; i < count; ++i)
         {
             float angle = i * 2.0f * float(M_PI) / count;
-            float x = FlightRingCenter.GetPositionX() + radius * std::cos(angle);
-            float y = FlightRingCenter.GetPositionY() + radius * std::sin(angle);
+            float x = ArenaCenterGround.GetPositionX() + radius * std::cos(angle);
+            float y = ArenaCenterGround.GetPositionY() + radius * std::sin(angle);
             if (Creature* tornado = me->SummonCreature(NPC_FIERY_TORNADO, x, y, TORNADO_Z, 0.0f))
-                tornado->GetMotionMaster()->MoveCirclePath(FlightRingCenter.GetPositionX(), FlightRingCenter.GetPositionY(),
+                tornado->GetMotionMaster()->MoveCirclePath(ArenaCenterGround.GetPositionX(), ArenaCenterGround.GetPositionY(),
                     TORNADO_Z, radius, lane % 2 == 0, 16, 2.0f * float(M_PI) * radius / TORNADO_REVOLUTION_SECS);
         }
     }
@@ -1677,8 +1678,10 @@ struct npc_alysrazor_blazing_talon_initiate : public ScriptedAI
         if (type != EFFECT_MOTION_TYPE || pointId != POINT_INITIATE_LAND)
             return;
 
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
         me->SetCanFly(false);
         me->SetDisableGravity(false);
+        SetCombatMovement(false);
         me->SetReactState(REACT_AGGRESSIVE);
         Talk(SAY_ADD_SPAWN);
         DoZoneInCombat();
@@ -1708,7 +1711,11 @@ struct npc_alysrazor_blazing_talon_initiate : public ScriptedAI
                     _events.RescheduleEvent(EVENT_INITIATE_FIEROBLAST, 500ms);
                     break;
                 case EVENT_INITIATE_BRUSHFIRE:
-                    DoCastSelf(SPELL_BRUSHFIRE_SUMMON);
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 0.0f, true))
+                    {
+                        me->SetFacingToObject(target);
+                        DoCastSelf(SPELL_BRUSHFIRE_SUMMON, true);
+                    }
                     _events.ScheduleEvent(EVENT_INITIATE_BRUSHFIRE, 15s, 20s);
                     break;
                 default:
@@ -1735,14 +1742,14 @@ struct npc_alysrazor_brushfire : public PassiveAI
 {
     npc_alysrazor_brushfire(Creature* creature) : PassiveAI(creature) { }
 
-    void IsSummonedBy(Unit* /*summoner*/) override
+    void IsSummonedBy(Unit* summoner) override
     {
-        DoCastSelf(SPELL_BRUSHFIRE_DAMAGE, true);
-        float angle = frand(0.0f, 2.0f * float(M_PI));
+        DoCastSelf(SPELL_BRUSHFIRE_PULSE, true);
+        float angle = summoner->GetOrientation();
         Position dest = me->GetPosition();
         dest.m_positionX += 40.0f * std::cos(angle);
         dest.m_positionY += 40.0f * std::sin(angle);
-        dest.m_positionZ = me->GetMap()->GetHeight(me->GetPhaseShift(), dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ() + 5.0f);
+        me->UpdateGroundPositionZ(dest.m_positionX, dest.m_positionY, dest.m_positionZ);
         me->SetWalk(true);
         me->GetMotionMaster()->MovePoint(0, dest);
         me->DespawnOrUnsummon(20s);
@@ -2007,35 +2014,12 @@ private:
 // Incendiary Cloud (53541): flight-path hazard, burns flying players.
 struct npc_alysrazor_incendiary_cloud : public PassiveAI
 {
-    npc_alysrazor_incendiary_cloud(Creature* creature) : PassiveAI(creature),
-        _instance(creature->GetInstanceScript()) { }
+    using PassiveAI::PassiveAI;
 
-    void UpdateAI(uint32 diff) override
+    void IsSummonedBy(Unit* /*summoner*/) override
     {
-        if (_checkTimer <= diff)
-        {
-            _checkTimer = 500;
-            std::list<Player*> players;
-            Trinity::AnyPlayerInObjectRangeCheck check(me, 6.0f);
-            Trinity::PlayerListSearcher<Trinity::AnyPlayerInObjectRangeCheck> searcher(me, players, check);
-            Cell::VisitWorldObjects(me, searcher, 6.0f);
-            for (Player* player : players)
-            {
-                if (player->HasAura(SPELL_INCENDIARY_CLOUD_DAMAGE))
-                    continue;
-                DoCast(player, SPELL_INCENDIARY_CLOUD, true);
-                if (Creature* alysrazor = _instance->GetCreature(DATA_ALYSRAZOR))
-                    if (alysrazor->IsAIEnabled())
-                        alysrazor->AI()->DoAction(ACTION_BARREL_ROLL_FAIL);
-            }
-        }
-        else
-            _checkTimer -= diff;
+        DoCastSelf(SPELL_INCENDIARY_CLOUD, true);
     }
-
-private:
-    InstanceScript* _instance;
-    uint32 _checkTimer = 500;
 };
 
 // Blazing Power (53554): flight ring. Its self-aura 99462 natively pulses
@@ -2082,74 +2066,50 @@ private:
 
 // ----- Stage 2 support NPCs ----------------------------------------------
 
-// Fiery Vortex (53693): central tornado; damages the inner circle and
-// punishes airborne players with Harsh Winds.
+// The template addons already supply the periodic area spells. Never cast
+// another copy per player inside the hazard.
 struct npc_alysrazor_fiery_vortex : public PassiveAI
 {
-    npc_alysrazor_fiery_vortex(Creature* creature) : PassiveAI(creature) { }
+    using PassiveAI::PassiveAI;
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        if (!me->HasAura(SPELL_FIERY_VORTEX))
+            DoCastSelf(SPELL_FIERY_VORTEX, true);
+    }
 
     void UpdateAI(uint32 diff) override
     {
-        if (_tickTimer <= diff)
+        if (_tickTimer > diff)
         {
-            _tickTimer = 1000;
-            std::list<Player*> players;
-            Trinity::AnyPlayerInObjectRangeCheck check(me, 200.0f);
-            Trinity::PlayerListSearcher<Trinity::AnyPlayerInObjectRangeCheck> searcher(me, players, check);
-            Cell::VisitWorldObjects(me, searcher, 200.0f);
-            for (Player* player : players)
-            {
-                if (me->IsWithinDist2d(player, 10.0f))
-                {
-                    DoCast(player, SPELL_FIERY_VORTEX_DAMAGE, true);
-                    if (TempSummon* summon = me->ToTempSummon())
-                        if (Unit* summoner = summon->GetSummoner())
-                            if (summoner->IsAIEnabled())
-                                summoner->GetAI()->DoAction(ACTION_BARREL_ROLL_FAIL);
-                }
-
-                // No flying over the tornado field
-                if (player->GetPositionZ() > TORNADO_Z + 15.0f && !player->HasAura(SPELL_HARSH_WINDS))
-                    DoCast(player, SPELL_HARSH_WINDS, true);
-            }
-        }
-        else
             _tickTimer -= diff;
+            return;
+        }
+
+        _tickTimer = 1000;
+        // 100640 selects the entire area on cast. Apply its aura only to
+        // participants outside the safe ring, even if a flyer is still aloft.
+        if (Creature* boss = me->GetInstanceScript()->GetCreature(DATA_ALYSRAZOR))
+            for (auto const& ref : me->GetMap()->GetPlayers())
+                if (Player* player = ref.GetSource())
+                    if (player->IsAlive() && boss->IsInCombatWith(player) &&
+                        me->GetExactDist(player) > 60.0f && !player->HasAura(SPELL_HARSH_WINDS))
+                        me->AddAura(SPELL_HARSH_WINDS, player);
     }
 
 private:
     uint32 _tickTimer = 1000;
 };
 
-// Fiery Tornado (53698): orbiting hazard, lane spline started by the boss.
 struct npc_alysrazor_fiery_tornado : public PassiveAI
 {
-    npc_alysrazor_fiery_tornado(Creature* creature) : PassiveAI(creature) { }
+    using PassiveAI::PassiveAI;
 
-    void UpdateAI(uint32 diff) override
+    void IsSummonedBy(Unit* /*summoner*/) override
     {
-        if (_tickTimer <= diff)
-        {
-            _tickTimer = 1000;
-            std::list<Player*> players;
-            Trinity::AnyPlayerInObjectRangeCheck check(me, 5.0f);
-            Trinity::PlayerListSearcher<Trinity::AnyPlayerInObjectRangeCheck> searcher(me, players, check);
-            Cell::VisitWorldObjects(me, searcher, 5.0f);
-            for (Player* player : players)
-            {
-                DoCast(player, SPELL_FIERY_TORNADO_DAMAGE, true);
-                if (TempSummon* summon = me->ToTempSummon())
-                    if (Unit* summoner = summon->GetSummoner())
-                        if (summoner->IsAIEnabled())
-                            summoner->GetAI()->DoAction(ACTION_BARREL_ROLL_FAIL);
-            }
-        }
-        else
-            _tickTimer -= diff;
+        if (!me->HasAura(SPELL_FIERY_TORNADO))
+            DoCastSelf(SPELL_FIERY_TORNADO, true);
     }
-
-private:
-    uint32 _tickTimer = 1000;
 };
 
 // ----- Stage 3 support NPC -----------------------------------------------
@@ -2176,6 +2136,7 @@ struct npc_alysrazor_blazing_talon_clawshaper : public ScriptedAI
         if (type != EFFECT_MOTION_TYPE || pointId != POINT_CLAWSHAPER_LAND)
             return;
 
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC);
         me->SetCanFly(false);
         me->SetDisableGravity(false);
         DoZoneInCombat();
@@ -2190,8 +2151,7 @@ struct npc_alysrazor_blazing_talon_clawshaper : public ScriptedAI
         if (_channelTimer <= diff)
         {
             _channelTimer = 2000;
-            // Keep the Ignition channel up whenever it drops (interruptible
-            // by death only; spell-side immunities come from the DB mask)
+            // Retry after an interrupt when the school lockout permits it.
             if (!me->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
                 if (Creature* alysrazor = _instance->GetCreature(DATA_ALYSRAZOR))
                     DoCast(alysrazor, SPELL_IGNITION);
@@ -2425,28 +2385,8 @@ class spell_alysrazor_cataclysm : public SpellScript
     }
 };
 
-// 101223 - Fieroblast (encounter initiates): uninterrupted cast stacks
-// Fire It Up self-haste, mirroring the trash gauntlet's 100094 script.
-class spell_alysrazor_fieroblast_encounter : public SpellScript
-{
-    bool Validate(SpellInfo const* /*spellInfo*/) override
-    {
-        return ValidateSpellInfo({ SPELL_FIRE_IT_UP });
-    }
-
-    void FireItUp()
-    {
-        GetCaster()->CastSpell(GetCaster(), SPELL_FIRE_IT_UP, TRIGGERED_FULL_MASK);
-    }
-
-    void Register() override
-    {
-        AfterCast.Register(&spell_alysrazor_fieroblast_encounter::FireItUp);
-    }
-};
-
-// 98885 - Brushfire damage: any player hit voids Do a Barrel Roll!
-class spell_alysrazor_brushfire_damage : public SpellScript
+// Only a player actually hit by one of the four hazards fails Do a Barrel Roll!
+class spell_alysrazor_barrel_roll : public SpellScript
 {
     void HandleAchievementFail()
     {
@@ -2461,7 +2401,7 @@ class spell_alysrazor_brushfire_damage : public SpellScript
 
     void Register() override
     {
-        AfterHit.Register(&spell_alysrazor_brushfire_damage::HandleAchievementFail);
+        AfterHit.Register(&spell_alysrazor_barrel_roll::HandleAchievementFail);
     }
 };
 
@@ -2613,8 +2553,7 @@ void AddSC_boss_alysrazor()
     RegisterSpellScript(spell_alysrazor_molten_feather_pickup);
     RegisterSpellScript(spell_alysrazor_wings_of_flame);
     RegisterSpellScript(spell_alysrazor_blazing_power);
-    RegisterSpellScript(spell_alysrazor_fieroblast_encounter);
-    RegisterSpellScript(spell_alysrazor_brushfire_damage);
+    RegisterSpellScript(spell_alysrazor_barrel_roll);
     RegisterSpellScript(spell_alysrazor_gushing_wound);
     RegisterSpellScript(spell_alysrazor_ignition);
     RegisterSpellScript(spell_alysrazor_firestorm_damage);
