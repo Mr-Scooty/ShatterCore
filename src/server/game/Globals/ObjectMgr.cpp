@@ -5667,14 +5667,14 @@ void ObjectMgr::LoadInstanceEncounters()
                 }
                 const_cast<CreatureTemplate*>(creatureInfo)->flags_extra |= CREATURE_FLAG_EXTRA_DUNGEON_BOSS;
 
-                if (dungeonEncounter->DifficultyID == -1)
+                // Kill credit uses the base entry, but IsDungeonBoss checks the active template.
+                for (int32 difficulty = 1; difficulty < MAX_DIFFICULTY; ++difficulty)
                 {
-                    for (uint8 i = 0; i < 3; i++)
-                    {
-                        if (CreatureTemplate const* creatureBaseInfo = GetCreatureTemplate(creditEntry))
-                            if (CreatureTemplate const* creatureInfo = GetCreatureTemplate(creatureBaseInfo->DifficultyEntry[i]))
-                                const_cast<CreatureTemplate*>(creatureInfo)->flags_extra |= CREATURE_FLAG_EXTRA_DUNGEON_BOSS;
-                    }
+                    if (dungeonEncounter->DifficultyID != -1 && dungeonEncounter->DifficultyID != difficulty)
+                        continue;
+
+                    if (CreatureTemplate const* variant = GetCreatureTemplate(creatureInfo->DifficultyEntry[difficulty - 1]))
+                        const_cast<CreatureTemplate*>(variant)->flags_extra |= CREATURE_FLAG_EXTRA_DUNGEON_BOSS;
                 }
                 break;
             }
