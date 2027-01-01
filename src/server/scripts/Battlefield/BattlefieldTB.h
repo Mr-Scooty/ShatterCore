@@ -37,6 +37,7 @@ enum TolBaradInfo
 {
     BATTLEFIELD_TB_MAPID = 732, // Tol Barad
     BATTLEFIELD_TB_ZONEID = 5095, // Tol Barad
+    BARADIN_HOLD_MAPID = 757,
 };
 
 enum TolBaradData
@@ -47,6 +48,8 @@ enum TolBaradData
 
 enum TolBaradSpells
 {
+    SPELL_BARADIN_HOLD_CLOSURE_WARNING = 94964,
+
     // Quest completion
     SPELL_VICTORY_ALLIANCE = 94665,
     SPELL_VICTORY_HORDE = 94763,
@@ -409,7 +412,7 @@ class BattlefieldTB : public Battlefield
 
         GuidSet Towers;
 
-        uint8 m_iCellblockRandom;
+        uint8 m_iCellblockRandom = CELLBLOCK_NONE;
 
         ObjectGuid TBGatesGUID;
         ObjectGuid TBDoorGUID;

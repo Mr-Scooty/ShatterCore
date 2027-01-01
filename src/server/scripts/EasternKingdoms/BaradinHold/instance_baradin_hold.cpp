@@ -16,16 +16,24 @@
  */
 
 #include "CreatureAI.h"
+#include "Battlefield/BattlefieldTB.h"
+#include "BattlefieldMgr.h"
 #include "ScriptMgr.h"
 #include "baradin_hold.h"
 #include "Creature.h"
 #include "GameObject.h"
 #include "InstanceScript.h"
 #include "Map.h"
+#include "MapManager.h"
+#include "Player.h"
 #include "TemporarySummon.h"
+#include "World.h"
+#include "WorldSession.h"
 
 namespace BaradinHold
 {
+using namespace Battlefields::TB;
+
 ObjectData const creatureData[] =
 {
     { BOSS_ARGALOTH,    DATA_ARGALOTH },
@@ -45,7 +53,12 @@ DoorData const doorData[] =
 class instance_baradin_hold: public InstanceMapScript
 {
     public:
-        instance_baradin_hold() : InstanceMapScript(BHScriptName, 757) { }
+        instance_baradin_hold() : InstanceMapScript(BHScriptName, BARADIN_HOLD_MAPID) { }
+
+        void OnPlayerLeave(InstanceMap* /*map*/, Player* player) override
+        {
+            player->RemoveAurasDueToSpell(SPELL_BARADIN_HOLD_CLOSURE_WARNING);
+        }
 
         struct instance_baradin_hold_InstanceMapScript: public InstanceScript
         {
@@ -55,6 +68,14 @@ class instance_baradin_hold: public InstanceMapScript
                 SetBossNumber(EncounterCount);
                 LoadObjectData(creatureData, nullptr);
                 LoadDoorData(doorData);
+            }
+
+            void OnPlayerEnter(Player* player) override
+            {
+                // A direct login after a realm restart may be the first player
+                // on either map. Ensure the battlefield clock is running.
+                if (sWorld->getBoolConfig(CONFIG_TOLBARAD_ENABLE) && !sMapMgr->FindMap(BATTLEFIELD_TB_MAPID, 0))
+                    sMapMgr->CreateMap(BATTLEFIELD_TB_MAPID, player);
             }
 
             void OnCreatureCreate(Creature* creature) override
@@ -77,10 +98,33 @@ class instance_baradin_hold: public InstanceMapScript
             }
         };
 
-        InstanceScript* GetInstanceScript(InstanceMap* map) const
+        InstanceScript* GetInstanceScript(InstanceMap* map) const override
         {
             return new instance_baradin_hold_InstanceMapScript(map);
         }
+};
+
+// 6664 - Baradin Hold entrance in Tol Barad
+class at_baradin_hold_entrance : public AreaTriggerScript
+{
+public:
+    at_baradin_hold_entrance() : AreaTriggerScript("at_baradin_hold_entrance") { }
+
+    bool OnTrigger(Player* player, AreaTriggerEntry const* /*trigger*/) override
+    {
+        Battlefield* battlefield = sBattlefieldMgr->GetBattlefieldByBattleId(player->GetMap(), BATTLEFIELD_BATTLEID_TB);
+        if (!battlefield || !battlefield->IsEnabled() || player->IsGameMaster())
+            return false;
+
+        if (battlefield->IsWarTime())
+            player->GetSession()->SendAreaTriggerMessage("Baradin Hold is closed during the battle for Tol Barad.");
+        else if (battlefield->GetDefenderTeam() != player->GetTeamId())
+            player->GetSession()->SendAreaTriggerMessage("Your faction must control Tol Barad to enter Baradin Hold.");
+        else
+            return false;
+
+        return true;
+    }
 };
 }
 
@@ -88,4 +132,5 @@ void AddSC_instance_baradin_hold()
 {
     using namespace BaradinHold;
     new instance_baradin_hold();
+    new at_baradin_hold_entrance();
 }
