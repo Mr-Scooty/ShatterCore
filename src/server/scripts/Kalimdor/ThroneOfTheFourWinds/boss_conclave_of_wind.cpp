@@ -50,6 +50,8 @@ enum Spells
     SPELL_ZEPHYR                        = 84638,
     SPELL_ZEPHYR_UNK                    = 89813, // todo: find purpose
     SPELL_TOXIC_SPORES                  = 86290,
+    SPELL_TOXIC_SPORES_DAMAGE           = 86282,
+    SPELL_SOOTHING_BREEZE_SILENCE       = 95217,
 
     // Nezir
     SPELL_PRE_FIGHT_VISUAL_NORTH        = 85532,
@@ -57,6 +59,7 @@ enum Spells
     SPELL_TELEPORT_TO_CENTER_NORTH      = 89843,
     SPELL_PERMAFROST                    = 86082,
     SPELL_ICE_PATCH                     = 86122,
+    SPELL_ICE_PATCH_DAMAGE              = 86111,
     SPELL_SLEET_STORM                   = 84644,
     SPELL_STAY_CHILL_ACHIEVEMENT_CREDIT = 94119,
 
@@ -111,7 +114,6 @@ enum Events
 
     // Rohash
     EVENT_SLICING_GALE,
-    EVENT_STORM_SHIELD,
     EVENT_SUMMON_TORNADOS,
     EVENT_WIND_BLAST,
     EVENT_HURRICANE,
@@ -234,7 +236,7 @@ struct ConclaveMemberAI : public BossAI
 
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         summons.DespawnAll();
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WIND_CHILL);
+        ClearPlatformEffects();
         _DespawnAtEvade();
     }
 
@@ -266,8 +268,16 @@ struct ConclaveMemberAI : public BossAI
 
         DoCastAOE(SPELL_WIND_BOSSES_ALL_DEAD, true);
         instance->UpdateEncounterStateForSpellCast(SPELL_WIND_BOSSES_ALL_DEAD, me);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WIND_CHILL);
+        ClearPlatformEffects();
         _JustDied();
+    }
+
+    void ClearPlatformEffects()
+    {
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WIND_CHILL);
+        if (IsHeroic())
+            for (uint32 spell : { SPELL_SLICING_GALE, SPELL_TOXIC_SPORES_DAMAGE, SPELL_SOOTHING_BREEZE_SILENCE, SPELL_ICE_PATCH_DAMAGE })
+                instance->DoRemoveAurasDueToSpellOnPlayers(sSpellMgr->GetSpellIdForDifficulty(spell, me));
     }
 
     void DamageTaken(Unit* attacker, uint32& damage) override
@@ -486,13 +496,11 @@ struct boss_anshal : public ConclaveMemberAI
                     });
 
                     if (!_ravenousCreeperGUIDs.empty())
-                    {
-                        if (ObjectGuid creeperGuid = Trinity::Containers::SelectRandomContainerElement(_ravenousCreeperGUIDs))
-                            if (Creature* creeper = ObjectAccessor::GetCreature(*me, creeperGuid))
-                                target = creeper;
+                        target = ObjectAccessor::GetCreature(*me, Trinity::Containers::SelectRandomContainerElement(_ravenousCreeperGUIDs));
 
+                    // The first heroic Breeze precedes Nurture.
+                    if (target && (target != me || IsHeroic()))
                         DoCast(target, SPELL_SOOTHING_BREEZE);
-                    }
 
                     events.Repeat(31s, 33s);
                     break;
@@ -658,9 +666,19 @@ struct boss_rohash : public ConclaveMemberAI
         events.ScheduleEvent(EVENT_SLICING_GALE, 1s);
         events.ScheduleEvent(EVENT_SUMMON_TORNADOS, 8s);
         events.ScheduleEvent(EVENT_WIND_BLAST, 32s + 500ms);
+    }
 
-        if (IsHeroic())
-            events.ScheduleEvent(EVENT_STORM_SHIELD, 30s + 100ms);
+    void SpellHit(WorldObject* caster, SpellInfo const* spell) override
+    {
+        ConclaveMemberAI::SpellHit(caster, spell);
+
+        // Use actual wind energy, including subsequent cycles after Hurricane.
+        // A Slicing Gale already in progress must not postpone the shield.
+        if (spell->Id == SPELL_POWER_GAIN && IsHeroic() && !_isGatheringStrength && me->GetPower(POWER_MANA) == 30)
+        {
+            me->SendPlaySpellVisualKit(SPELL_VISUAL_STORM_SHIELD, 0, 0);
+            DoCastSelf(SPELL_STORM_SHIELD, true);
+        }
     }
 
     void Reset() override
@@ -752,15 +770,6 @@ struct boss_rohash : public ConclaveMemberAI
                         DoCast(target, SPELL_SLICING_GALE);
                     events.Repeat(2s + 100ms);
                     break;
-                case EVENT_STORM_SHIELD:
-                    if (me->GetPower(POWER_MANA) >= 30)
-                    {
-                        me->SendPlaySpellVisualKit(SPELL_VISUAL_STORM_SHIELD, 0, 0);
-                        DoCastSelf(SPELL_STORM_SHIELD);
-                    }
-                    else
-                        events.Repeat(1s);
-                    break;
                 case EVENT_SUMMON_TORNADOS:
                     DoCastSelf(SPELL_SUMMON_TORNADOS);
                     break;
@@ -793,9 +802,6 @@ struct boss_rohash : public ConclaveMemberAI
                     events.ScheduleEvent(EVENT_SLICING_GALE, 1s);
                     events.ScheduleEvent(EVENT_WIND_BLAST, 5s);
                     events.ScheduleEvent(EVENT_SUMMON_TORNADOS, 17s);
-
-                    if (IsHeroic())
-                        events.ScheduleEvent(EVENT_STORM_SHIELD, 37s + 500ms);
                     break;
                 default:
                     break;
