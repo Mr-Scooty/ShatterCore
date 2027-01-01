@@ -524,7 +524,13 @@ struct go_bwd_ancient_bell : public GameObjectAI
 
     bool GossipHello(Player* /*player*/) override
     {
+        if (me->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE) || _instance->GetData(DATA_ATRAMEDES_INTRO) != IN_PROGRESS)
+            return true;
+
         _instance->SetData(DATA_ATRAMEDES_INTRO, DONE);
+        if (_instance->GetData(DATA_ATRAMEDES_INTRO) != DONE)
+            return true;
+
         me->SendCustomAnim(0);
         me->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
         if (Creature* column = _instance->GetCreature(DATA_COLUMN_OF_LIGHT))

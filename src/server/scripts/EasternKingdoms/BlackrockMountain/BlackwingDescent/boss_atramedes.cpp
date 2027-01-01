@@ -161,9 +161,9 @@ enum MovePoints
 
 enum Phases
 {
-    PHASE_INTRO     = 0,
     PHASE_GROUND    = 1,
-    PHASE_AIR       = 2
+    PHASE_AIR       = 2,
+    PHASE_INTRO     = 3
 };
 
 enum Data
@@ -200,7 +200,7 @@ struct boss_atramedes : public BossAI
     void Reset() override
     {
         _Reset();
-        events.SetPhase(PHASE_INTRO);
+        events.SetPhase(PHASE_GROUND);
     }
 
     void JustEngagedWith(Unit* who) override
@@ -365,6 +365,7 @@ struct boss_atramedes : public BossAI
                 me->GetMotionMaster()->MoveLand(POINT_LAND_INTRO, IntroLandingPosition);
                 break;
             case POINT_LAND_INTRO:
+                events.SetPhase(PHASE_GROUND);
                 me->SetDisableGravity(false);
                 me->SendSetPlayHoverAnim(false);
                 me->HandleEmoteCommand(EMOTE_ONESHOT_ROAR);
@@ -402,6 +403,7 @@ struct boss_atramedes : public BossAI
         switch (action)
         {
             case ACTION_START_INTRO:
+                events.SetPhase(PHASE_INTRO);
                 me->GetMotionMaster()->MovePoint(POINT_CAST_ROARING_BREATH, IntroFlightPosition1, false);
                 break;
             default:
@@ -954,7 +956,7 @@ class spell_atramedes_vertigo : public AuraScript
             {
                 if (InstanceScript* instance = atramedes->GetInstanceScript())
                 {
-                    if (instance->GetData(DATA_IS_IN_INTRO_PHASE))
+                    if (atramedes->AI()->GetData(DATA_IS_IN_INTRO_PHASE))
                         atramedes->GetMotionMaster()->MovePoint(POINT_PREPARE_LAND_INTRO, IntroFlightPosition2, false);
 
                     if (Creature* nefarius = instance->GetCreature(DATA_LORD_VICTOR_NEFARIUS_ATRAMEDES))
