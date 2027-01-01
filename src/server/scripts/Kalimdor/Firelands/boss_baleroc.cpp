@@ -208,6 +208,9 @@ struct boss_baleroc : public BossAI
         me->SetCanDualWield(true);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
 
+        if (!IsHeroic())
+            return; // Normal corpse auras are handled by the instance.
+
         Map::PlayerList const& playerList = me->GetMap()->GetPlayers();
         for (auto const& playerRef : playerList)
         {

@@ -24,6 +24,7 @@
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
+#include "Player.h"
 #include "ScriptMgr.h"
 #include "SpellAuras.h"
 #include "SpellAuraEffects.h"
@@ -64,7 +65,9 @@ enum Spells
     SPELL_LIVING_METEOR                         = 99267,
     SPELL_ACHIEVEMENT_CHECK                     = 101091,
     SPELL_AWARD_REPUTATION_BOSS_KILL            = 101620,
-    SPELL_HEART_OF_RAGNAROS                     = 101253, // @todo: handle
+    SPELL_RAGE_OF_RAGNAROS                      = 101110,
+    SPELL_RAGE_OF_RAGNAROS_WARNING              = 101109,
+    SPELL_HEART_OF_RAGNAROS_VISUAL              = 101127,
     SPELL_RAGNAROS_KILL_CREDIT                  = 102237, // Serverside Spell
     SPELL_SUMMON_CHEST                          = 101095,
     SPELL_DEATH                                 = 99430,
@@ -423,6 +426,17 @@ struct boss_ragnaros_firelands : public BossAI
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
         Talk(SAY_AGGRO, who);
         DoCastSelf(SPELL_BURNING_WOUND);
+        if (!IsHeroic())
+        {
+            for (auto const& ref : me->GetMap()->GetPlayers())
+            {
+                Player* player = ref.GetSource();
+                if (player && player->IsAlive() && !player->IsGameMaster() && me->IsWithinDistInMap(player, 150.0f)
+                    && GetHeartOfFlameProgress(player) == HeartOfFlameProgress::ReadyForRagnaros)
+                    DoCast(player, SPELL_RAGE_OF_RAGNAROS, true);
+            }
+        }
+
         events.SetPhase(PHASE_ONE);
         events.ScheduleEvent(EVENT_WRATH_OF_RAGNAROS, 6s, 0, PHASE_ONE);
         events.ScheduleEvent(EVENT_HAND_OF_RAGNAROS, 26s, 0, PHASE_ONE);
@@ -931,6 +945,29 @@ private:
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DELUGE);
 
+        if (!IsHeroic())
+        {
+            // Rage is lost on death. Only a surviving bearer can retrieve
+            // the Heart from the lava, even if another raider resurrects them.
+            if (victorious)
+            {
+                for (auto const& ref : me->GetMap()->GetPlayers())
+                {
+                    Player* player = ref.GetSource();
+                    if (!player || !player->IsAlive() || !player->HasAura(SPELL_RAGE_OF_RAGNAROS)
+                        || GetHeartOfFlameProgress(player) != HeartOfFlameProgress::ReadyForRagnaros)
+                        continue;
+
+                    if (Creature* heart = player->SummonCreature(NPC_HEART_OF_RAGNAROS, me->GetHomePosition(),
+                        TEMPSUMMON_TIMED_DESPAWN, 30min, 0, player->GetGUID()))
+                        heart->CastSpell(heart, SPELL_HEART_OF_RAGNAROS_VISUAL, true);
+                }
+            }
+
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_RAGE_OF_RAGNAROS);
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_RAGE_OF_RAGNAROS_WARNING);
+        }
+
         if (victorious)
         {
             // 101091 has entry-based implicit targets and no conditions, so a plain AOE cast never
@@ -938,7 +975,6 @@ private:
             if (sonsAlive >= 3)
                 instance->DoUpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_BE_SPELL_TARGET, SPELL_ACHIEVEMENT_CHECK, 0, me);
             DoCastAOE(SPELL_AWARD_REPUTATION_BOSS_KILL);
-            //DoCastAOE(SPELL_HEART_OF_RAGNAROS);
 
             if (!IsHeroic())
             {

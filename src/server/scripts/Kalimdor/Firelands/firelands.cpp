@@ -26,6 +26,49 @@
 
 namespace Firelands
 {
+// 101140 - The Runestaff consumes Smouldering on the corpse. Resolve the
+// credit at the removal effect so two casters cannot both drain one boss.
+class spell_firelands_siphon_essence : public SpellScript
+{
+    bool Load() override
+    {
+        return GetCaster()->IsPlayer() && GetCaster()->GetMapId() == 720 && !GetCaster()->GetMap()->IsHeroic();
+    }
+
+    bool CanDrain(Unit const* target) const
+    {
+        if (!target || !target->IsCreature() || target->IsAlive() || !target->HasAura(SPELL_SMOULDERING_ESSENCE))
+            return false;
+
+        return GetHeartOfFlameProgress(GetCaster()->ToPlayer()) == HeartOfFlameProgress::CollectingEssences;
+    }
+
+    SpellCastResult CheckCast()
+    {
+        return CanDrain(GetExplTargetUnit()) ? SPELL_CAST_OK : SPELL_FAILED_BAD_TARGETS;
+    }
+
+    void Drain(SpellEffIndex effIndex)
+    {
+        if (!CanDrain(GetHitUnit()))
+        {
+            PreventHitDefaultEffect(effIndex);
+            return;
+        }
+
+        Player* player = GetCaster()->ToPlayer();
+        uint32 const count = player->GetMap()->Is25ManRaid() ? urand(7, 9) : urand(3, 5);
+        for (uint32 i = 0; i < count; ++i)
+            player->KilledMonsterCredit(NPC_SMOULDERING_ESSENCE);
+    }
+
+    void Register() override
+    {
+        OnCheckCast.Register(&spell_firelands_siphon_essence::CheckCast);
+        OnEffectHitTarget.Register(&spell_firelands_siphon_essence::Drain, EFFECT_0, SPELL_EFFECT_REMOVE_AURA);
+    }
+};
+
 enum TrashSpells
 {
     SPELL_IGNITE_ELEMENTAL  = 99916,
@@ -133,6 +176,7 @@ public:
 void AddSC_firelands()
 {
     using namespace Firelands;
+    RegisterSpellScript(spell_firelands_siphon_essence);
     RegisterSpellScript(spell_firelands_ignite_elemental);
     RegisterSpellScript(spell_firelands_fiery_torment);
     RegisterSpellScript(spell_firelands_raise_lava);
