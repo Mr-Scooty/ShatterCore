@@ -71,6 +71,8 @@ enum Spells
     // Tentacles of Go'rath (heroic)
     SPELL_SHADOW_GAZE                 = 104347, // forks: 104602 / 104603 / 104604 - Eye ranged attack
     SPELL_WILD_FLAIL                  = 109199, // fork: 110308 - Flail PBAoE damage + knockback
+    SPELL_TENTACLE_TOSS               = 109197,
+    SPELL_TENTACLE_TOSS_DAMAGE        = 109258,
     SPELL_OOZE_SPIT                   = 109396  // Claw/Flail ranged attack when no melee target
 };
 
@@ -771,6 +773,63 @@ private:
     TaskScheduler _scheduler;
 };
 
+// 57890 - Claw in the approach packs. Unlike the boss summons, these
+// tentacles engage with their formation and never pull the entire instance.
+struct npc_ds_maw_claw : public ScriptedAI
+{
+    explicit npc_ds_maw_claw(Creature* creature) : ScriptedAI(creature)
+    {
+        SetCombatMovement(false);
+    }
+
+    void Reset() override
+    {
+        _scheduler.CancelAll();
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        _scheduler.Schedule(3s, [this](TaskContext context)
+        {
+            if (!SelectTarget(SELECT_TARGET_MINDISTANCE, 0, [this](Unit* unit) { return me->IsWithinMeleeRange(unit); }))
+                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
+                    DoCast(target, SPELL_OOZE_SPIT);
+            context.Repeat();
+        });
+
+        _scheduler.Schedule(7s, 10s, [this](TaskContext context)
+        {
+            Unit* victim = me->GetVictim();
+            if (victim && victim->IsPlayer() && me->IsWithinMeleeRange(victim) && !victim->GetVehicle())
+                if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 1, 45.0f, true))
+                {
+                    // Tentacle Toss is a dummy selector. Resolve the landing
+                    // at the chosen player's position, even if they move.
+                    DoCastAOE(SPELL_TENTACLE_TOSS, true);
+                    victim->GetMotionMaster()->MoveJump(*target, std::max(1.0f, victim->GetExactDist2d(target)), 10.0f);
+                    _scheduler.Schedule(1s, [this, guid = victim->GetGUID()](TaskContext)
+                    {
+                        if (Player* player = ObjectAccessor::GetPlayer(*me, guid))
+                            if (player->IsAlive())
+                                player->CastSpell(player, SPELL_TENTACLE_TOSS_DAMAGE, true);
+                    });
+                }
+            context.Repeat(15s, 30s);
+        });
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+        _scheduler.Update(diff);
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    TaskScheduler _scheduler;
+};
+
 // 103434, 104599, 104600, 104601 - Disrupting Shadows
 class spell_zonozz_disrupting_shadows : public SpellScript
 {
@@ -845,6 +904,7 @@ void AddSC_boss_warlord_zonozz()
     RegisterDragonSoulCreatureAI(npc_void_of_the_unmaking);
     RegisterDragonSoulCreatureAI(npc_zonozz_eye_of_gorath);
     RegisterDragonSoulCreatureAI(npc_zonozz_claw_of_gorath);
+    RegisterDragonSoulCreatureAI(npc_ds_maw_claw);
     RegisterDragonSoulCreatureAI(npc_zonozz_flail_of_gorath);
 
     RegisterSpellScript(spell_zonozz_disrupting_shadows);

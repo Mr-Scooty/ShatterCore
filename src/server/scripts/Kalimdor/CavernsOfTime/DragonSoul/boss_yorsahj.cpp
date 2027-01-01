@@ -44,8 +44,26 @@ enum Texts
     SAY_DEATH           = 16  // "Ez, Shuul'wah! Sk'woth'gl yu'gaz yoh'ghyl iilth!"
 };
 
+enum MawGlobules
+{
+    NPC_MAW_ACIDIC                  = 57333,
+    NPC_MAW_DARK                    = 57382,
+    NPC_MAW_COBALT                  = 57384,
+    NPC_MAW_CRIMSON                 = 57386,
+    NPC_MAW_GLOWING                 = 57387,
+    NPC_MAW_SHADOWED                = 57388
+};
+
 enum Spells
 {
+    SPELL_MAW_DEEP_CORRUPTION       = 108220,
+    SPELL_MAW_GLOWING_BLOOD         = 108221,
+    SPELL_MAW_MANA_VOID             = 108223,
+    SPELL_MAW_DIGESTIVE_ACID        = 108419,
+    SPELL_MAW_PSYCHIC_SLICE         = 108922,
+    SPELL_MAW_CORRUPTION_COUNTER    = 109389,
+    SPELL_MAW_CORRUPTION_DAMAGE     = 109390,
+
     // Yor'sahj
     SPELL_VOID_BOLT                 = 104849, // forks: 108383 / 108384 / 108385 (direct hit + 12s DoT on the tank)
     SPELL_VOID_BOLT_AOE             = 105416, // forks: 109549 / 109550 / 109551 (raid hit while Glowing Blood is up)
@@ -71,7 +89,7 @@ enum Spells
     SPELL_SUMMON_MANA_VOID          = 105034, // blue   - summons 56231
     SPELL_MANA_VOID_DRAIN           = 105530, // blue   - 4s power burn on all mana users
     SPELL_MANA_DIFFUSION            = 105539, // blue   - energize on Void death (value scripted to full mana)
-    SPELL_MANA_DIFFUSION_LFR        = 108228, // blue   - Raid Finder: percent-based, huge radius
+    SPELL_MANA_DIFFUSION_LFR        = 108228, // percent-based, also used by Cobalt Globules
     SPELL_PSYCHIC_SLICE             = 105671, // forks: 108353 / 108354 / 108355
 
     // Globules
@@ -484,15 +502,14 @@ private:
 
         if (me->HasAura(SPELL_SHADOWED_BLOOD_OF_SHUMA))
         {
-            // Deep Corruption covers the raid for the entire 60s window (the
-            // debuff lasts 25s and is reapplied, catching battle rezzes too)
+            // The second application starts with clean counters after 25 seconds.
             DoCastAOE(SPELL_DEEP_CORRUPTION, true);
-            _scheduler.Schedule(20s, [this](TaskContext context)
+            _scheduler.Schedule(25s, [this](TaskContext)
             {
                 if (!me->HasAura(SPELL_SHADOWED_BLOOD_OF_SHUMA))
                     return;
+                instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DEEP_CORRUPTION);
                 DoCastAOE(SPELL_DEEP_CORRUPTION, true);
-                context.Repeat(20s);
             });
         }
     }
@@ -735,36 +752,124 @@ class spell_yorsahj_color_combination : public SpellScript
     }
 };
 
-// 105171 - Deep Corruption
+// Patrols in the Maw of Shu'ma use separate entries and spells from
+// Yor'sahj's summoned globules. They fight as a pack instead of merging.
+struct npc_ds_maw_globule : public ScriptedAI
+{
+    explicit npc_ds_maw_globule(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        _scheduler.CancelAll();
+        me->RemoveAurasDueToSpell(SPELL_MAW_GLOWING_BLOOD);
+        me->RemoveAurasDueToSpell(SPELL_MAW_MANA_VOID);
+    }
+
+    void JustEngagedWith(Unit* /*who*/) override
+    {
+        switch (me->GetEntry())
+        {
+            case NPC_MAW_GLOWING:
+                DoCastSelf(SPELL_MAW_GLOWING_BLOOD, true);
+                return;
+            case NPC_MAW_COBALT:
+                DoCastSelf(SPELL_MAW_MANA_VOID, true);
+                return;
+            default:
+                break;
+        }
+
+        _scheduler.Schedule(3s, 6s, [this](TaskContext context)
+        {
+            switch (me->GetEntry())
+            {
+                case NPC_MAW_ACIDIC:
+                    DoCastAOE(SPELL_MAW_DIGESTIVE_ACID);
+                    break;
+                case NPC_MAW_DARK:
+                    DoCastVictim(SPELL_MAW_PSYCHIC_SLICE);
+                    break;
+                case NPC_MAW_CRIMSON:
+                    DoCastAOE(SPELL_SEARING_BLOOD_LFR);
+                    break;
+                case NPC_MAW_SHADOWED:
+                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 50.0f, true, true, -SPELL_MAW_DEEP_CORRUPTION))
+                        DoCast(target, SPELL_MAW_DEEP_CORRUPTION);
+                    break;
+                default:
+                    return;
+            }
+            context.Repeat(me->HasAura(SPELL_MAW_GLOWING_BLOOD) ? 6s : 12s);
+        });
+    }
+
+    void JustDied(Unit* /*killer*/) override
+    {
+        if (me->GetEntry() == NPC_MAW_COBALT)
+            DoCastSelf(SPELL_MANA_DIFFUSION_LFR, true);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        if (!UpdateVictim())
+            return;
+        _scheduler.Update(diff);
+        DoMeleeAttackIfReady();
+    }
+
+private:
+    TaskScheduler _scheduler;
+};
+
+// 105171, 108220 - Deep Corruption
 class spell_yorsahj_deep_corruption : public AuraScript
 {
     bool CheckProc(ProcEventInfo& eventInfo)
     {
-        return eventInfo.GetHealInfo() && eventInfo.GetHealInfo()->GetHeal();
+        // Count a direct heal or the initial application of a HoT or shield.
+        // Subsequent ticks of the same spell do not build more stacks.
+        if (eventInfo.GetTypeMask() & PROC_FLAG_TAKE_PERIODIC)
+            return false;
+        if (eventInfo.GetHealInfo() && eventInfo.GetHealInfo()->GetHeal())
+            return true;
+        SpellInfo const* spell = eventInfo.GetSpellInfo();
+        return spell && (spell->HasAura(SPELL_AURA_SCHOOL_ABSORB) || spell->HasAura(SPELL_AURA_PERIODIC_HEAL));
+    }
+
+    uint32 CounterSpell() const
+    {
+        return GetSpellInfo()->Id == SPELL_MAW_DEEP_CORRUPTION ? SPELL_MAW_CORRUPTION_COUNTER : SPELL_DEEP_CORRUPTION_COUNTER;
     }
 
     void HandleProc(AuraEffect const* /*aurEff*/, ProcEventInfo& /*eventInfo*/)
     {
-        // 103628 has no stacking data in the DBC - count the heals ourselves
         PreventDefaultAction();
-
         Unit* target = GetTarget();
-        uint8 stacks = 0;
-        if (Aura const* counter = target->GetAura(SPELL_DEEP_CORRUPTION_COUNTER))
-            stacks = counter->GetStackAmount();
-
-        if (stacks >= 4) // this heal is the fifth - detonate into the raid
+        // Both counters stack to five in SpellAuraOptions. Reapplying a
+        // custom stack count would add that many stacks to the existing aura.
+        if (Aura* counter = target->GetAura(CounterSpell()))
         {
-            target->RemoveAurasDueToSpell(SPELL_DEEP_CORRUPTION_COUNTER);
-            target->CastSpell(target, SPELL_DEEP_CORRUPTION_DAMAGE, true);
+            if (counter->GetStackAmount() < 4)
+                counter->ModStackAmount(1);
+            else
+            {
+                counter->Remove();
+                target->CastSpell(target, GetSpellInfo()->Id == SPELL_MAW_DEEP_CORRUPTION
+                    ? SPELL_MAW_CORRUPTION_DAMAGE : SPELL_DEEP_CORRUPTION_DAMAGE, true);
+            }
         }
         else
-            target->CastSpell(target, SPELL_DEEP_CORRUPTION_COUNTER,
-                CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellMod(SPELLVALUE_AURA_STACK, stacks + 1));
+            target->CastSpell(target, CounterSpell(), true);
+    }
+
+    void HandleRemove(AuraEffect const* /*effect*/, AuraEffectHandleModes /*mode*/)
+    {
+        GetTarget()->RemoveAurasDueToSpell(CounterSpell());
     }
 
     void Register() override
     {
+        AfterEffectRemove.Register(&spell_yorsahj_deep_corruption::HandleRemove, EFFECT_0, SPELL_AURA_PROC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
         DoCheckProc.Register(&spell_yorsahj_deep_corruption::CheckProc);
         OnEffectProc.Register(&spell_yorsahj_deep_corruption::HandleProc, EFFECT_0, SPELL_AURA_PROC_TRIGGER_SPELL);
     }
@@ -926,6 +1031,7 @@ void AddSC_boss_yorsahj()
     using namespace DragonSoul::Yorsahj;
 
     RegisterDragonSoulCreatureAI(boss_yorsahj);
+    RegisterDragonSoulCreatureAI(npc_ds_maw_globule);
     RegisterDragonSoulCreatureAI(npc_yorsahj_globule);
     RegisterDragonSoulCreatureAI(npc_yorsahj_forgotten_one);
     RegisterDragonSoulCreatureAI(npc_yorsahj_mana_void);
