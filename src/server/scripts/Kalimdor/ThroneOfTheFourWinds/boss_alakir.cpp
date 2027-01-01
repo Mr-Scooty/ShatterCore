@@ -627,7 +627,12 @@ struct boss_alakir : public BossAI
                 default:
                     break;
             }
+
+            // Wind Burst and heroic Static Shock can come due on the same tick.
+            if (me->HasUnitState(UNIT_STATE_CASTING))
+                return;
         }
+
         if (events.IsInPhase(PHASE_THREE) || !me->GetVictim())
             return;
 
