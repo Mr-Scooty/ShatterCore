@@ -88,7 +88,7 @@ enum Spells
     SPELL_CORRUPTED_MINIONS         = 105636, // black  - 25 player: 109558; 1s ticks of 105637 (summon 56265)
     SPELL_SUMMON_MANA_VOID          = 105034, // blue   - summons 56231
     SPELL_MANA_VOID_DRAIN           = 105530, // blue   - 4s power burn on all mana users
-    SPELL_MANA_DIFFUSION            = 105539, // blue   - energize on Void death (value scripted to full mana)
+    SPELL_MANA_DIFFUSION            = 105539, // blue   - share the leeched mana on death
     SPELL_MANA_DIFFUSION_LFR        = 108228, // percent-based, also used by Cobalt Globules
     SPELL_PSYCHIC_SLICE             = 105671, // forks: 108353 / 108354 / 108355
 
@@ -130,7 +130,8 @@ enum Data
 {
     DATA_SPAWN_GLOBULE_SET = 1, // spell script -> boss AI (value: Color Combination spell id)
     DATA_GLOBULE_CONSUMED  = 2, // globule AI -> boss AI (value: color)
-    DATA_GLOBULE_COLOR     = 3  // boss AI -> globule AI (value: color)
+    DATA_GLOBULE_COLOR     = 3, // boss AI -> globule AI (value: color)
+    DATA_STOLEN_MANA       = 4
 };
 
 enum Points
@@ -281,7 +282,6 @@ struct boss_yorsahj : public BossAI
         _JustDied();
         TalkPairToRaid(SAY_DEATH);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-        ReportTasteTheRainbow();
         CleanupEncounter();
     }
 
@@ -382,7 +382,6 @@ struct boss_yorsahj : public BossAI
                     if (!me->HasAura(SPELL_COBALT_BLOOD_OF_SHUMA))
                         break;
                     DoCastSelf(SPELL_SUMMON_MANA_VOID, true);
-                    // Glowing Blood: a second Mana Void follows
                     if (_manaVoids && --_manaVoids)
                         events.Repeat(12s);
                     break;
@@ -475,6 +474,10 @@ private:
         if (!_pendingGlobules || --_pendingGlobules)
             return;
 
+        // Kill criteria are checked before JustDied. Remember every pair
+        // experienced this pull, including buffs that expire before the kill.
+        ReportTasteTheRainbow();
+
         // Set resolved - resume combat with whatever bloods were absorbed
         me->SetReactState(REACT_AGGRESSIVE);
         if (Unit* victim = me->GetVictim())
@@ -496,7 +499,8 @@ private:
 
         if (me->HasAura(SPELL_COBALT_BLOOD_OF_SHUMA))
         {
-            _manaVoids = glowing ? 2 : 1;
+            // On normal, a second Void comes from a later blue globule.
+            _manaVoids = glowing && (IsLFR(instance) || me->GetMap()->IsHeroic()) ? 2 : 1;
             events.ScheduleEvent(EVENT_SUMMON_MANA_VOID, 3s);
         }
 
@@ -514,7 +518,7 @@ private:
         }
     }
 
-    // Taste the Rainbow!: report the color pairs empowering the boss at the kill
+    // Taste the Rainbow! - one wave can satisfy several criteria.
     void ReportTasteTheRainbow()
     {
         auto empowered = [this](uint8 color) { return me->HasAura(GlobuleData[color].BuffSpell); };
@@ -719,6 +723,25 @@ struct npc_yorsahj_mana_void : public ScriptedAI
         ApplyLFRHealth(me, _instance, NPC_YORSAHJ_MANA_VOID_LFR_STATS);
         DoZoneInCombat();
         DoCastAOE(SPELL_MANA_VOID_DRAIN);
+        if (!IsLFR(_instance) && !me->GetMap()->IsHeroic())
+            me->GetMotionMaster()->MoveRandom(16.0f);
+    }
+
+    void SetData(uint32 type, uint32 value) override
+    {
+        if (type == DATA_STOLEN_MANA)
+            _mana += value;
+    }
+
+    uint32 GetData(uint32 type) const override
+    {
+        return type == DATA_STOLEN_MANA ? _mana : 0;
+    }
+
+    void DamageTaken(Unit* /*attacker*/, uint32& damage) override
+    {
+        if (!IsLFR(_instance) && !me->GetMap()->IsHeroic() && me->HealthBelowPctDamaged(5, damage))
+            damage = me->GetHealth();
     }
 
     void JustDied(Unit* /*killer*/) override
@@ -732,6 +755,7 @@ struct npc_yorsahj_mana_void : public ScriptedAI
 
 private:
     InstanceScript* _instance;
+    uint32 _mana = 0;
 };
 
 // 105420, 105435, 105436, 105437, 105439, 105440 - Color Combination
@@ -992,20 +1016,71 @@ class spell_yorsahj_fusing_vapors : public SpellScript
     }
 };
 
-// 105539 - Mana Diffusion
-class spell_yorsahj_mana_diffusion : public SpellScript
+// 105530 - Mana Void. Record the amount available on each tick before
+// the core applies periodic mana leech. Each Void owns its own pool.
+class spell_yorsahj_mana_void_drain : public AuraScript
 {
-    void HandleEnergize(SpellEffIndex /*effIndex*/)
+    bool Load() override
     {
-        // The DBC value is a placeholder - restore the full mana pool
-        if (Unit* target = GetHitUnit())
-            SetEffectValue(int32(target->GetMaxPower(POWER_MANA)));
+        Unit* caster = GetCaster();
+        return caster && caster->GetEntry() == NPC_MANA_VOID && !caster->GetMap()->IsHeroic()
+            && !IsLFR(caster->GetInstanceScript());
+    }
+
+    void CalcAmount(AuraEffect const* /*effect*/, int32& amount, bool& /*canBeRecalculated*/)
+    {
+        if (Unit* target = GetUnitOwner())
+            amount = std::max(amount, (target->GetMaxPower(POWER_MANA) + 3) / 4);
+    }
+
+    void HandleLeech(AuraEffect const* effect)
+    {
+        Unit* target = GetTarget();
+        Unit* caster = GetCaster();
+        if (!caster || !caster->IsAlive() || !target->IsAlive() || target->GetPowerType() != POWER_MANA
+            || target->HasUnitState(UNIT_STATE_ISOLATED) || target->IsImmunedToDamage(GetSpellInfo()))
+            return;
+        if (Creature* manaVoid = caster->ToCreature())
+            manaVoid->AI()->SetData(DATA_STOLEN_MANA, std::min(target->GetPower(POWER_MANA), effect->GetAmount()));
     }
 
     void Register() override
     {
+        DoEffectCalcAmount.Register(&spell_yorsahj_mana_void_drain::CalcAmount, EFFECT_0, SPELL_AURA_PERIODIC_MANA_LEECH);
+        OnEffectPeriodic.Register(&spell_yorsahj_mana_void_drain::HandleLeech, EFFECT_0, SPELL_AURA_PERIODIC_MANA_LEECH);
+    }
+};
+
+// 105539 - Mana Diffusion
+class spell_yorsahj_mana_diffusion : public SpellScript
+{
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        if (GetCaster()->GetMap()->IsHeroic())
+            return;
+        targets.remove_if([](WorldObject* object)
+        {
+            Player* player = object->ToPlayer();
+            return !player || !player->IsAlive() || player->GetPowerType() != POWER_MANA;
+        });
+        if (!targets.empty())
+            if (Creature* manaVoid = GetCaster()->ToCreature())
+                _share = manaVoid->AI()->GetData(DATA_STOLEN_MANA) / uint32(targets.size());
+    }
+
+    void HandleEnergize(SpellEffIndex /*effIndex*/)
+    {
+        if (Unit* target = GetHitUnit())
+            SetEffectValue(GetCaster()->GetMap()->IsHeroic() ? target->GetMaxPower(POWER_MANA) : _share);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_yorsahj_mana_diffusion::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
         OnEffectHitTarget.Register(&spell_yorsahj_mana_diffusion::HandleEnergize, EFFECT_0, SPELL_EFFECT_ENERGIZE);
     }
+
+    int32 _share = 0;
 };
 
 // 104849, 108383, 108384, 108385, 105416, 109549, 109550, 109551 - Void Bolt
@@ -1042,6 +1117,7 @@ void AddSC_boss_yorsahj()
     RegisterSpellScript(spell_yorsahj_searing_blood);
     RegisterSpellScript(spell_yorsahj_digestive_acid);
     RegisterSpellScript(spell_yorsahj_fusing_vapors);
+    RegisterSpellScript(spell_yorsahj_mana_void_drain);
     RegisterSpellScript(spell_yorsahj_mana_diffusion);
     RegisterSpellScript(spell_yorsahj_void_bolt_lfr);
 }
