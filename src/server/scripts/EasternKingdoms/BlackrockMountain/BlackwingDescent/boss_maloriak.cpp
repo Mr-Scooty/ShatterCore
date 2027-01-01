@@ -36,6 +36,7 @@ namespace BlackwingDescent::Maloriak
 enum Spells
 {
     // Maloriak
+    SPELL_BERSERK                       = 26662,
     SPELL_ARCANE_STORM                  = 77896,
     SPELL_REMEDY                        = 77912,
     SPELL_THROW_RED_BOTTLE              = 77925,
@@ -274,6 +275,8 @@ struct boss_maloriak : public BossAI
 
         if (IsHeroic())
             DoSummon(NPC_LORD_VICTOR_NEFARIUS_MALORIAK, LordVictorNefariusSummonPosition, 0, TEMPSUMMON_MANUAL_DESPAWN);
+        else
+            scheduler.ClearValidator().Schedule(7min, [this](TaskContext) { DoCastSelf(SPELL_BERSERK, true); });
     }
 
     void EnterEvadeMode(EvadeReason /*why*/) override
@@ -327,10 +330,7 @@ struct boss_maloriak : public BossAI
         {
             case SPELL_ARCANE_STORM:
                 if (reason == SPELL_FINISHED_CHANNELING_COMPLETE || reason == SPELL_FINISHED_CANCELED)
-                {
                     me->MakeInterruptable(false);
-                    me->m_Events.KillAllEvents(true);
-                }
                 break;
             case SPELL_RELEASE_ABERRATIONS:
                 me->MakeInterruptable(false);
@@ -353,7 +353,8 @@ struct boss_maloriak : public BossAI
         switch (pointId)
         {
             case POINT_CAULDRON:
-                events.ScheduleEvent(EVENT_DRINK_BOTTLE, 1s + 500ms);
+                if (events.IsInPhase(PHASE_ONE))
+                    events.ScheduleEvent(EVENT_DRINK_BOTTLE, 1s + 500ms, 0, PHASE_ONE);
                 break;
             default:
                 break;
@@ -419,6 +420,8 @@ struct boss_maloriak : public BossAI
     {
         if (me->HealthBelowPctDamaged(25, damage) && !events.IsInPhase(PHASE_TWO))
         {
+            // Cancel pending vial movement and casts, including a drink already in flight.
+            events.Reset();
             events.SetPhase(PHASE_TWO);
             events.ScheduleEvent(EVENT_ENTER_PHASE_TWO, 1ms, 0, PHASE_TWO);
         }
@@ -429,6 +432,7 @@ struct boss_maloriak : public BossAI
         if (!UpdateVictim())
             return;
 
+        scheduler.Update(diff);
         events.Update(diff);
 
         if (me->HasUnitState(UNIT_STATE_CASTING))
@@ -441,9 +445,8 @@ struct boss_maloriak : public BossAI
                 case EVENT_ARCANE_STORM:
                 {
                     me->MakeInterruptable(true);
-                    DoCastSelf(SPELL_ARCANE_STORM);
-                    Creature* maloriak = me;
-                    me->m_Events.AddEventAtOffset([maloriak]() { maloriak->MakeInterruptable(false); }, 6s + 500ms);
+                    if (DoCastSelf(SPELL_ARCANE_STORM) != SPELL_CAST_OK)
+                        me->MakeInterruptable(false);
                     events.Repeat(15s + 500ms, 17s);
                     break;
                 }
@@ -455,12 +458,14 @@ struct boss_maloriak : public BossAI
                     if (_releasedAberrationsCount < 6)
                     {
                         me->MakeInterruptable(true);
-                        DoCastAOE(SPELL_RELEASE_ABERRATIONS);
+                        if (DoCastAOE(SPELL_RELEASE_ABERRATIONS) != SPELL_CAST_OK)
+                            me->MakeInterruptable(false);
                         events.Repeat(17s, 18s);
                     }
                     break;
                 case EVENT_FACE_TO_CAULDRON:
                     events.Reset();
+                    events.SetPhase(PHASE_ONE);
                     if (Creature* cauldron = instance->GetCreature(DATA_CAULDRON_TRIGGER))
                     {
                         me->AttackStop();
@@ -679,9 +684,6 @@ struct npc_maloriak_experiment : public ScriptedAI
                         return false;
                     });
                 }
-
-                if (gameObjectList.empty())
-                    break;
 
                 for (GameObject* chamber : gameObjectList)
                 {

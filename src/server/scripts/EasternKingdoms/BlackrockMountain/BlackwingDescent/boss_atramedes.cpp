@@ -40,6 +40,7 @@ enum Spells
     SPELL_ROARING_BREATH                    = 81573,
     SPELL_DEVASTATION_TRIGGER               = 78898,
     SPELL_SOUND_BAR                         = 89683,
+    SPELL_SOUND_BAR_PLAYER                  = 88824,
     SPELL_DEVASTATION                       = 78868,
     SPELL_SONAR_PULSE                       = 77672,
     SPELL_MODULATION                        = 77612,
@@ -229,9 +230,7 @@ struct boss_atramedes : public BossAI
         summons.DespawnAll();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         instance->SetBossState(DATA_ATRAMEDES, FAIL);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_APPLY_VEHICLE_PERIODIC);
-        if (GameObject* door = instance->GetGameObject(DATA_ATHENAEUM_DOOR))
-            door->SetGoState(GO_STATE_ACTIVE);
+        CleanupEncounter();
         me->DespawnOrUnsummon();
     }
 
@@ -239,9 +238,7 @@ struct boss_atramedes : public BossAI
     {
         _JustDied();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_APPLY_VEHICLE_PERIODIC);
-        if (GameObject* door = instance->GetGameObject(DATA_ATHENAEUM_DOOR))
-            door->SetGoState(GO_STATE_ACTIVE);
+        CleanupEncounter();
         Talk(SAY_DEATH);
     }
 
@@ -489,6 +486,16 @@ private:
     ObjectGuid _lastShieldUserGUID;
     ObjectGuid _lastUsedAncientDwarvenShieldGUID;
     ObjectGuid _reverberatingFlameGUID;
+
+    void CleanupEncounter()
+    {
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SOUND_BAR_PLAYER);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_NOISY);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_RESONATING_CLASH_AIR);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_APPLY_VEHICLE_PERIODIC);
+        if (GameObject* door = instance->GetGameObject(DATA_ATHENAEUM_DOOR))
+            door->SetGoState(GO_STATE_ACTIVE);
+    }
 };
 
 struct npc_atramedes_ancient_dwarven_shield : public NullCreatureAI
@@ -909,6 +916,9 @@ class spell_atramedes_sound_bar : public AuraScript
         if (!instance)
             return;
 
+        if (target->GetPower(POWER_ALTERNATE_POWER) >= 50 && !instance->instance->GetWorldStateValue(WORLD_STATE_ID_SILENCE_IS_GOLDEN))
+            instance->DoUpdateWorldState(WORLD_STATE_ID_SILENCE_IS_GOLDEN, 1);
+
         if (target->GetPower(POWER_ALTERNATE_POWER) == target->GetMaxPower(POWER_ALTERNATE_POWER))
         {
             if (!target->HasAura(SPELL_NOISY))
@@ -917,9 +927,6 @@ class spell_atramedes_sound_bar : public AuraScript
 
             target->CastSpell(target, SPELL_NOISY, aurEff);
         }
-        else if (target->GetPower(POWER_ALTERNATE_POWER) >= 50)
-            if (!instance->instance->GetWorldStateValue(WORLD_STATE_ID_SILENCE_IS_GOLDEN))
-                instance->DoUpdateWorldState(WORLD_STATE_ID_SILENCE_IS_GOLDEN, 1);
     }
 
     void Register() override

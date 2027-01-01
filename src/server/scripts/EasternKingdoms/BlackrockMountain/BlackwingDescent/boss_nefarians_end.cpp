@@ -538,15 +538,21 @@ struct boss_nefarians_end : public BossAI
         if (damage >= me->GetHealth() && !events.IsInPhase(PHASE_THREE))
             damage = 0;
 
-        if (damage >= me->GetHealth())
+        if (!damage || damage >= me->GetHealth())
             return;
 
-        if (me->HealthBelowPctDamaged(_nextElectrocuteHealthPercentage, damage))
+        // A single hit can cross more than one threshold. Give the raid one
+        // warning for that hit, and account for every Electrocute it triggered.
+        uint32 remainingHealth = me->GetHealth() - damage;
+        uint8 previousThreshold = _nextElectrocuteHealthPercentage;
+        while (_nextElectrocuteHealthPercentage && remainingHealth <= me->CountPctFromMaxHealth(_nextElectrocuteHealthPercentage))
         {
-            Talk(SAY_ANNOUNCE_AIR_CRACKLES);
             events.ScheduleEvent(EVENT_ELECTROCUTE, 5s);
             _nextElectrocuteHealthPercentage -= 10;
         }
+
+        if (previousThreshold != _nextElectrocuteHealthPercentage)
+            Talk(SAY_ANNOUNCE_AIR_CRACKLES);
     }
 
     void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason reason) override
@@ -1765,7 +1771,8 @@ class spell_nefarians_end_brushfire_pre_start_periodic : public AuraScript
             if (_nextTriggerTickNumber == 1)
                 _nextTriggerTickNumber = 6;
             else
-                _nextTriggerTickNumber = std::max<uint32>(2, _nextTriggerTickNumber - 1);
+                // Each tick is five seconds. Normal Shadowblaze caps at one cast every 15 seconds.
+                _nextTriggerTickNumber = std::max<uint8>(target->GetMap()->IsHeroic() ? 2 : 3, _nextTriggerTickNumber - 1);
         }
     }
 
