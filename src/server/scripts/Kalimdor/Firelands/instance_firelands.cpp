@@ -314,6 +314,9 @@ class instance_firelands : public InstanceMapScript
                     case NPC_MOLTEN_EGG_1:
                     case NPC_MOLTEN_EGG_2:
                     case NPC_MOLTEN_FEATHER:
+                    case NPC_METEOR_CALLER:
+                    case NPC_MOLTEN_METEOR:
+                    case NPC_MOLTEN_METEOR_COVER:
                     case NPC_BRUSHFIRE:
                         // Summoned indirectly (eggs by broodmother vehicle eject, hatchlings by eggs),
                         // funnel into Alysrazor's SummonList for wipe cleanup

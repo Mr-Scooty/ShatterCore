@@ -346,13 +346,15 @@ class boss_shannox : public CreatureScript
                         events.ScheduleEvent(EVENT_HURL_SPEAR, HURL_SPEAR_AFTER_RETURN);
                         break;
                     case ACTION_RIPLIMB_DEFEATED:
-                        // Riplimb died (Normal) or collapsed (Heroic): Frenzy, conjure the
-                        // spear back and switch to Magma Rupture until he returns (if ever).
-                        Talk(SAY_RIPLIMB_DEAD);
-                        DoCastSelf(SPELL_FRENZY, true);
                         ReclaimSpear();
                         events.CancelEvent(EVENT_HURL_SPEAR);
-                        events.ScheduleEvent(EVENT_MAGMA_RUPTURE, MAGMA_RUPTURE_FIRST);
+                        // A heroic collapse interrupts fetching but isn't a pet death.
+                        if (!me->GetMap()->IsHeroic())
+                        {
+                            Talk(SAY_RIPLIMB_DEAD);
+                            DoCastSelf(SPELL_FRENZY, true);
+                            events.ScheduleEvent(EVENT_MAGMA_RUPTURE, MAGMA_RUPTURE_FIRST);
+                        }
                         break;
                     case ACTION_RIPLIMB_REVIVED:
                         // Heroic: Riplimb reanimated - resume the Hurl Spear cycle
@@ -511,16 +513,6 @@ class boss_shannox : public CreatureScript
 
             void DoThrowCrystalPrisonTrap()
             {
-                // Heroic: dropped at the current tank so Riplimb can be baited into it
-                if (me->GetMap()->IsHeroic())
-                {
-                    if (Unit* victim = me->GetVictim())
-                    {
-                        me->CastSpell(victim->GetPosition(), SPELL_THROW_CRYSTAL_TRAP, true);
-                        return;
-                    }
-                }
-
                 if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
                     me->CastSpell(target->GetPosition(), SPELL_THROW_CRYSTAL_TRAP, true);
             }
