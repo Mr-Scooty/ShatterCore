@@ -31,6 +31,9 @@
 #include "SpellScript.h"
 #include "TemporarySummon.h"
 #include "Unit.h"
+#include <algorithm>
+#include <cmath>
+#include <vector>
 
 namespace Spells::Shaman
 {
@@ -87,6 +90,7 @@ enum ShamanSpells
     SPELL_SHAMAN_RIPTIDE                        = 61295,
     SPELL_SHAMAN_SATED                          = 57724,
     SPELL_SHAMAN_SEARING_FLAMES_DAMAGE          = 77661,
+    SPELL_SHAMAN_SPIRIT_LINK_TRANSFER           = 98021,
     SPELL_SHAMAN_STORM_EARTH_AND_FIRE           = 51483,
     SPELL_SHAMAN_TELLURIC_CURRENTS              = 82987,
     SPELL_SHAMAN_TOTEM_EARTHBIND_EARTHGRAB      = 64695,
@@ -1585,6 +1589,88 @@ class spell_sha_unleash_elements : public SpellScript
     }
 };
 
+// 98020 - Spirit Link (triggered by the totem's periodic aura, 98017)
+class spell_sha_spirit_link : public SpellScript
+{
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ SPELL_SHAMAN_SPIRIT_LINK_TRANSFER });
+    }
+
+    bool Load() override
+    {
+        return GetCaster() && GetCaster()->IsTotem();
+    }
+
+    void CollectPlayer(SpellEffIndex /*effIndex*/)
+    {
+        // The pulse selects raid members around the totem. Count only
+        // living players actually hit, including members of other subgroups.
+        if (Player* player = GetHitPlayer())
+            if (player->IsAlive() && player->GetHealth())
+                _players.push_back(player);
+    }
+
+    void RedistributeHealth()
+    {
+        if (_players.size() < 2)
+            return;
+
+        uint64 health = 0;
+        uint64 capacity = 0;
+        for (Player const* player : _players)
+        {
+            health += player->GetHealth();
+            capacity += player->GetMaxHealth();
+        }
+
+        // Allocate small pools first so the one-HP minimum leaves enough
+        // for everyone else. Carry rounding into the remaining pool and
+        // break ties consistently to avoid trading single HP on each tick.
+        std::sort(_players.begin(), _players.end(), [](Player const* a, Player const* b)
+        {
+            if (a->GetMaxHealth() != b->GetMaxHealth())
+                return a->GetMaxHealth() < b->GetMaxHealth();
+            return a->GetGUID() < b->GetGUID();
+        });
+
+        Unit* totem = GetCaster();
+        SpellInfo const* transfer = sSpellMgr->GetSpellInfo(SPELL_SHAMAN_SPIRIT_LINK_TRANSFER);
+        for (Player* player : _players)
+        {
+            uint32 maxHealth = player->GetMaxHealth();
+            uint32 share = std::max(1u, uint32(std::round(double(health) * maxHealth / capacity)));
+            health -= share;
+            capacity -= maxHealth;
+
+            // Log both sides as Spirit Link. Transfer the exact amount so
+            // mitigation, absorbs and healing bonuses cannot change the pool.
+            uint32 current = player->GetHealth();
+            if (current > share)
+            {
+                SpellNonMeleeDamage damage(totem, player, transfer->Id, transfer->SchoolMask);
+                damage.damage = current - share;
+                totem->SendSpellNonMeleeDamageLog(&damage);
+                player->SetHealth(share);
+            }
+            else if (current < share)
+            {
+                HealInfo heal(totem, player, share - current, transfer, transfer->GetSchoolMask());
+                Unit::DealHeal(heal);
+                totem->SendHealSpellLog(heal);
+            }
+        }
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget.Register(&spell_sha_spirit_link::CollectPlayer, EFFECT_0, SPELL_EFFECT_DUMMY);
+        AfterCast.Register(&spell_sha_spirit_link::RedistributeHealth);
+    }
+
+    std::vector<Player*> _players;
+};
+
 // -51525 - Static Shock
 class spell_sha_static_shock : public AuraScript
 {
@@ -1824,6 +1910,7 @@ void AddSC_shaman_spell_scripts()
     RegisterSpellScript(spell_sha_resurgence);
     RegisterSpellScript(spell_sha_rolling_thunder);
     RegisterSpellScript(spell_sha_searing_bolt);
+    RegisterSpellScript(spell_sha_spirit_link);
     RegisterSpellScript(spell_sha_static_shock);
     RegisterSpellScript(spell_sha_telluric_currents);
     RegisterSpellScript(spell_sha_thunderstorm);
