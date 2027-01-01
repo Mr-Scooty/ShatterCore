@@ -22,7 +22,12 @@
 #include "InstanceScript.h"
 #include "LFGMgr.h"
 #include "Map.h"
+#include "MotionMaster.h"
 #include "ObjectAccessor.h"
+#include "ScriptedCreature.h"
+#include "TemporarySummon.h"
+#include "Vehicle.h"
+#include "WorldSession.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "dragon_soul.h"
@@ -116,10 +121,9 @@ enum DSAchievementCriteria
     CRITERIA_MAYBE_HELL_GET_DIZZY      = 18502
 };
 
-// Heroic mode progression: an encounter may only begin on heroic difficulty
-// once every prior encounter has been defeated on heroic (retail DS gate).
+// Required encounters in progression raids. Heroic additionally checks kill difficulty.
 // Zon'ozz and Yor'sahj may be done in either order.
-uint32 const HeroicGateRequiredMask[EncounterCount] =
+uint32 const RequiredBossMask[EncounterCount] =
 {
     /*DATA_MORCHOK*/                0,
     /*DATA_WARLORD_ZONOZZ*/         1 << DATA_MORCHOK,
@@ -244,16 +248,10 @@ public:
             if (type == DATA_SPINE_OF_DEATHWING && state == IN_PROGRESS)
                 _spineRollCount = 0;
 
-            // The Maelstrom teleporter activates once Spine is down
-            if (type == DATA_SPINE_OF_DEATHWING && state == DONE)
-                if (Creature* teleporter = GetCreature(DATA_TRAVEL_TO_MAELSTROM))
-                    teleporter->SetVisible(true);
-
-            // The deck teleporter activates once Blackhorn is down (Spine
-            // access and corpse recovery on the flight deck)
-            if (type == DATA_WARMASTER_BLACKHORN && state == DONE)
-                if (Creature* teleporter = GetCreature(DATA_TRAVEL_TO_SKYFIRE_DECK))
-                    teleporter->SetVisible(true);
+            if (state == DONE)
+                for (ObjectGuid guid : _travel)
+                    if (Creature* travel = instance->GetCreature(guid))
+                        UpdateTravel(travel);
 
             // Heroic progression gate bookkeeping
             if (state == DONE && type < EncounterCount && instance->IsHeroic())
@@ -261,17 +259,6 @@ public:
                 _heroicKillMask |= 1 << type;
                 SaveToDB();
             }
-
-            // The Eye of Eternity teleporter activates once both preceding
-            // bosses are down
-            if ((type == DATA_WARLORD_ZONOZZ || type == DATA_YORSAHJ_THE_UNSLEEPING) && state == DONE)
-                if (Creature* teleporter = GetCreature(DATA_TRAVEL_TO_EYE_OF_ETERNITY))
-                    teleporter->SetVisible(IsEyeTeleporterActive());
-
-            // The Wyrmrest Summit teleporter activates once Hagara is down
-            if (type == DATA_HAGARA_THE_STORMBINDER && state == DONE)
-                if (Creature* teleporter = GetCreature(DATA_TRAVEL_TO_WYRMREST_SUMMIT))
-                    teleporter->SetVisible(true);
 
             if (state == DONE && IsLFR())
                 if (uint32 bossEntry = GetBossEntryForData(type))
@@ -321,9 +308,36 @@ public:
             return 0;
         }
 
-        bool IsEyeTeleporterActive() const
+        void UpdateTravel(Creature* travel) const
         {
-            return GetBossState(DATA_WARLORD_ZONOZZ) == DONE && GetBossState(DATA_YORSAHJ_THE_UNSLEEPING) == DONE;
+            switch (travel->GetEntry())
+            {
+                case NPC_EIENDORMI:
+                case NPC_VALEERA:
+                    travel->SetVisible(GetBossState(DATA_MORCHOK) == DONE);
+                    break;
+                case NPC_TRAVEL_TO_WYRMREST_TEMPLE:
+                    travel->SetVisible(GetBossState(travel->GetPositionY() > -2400.0f ? DATA_WARLORD_ZONOZZ : DATA_YORSAHJ_THE_UNSLEEPING) == DONE);
+                    break;
+                case NPC_TRAVEL_TO_EYE_OF_ETERNITY:
+                    travel->SetVisible(GetBossState(DATA_WARLORD_ZONOZZ) == DONE && GetBossState(DATA_YORSAHJ_THE_UNSLEEPING) == DONE);
+                    break;
+                case NPC_TRAVEL_TO_WYRMREST_SUMMIT:
+                    travel->SetVisible(GetBossState(DATA_HAGARA_THE_STORMBINDER) == DONE);
+                    break;
+                case NPC_TRAVEL_TO_SKYFIRE_DECK:
+                    travel->SetVisible(GetBossState(DATA_WARMASTER_BLACKHORN) == DONE);
+                    break;
+                case NPC_TRAVEL_TO_MAELSTROM:
+                    travel->SetVisible(GetBossState(DATA_SPINE_OF_DEATHWING) == DONE);
+                    break;
+            }
+        }
+
+        void OnCreatureRemove(Creature* creature) override
+        {
+            _travel.erase(creature->GetGUID());
+            InstanceScript::OnCreatureRemove(creature);
         }
 
         bool CheckRequiredBosses(uint32 bossId, Player const* player = nullptr) const override
@@ -334,14 +348,12 @@ public:
             if (IsLFR())
                 return true;
 
-            // Madness is only available after Spine in a progression raid.
-            // The Heroic check below additionally requires that prior kill to
-            // have been made on Heroic within this lockout.
-            if (bossId == DATA_MADNESS_OF_DEATHWING && GetBossState(DATA_SPINE_OF_DEATHWING) != DONE)
+            if (bossId >= EncounterCount || !CheckHeroicGate(bossId, player))
                 return false;
 
-            if (!CheckHeroicGate(bossId, player))
-                return false;
+            for (uint32 i = 0; i < bossId; ++i)
+                if ((RequiredBossMask[bossId] & (1u << i)) && GetBossState(i) != DONE)
+                    return false;
 
             return true;
         }
@@ -353,7 +365,7 @@ public:
             if (!instance->IsHeroic() || bossId >= EncounterCount)
                 return true;
 
-            uint32 required = HeroicGateRequiredMask[bossId];
+            uint32 required = RequiredBossMask[bossId];
             if ((_heroicKillMask & required) == required)
                 return true;
 
@@ -497,17 +509,16 @@ public:
 
             switch (creature->GetEntry())
             {
+                case NPC_EIENDORMI:
+                case NPC_VALEERA:
+                case NPC_TRAVEL_TO_WYRMREST_TEMPLE:
                 case NPC_TRAVEL_TO_EYE_OF_ETERNITY:
-                    creature->SetVisible(IsEyeTeleporterActive());
-                    break;
                 case NPC_TRAVEL_TO_WYRMREST_SUMMIT:
-                    creature->SetVisible(GetBossState(DATA_HAGARA_THE_STORMBINDER) == DONE);
-                    break;
                 case NPC_TRAVEL_TO_SKYFIRE_DECK:
-                    creature->SetVisible(GetBossState(DATA_WARMASTER_BLACKHORN) == DONE);
-                    break;
                 case NPC_TRAVEL_TO_MAELSTROM:
-                    creature->SetVisible(GetBossState(DATA_SPINE_OF_DEATHWING) == DONE);
+                    // Several locations can have a portal to the same destination.
+                    _travel.insert(creature->GetGUID());
+                    UpdateTravel(creature);
                     break;
                 case NPC_YSERA_MADNESS_OF_DEATHWING:
                 case NPC_ALEXSTRASZA_MADNESS_OF_DEATHWING:
@@ -618,6 +629,7 @@ public:
         }
 
     private:
+        GuidSet _travel;
         bool _morchokAchievementFailed = false;
         bool _zonozzPingPong = false;
         uint32 _yorsahjRainbowMask = 0;
@@ -636,10 +648,97 @@ public:
         return new instance_dragon_soul_InstanceMapScript(map);
     }
 };
+
+namespace
+{
+    // Leave the temple through the side doors, cross the rim of the Maw
+    // and take the passenger down to the clear edge of the encounter floor.
+    Position const PathToShuma[] =
+    {
+        { -1787.0f, -2455.0f, 55.0f }, { -1785.0f, -2510.0f, 95.0f },
+        { -1780.0f, -2720.0f, 172.0f }, { -1773.0f, -2960.0f, 177.0f },
+        { -1771.21f, -3039.36f, 155.61f }, { -1766.0f, -3040.0f, 60.0f },
+        { -1765.0f, -3035.0f, -110.0f }, { -1765.0f, -3010.0f, -156.0f },
+        { -1765.0f, -2964.0f, -178.0f }
+    };
+    Position const PathToGorath[] =
+    {
+        { -1787.0f, -2330.0f, 55.0f }, { -1785.0f, -2270.0f, 95.0f },
+        { -1775.0f, -2090.0f, 165.0f }, { -1765.0f, -1980.0f, 164.0f },
+        { -1758.8f, -1919.16f, 130.4f }, { -1762.0f, -1917.0f, 55.0f },
+        { -1765.0f, -1917.0f, -145.0f }, { -1774.0f, -1937.0f, -205.0f },
+        { -1785.0f, -1977.0f, -222.0f }
+    };
+}
+
+// The ride is individual. A full raid can use the same stationary drake.
+struct npc_ds_wyrmrest_drake : public ScriptedAI
+{
+    explicit npc_ds_wyrmrest_drake(Creature* creature) : ScriptedAI(creature) { }
+
+    void OnSpellClick(Unit* clicker, bool& result) override
+    {
+        if (!result || !me->IsVisible() || !clicker->IsPlayer() || !clicker->IsAlive()
+            || clicker->IsInCombat() || clicker->GetVehicle() || me->GetInstanceScript()->IsEncounterInProgress())
+        {
+            result = false;
+            return;
+        }
+
+        uint32 entry = me->GetEntry() == NPC_EIENDORMI ? NPC_TIME_WARDEN : NPC_DREAM_WARDEN;
+        clicker->SummonCreature(entry, *clicker, TEMPSUMMON_TIMED_DESPAWN, 35s);
+    }
+};
+
+struct npc_ds_transport_drake : public ScriptedAI
+{
+    explicit npc_ds_transport_drake(Creature* creature) : ScriptedAI(creature) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (!summoner || !summoner->IsPlayer() || !me->GetVehicleKit() || summoner->GetVehicle()
+            || summoner->IsInCombat() || me->GetInstanceScript()->GetBossState(DATA_MORCHOK) != DONE)
+        {
+            me->DespawnOrUnsummon(1ms);
+            return;
+        }
+
+        me->SetReactState(REACT_PASSIVE);
+        me->SetImmuneToAll(true);
+        me->SetCanFly(true);
+        me->SetDisableGravity(true);
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        summoner->CastSpell(me, 108582, true); // Ride Drake
+    }
+
+    void PassengerBoarded(Unit* passenger, int8 /*seat*/, bool apply) override
+    {
+        if (!apply)
+        {
+            if (Player* player = passenger->ToPlayer())
+                player->SetFallInformation(0, me->GetPositionZ());
+            me->DespawnOrUnsummon(1s);
+            return;
+        }
+
+        if (me->GetEntry() == NPC_TIME_WARDEN)
+            me->GetMotionMaster()->MoveSmoothPath(1, PathToShuma, std::size(PathToShuma), false, true, 52.0f);
+        else
+            me->GetMotionMaster()->MoveSmoothPath(1, PathToGorath, std::size(PathToGorath), false, true, 52.0f);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == EFFECT_MOTION_TYPE && id == 1)
+            me->GetVehicleKit()->RemoveAllPassengers();
+    }
+};
 }
 
 void AddSC_instance_dragon_soul()
 {
     using namespace DragonSoul;
     new instance_dragon_soul();
+    RegisterDragonSoulCreatureAI(npc_ds_transport_drake);
+    RegisterDragonSoulCreatureAI(npc_ds_wyrmrest_drake);
 }

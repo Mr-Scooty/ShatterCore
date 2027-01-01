@@ -450,6 +450,9 @@ struct npc_ds_skyfire_captain : public ScriptedAI
             if (Creature* captain = me->FindNearestCreature(entry, 60.0f))
                 captain->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
 
+        // This captain runs the delayed start even after the whole raid
+        // has teleported out of the staging grid.
+        me->setActive(true);
         Talk(SAY_CAPTAIN_LAUNCH);
         controller->AI()->SetData(DATA_CAPTAIN_ENTRY, me->GetEntry());
 
@@ -466,6 +469,7 @@ struct npc_ds_skyfire_captain : public ScriptedAI
         {
             if (Creature* controller = _instance->GetCreature(DATA_GUNSHIP_PURSUIT_CONTROLLER))
                 controller->AI()->DoAction(ACTION_START_EVENT);
+            me->setActive(false);
         });
 
         return true;
@@ -490,6 +494,7 @@ private:
         if (!_instance->CheckRequiredBosses(DATA_SPINE_OF_DEATHWING, player))
             return;
 
+        me->setActive(true);
         _spineLaunching = true;
         Talk(SAY_CAPTAIN_SPINE);
 
@@ -509,6 +514,7 @@ private:
         _scheduler.Schedule(8s, [this](TaskContext /*context*/)
         {
             _spineLaunching = false;
+            me->setActive(false);
             if (Creature* deathwing = _instance->GetCreature(DATA_SPINE_OF_DEATHWING))
                 deathwing->AI()->DoAction(ACTION_START_SPINE_ENCOUNTER);
         });

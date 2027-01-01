@@ -224,6 +224,11 @@ enum DSCreatures
     NPC_STORMBINDER_ADEPT                       = 57823, // 25-man: 57824
     NPC_CORRUPTED_FRAGMENT                      = 57819, // 25-man: 57820
     NPC_HAGARA_TWILIGHT_PORTAL                  = 57809,
+    NPC_EIENDORMI                               = 57288,
+    NPC_VALEERA                                 = 57289,
+    NPC_TIME_WARDEN                             = 57474,
+    NPC_DREAM_WARDEN                            = 57475,
+    NPC_TRAVEL_TO_WYRMREST_TEMPLE               = 57328,
     NPC_TRAVEL_TO_EYE_OF_ETERNITY               = 57377,
     NPC_TRAVEL_TO_WYRMREST_BASE                 = 57882,
     NPC_TRAVEL_TO_WYRMREST_SUMMIT               = 57379,
