@@ -1358,7 +1358,7 @@ private:
         DoCastSelf(SPELL_SLUMP_OUTRO);
 
         // Achievements 6116/6177/6180 (criteria type 28) and DungeonEncounter
-        // 1299 (creditType CAST_SPELL, drives the LFR wing 447 reward) all
+        // 1299 (creditType CAST_SPELL, drives the LFR wing 417 reward) all
         // ride the serverside kill-credit spell
         for (MapReference const& ref : me->GetMap()->GetPlayers())
             if (Player* player = ref.GetSource())

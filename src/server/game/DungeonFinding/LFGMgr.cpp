@@ -45,6 +45,8 @@
 namespace lfg
 {
 constexpr uint32 RANDOM_CATACLYSM_HEROIC = 301;
+constexpr uint32 RAID_FINDER_FALL_OF_DEATHWING = 417;
+constexpr uint32 ACHIEVEMENT_SIEGE_OF_WYRMREST_TEMPLE = 6106;
 
 LFGDungeonData::LFGDungeonData(LFGDungeonEntry const* dbc) : id(dbc->ID), name(dbc->Name), map(dbc->MapID),
     type(dbc->TypeID), expansion(dbc->ExpansionLevel), group(dbc->Group_ID),
@@ -479,6 +481,11 @@ void LFGMgr::JoinLfg(Player* player, uint8 roles, LfgDungeonSet& dungeons, const
         dungeons.insert(GetDungeon(gguid));
     }
 
+    // Both Raid Finder wings may be selected together. Mixing raid and
+    // five-player tickets would give the matcher incompatible role counts.
+    LFGDungeonData const* first = GetLFGDungeon(*dungeons.begin());
+    bool const raidFinder = first && first->IsRaidFinder();
+
     // Already in queue?
     LfgState state = GetState(gguid);
     if (state == LFG_STATE_QUEUED)
@@ -504,7 +511,7 @@ void LFGMgr::JoinLfg(Player* player, uint8 roles, LfgDungeonSet& dungeons, const
         joinData.result = LFG_JOIN_INTERNAL_ERROR;
     else if (grp)
     {
-        if (grp->GetMembersCount() > MAXGROUPSIZE)
+        if (grp->GetMembersCount() > (raidFinder ? first->GetMaxGroupSize() : MAXGROUPSIZE))
             joinData.result = LFG_JOIN_TOO_MUCH_MEMBERS;
         else
         {
@@ -541,6 +548,12 @@ void LFGMgr::JoinLfg(Player* player, uint8 roles, LfgDungeonSet& dungeons, const
         for (LfgDungeonSet::const_iterator it = dungeons.begin(); it != dungeons.end() && joinData.result == LFG_JOIN_OK; ++it)
         {
             LfgType type = GetDungeonType(*it);
+            if (LFGDungeonData const* selected = GetLFGDungeon(*it))
+                if (selected->IsRaidFinder() != raidFinder)
+                {
+                    joinData.result = LFG_JOIN_MIXED_RAID_DUNGEON;
+                    break;
+                }
             switch (type)
             {
                 case LFG_TYPE_RAID:
@@ -1067,6 +1080,8 @@ void LFGMgr::MakeNewGroup(LfgProposal const& proposal)
 
         uint8 assigned = proposal.players.at(pguid).role;
         grp->SetLfgRoles(pguid, assigned);
+        if (dungeon->IsRaidFinder() && !grp->IsLeader(pguid))
+            grp->SetGroupMemberFlag(pguid, (assigned & PLAYER_ROLE_TANK) != 0, MEMBER_FLAG_ASSISTANT);
         // Selecting multiple roles does not earn the bonus for an unassigned role.
         LfgPlayerData& member = PlayersStore[pguid];
         member.SetShortageRoles(member.GetShortageRoles() & assigned);
@@ -1096,6 +1111,11 @@ void LFGMgr::MakeNewGroup(LfgProposal const& proposal)
     ObjectGuid gguid = grp->GetGUID();
     SetDungeon(gguid, dungeon->Entry());
     SetState(gguid, LFG_STATE_DUNGEON);
+
+    // The raid shares a map and difficulty with 25-player normal.
+    // Only a refill should reuse an existing group bind.
+    if (proposal.isNew && dungeon->IsRaidFinder())
+        grp->UnbindInstance(dungeon->map, dungeon->difficulty);
 
     // The bonus depends on the original parties, the lockout on each member's choice.
     if (dungeon->TracksQueueOrigins())
@@ -1405,8 +1425,8 @@ void LFGMgr::UpdateBoot(ObjectGuid guid, bool accept)
             raidFinderGroup = true;
 
     // if we don't have enough votes (agree or deny) do nothing
-    if (agreeNum < (raidFinderGroup ? LFR_GROUP_KICK_VOTES_NEEDED : LFG_GROUP_KICK_VOTES_NEEDED)
-        && (votesNum - agreeNum) < (raidFinderGroup ? LFR_GROUP_KICK_VOTES_NEEDED : LFG_GROUP_KICK_VOTES_NEEDED))
+    uint8 const required = raidFinderGroup ? LFR_GROUP_KICK_VOTES_NEEDED : LFG_GROUP_KICK_VOTES_NEEDED;
+    if (agreeNum < required && agreeNum + boot.votes.size() - votesNum >= required)
         return;
 
     // Send update info to all players
@@ -1419,7 +1439,7 @@ void LFGMgr::UpdateBoot(ObjectGuid guid, bool accept)
     }
 
     SetVoteKick(gguid, false);
-    if (agreeNum == (raidFinderGroup ? LFR_GROUP_KICK_VOTES_NEEDED : LFG_GROUP_KICK_VOTES_NEEDED))         // Vote passed - Kick player
+    if (agreeNum >= required)         // Vote passed - Kick player
     {
         if (Group* group = sGroupMgr->GetGroupByGUID(gguid.GetCounter()))
             Player::RemoveFromGroup(group, boot.victim, GROUP_REMOVEMETHOD_KICK_LFG);
@@ -1469,7 +1489,7 @@ void LFGMgr::TeleportPlayer(Player* player, bool out, bool fromOpcode /*= false*
     {
         if (member->GetMapId() != dungeon->map)
             return false;
-        if (!dungeon->IsCataclysmHeroic())
+        if (!dungeon->IsCataclysmHeroic() && !dungeon->IsRaidFinder())
             return true;
         InstanceGroupBind const* bind = group->GetBoundInstance(dungeon->difficulty, dungeon->map);
         return bind && bind->save && bind->save->GetInstanceId() == member->GetInstanceId();
@@ -1575,6 +1595,7 @@ void LFGMgr::FinishDungeon(ObjectGuid gguid, const uint32 dungeonId, Map const* 
         return;
     }
 
+    LFGDungeonData const* completed = GetLFGDungeon(dungeonId);
     SetState(gguid, LFG_STATE_FINISHED_DUNGEON);
     if (GroupsStore[gguid].HasQueueOrigins())
         if (Group* group = sGroupMgr->GetGroupByGUID(gguid.GetCounter()))
@@ -1590,18 +1611,16 @@ void LFGMgr::FinishDungeon(ObjectGuid gguid, const uint32 dungeonId, Map const* 
             continue;
         }
 
-        uint32 rDungeonId = 0;
-        const LfgDungeonSet& dungeons = GetSelectedDungeons(guid);
-        if (!dungeons.empty())
-            rDungeonId = (*dungeons.begin());
+        // A Raid Finder ticket can contain both wings. The weekly counter
+        // and reward belong to the wing that the proposal actually selected.
+        LfgDungeonSet const& dungeons = GetSelectedDungeons(guid);
+        uint32 rDungeonId = completed && completed->IsRaidFinder() ? dungeonId : (dungeons.empty() ? 0 : *dungeons.begin());
 
         SetState(guid, LFG_STATE_FINISHED_DUNGEON);
         SendLfgUpdateStatus(guid, LfgUpdateData(LFG_UPDATETYPE_DUNGEON_FINISHED, GetSelectedDungeons(guid), GetComment(guid)), true);
 
-        // Give rewards only if its a random dungeon
         LFGDungeonData const* dungeon = GetLFGDungeon(rDungeonId);
-
-        if (!dungeon || (dungeon->type != LFG_TYPE_RANDOM && !dungeon->seasonal))
+        if (!dungeon || (dungeon->type != LFG_TYPE_RANDOM && !dungeon->seasonal && !dungeon->IsRaidFinder()))
         {
             TC_LOG_DEBUG("lfg.dungeon.finish", "Group: %s, Player: %s dungeon %u is not random or seasonal", gguid.ToString().c_str(), guid.ToString().c_str(), rDungeonId);
             continue;
@@ -1622,8 +1641,7 @@ void LFGMgr::FinishDungeon(ObjectGuid gguid, const uint32 dungeonId, Map const* 
 
         player->RemoveAurasDueToSpell(LFG_SPELL_DUNGEON_COOLDOWN);
 
-        LFGDungeonData const* dungeonDone = GetLFGDungeon(dungeonId);
-        uint32 mapId = dungeonDone ? uint32(dungeonDone->map) : 0;
+        uint32 mapId = completed ? uint32(completed->map) : 0;
 
         if (player->GetMapId() != mapId)
         {
@@ -1632,7 +1650,7 @@ void LFGMgr::FinishDungeon(ObjectGuid gguid, const uint32 dungeonId, Map const* 
         }
 
         // Update achievements
-        if (dungeon->difficulty == DUNGEON_DIFFICULTY_HEROIC)
+        if (!dungeon->IsRaidFinder() && dungeon->difficulty == DUNGEON_DIFFICULTY_HEROIC)
             player->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_USE_LFD_TO_GROUP_WITH_PLAYERS, 1);
 
         LfgReward const* reward = GetRandomDungeonReward(rDungeonId, player->getLevel());
@@ -1888,6 +1906,8 @@ LfgLockMap const LFGMgr::GetLockedDungeons(ObjectGuid guid, uint32 randomId)
             lockStatus = LFG_LOCKSTATUS_TOO_HIGH_LEVEL;
         else if (dungeon->seasonal && !IsSeasonActive(dungeon->id))
             lockStatus = LFG_LOCKSTATUS_NOT_IN_SEASON;
+        else if (dungeon->id == RAID_FINDER_FALL_OF_DEATHWING && !player->HasAchieved(ACHIEVEMENT_SIEGE_OF_WYRMREST_TEMPLE))
+            lockStatus = LFG_LOCKSTATUS_MISSING_ACHIEVEMENT;
         else if (dungeon->requiredItemLevel > player->GetAverageItemLevel())
             lockStatus = LFG_LOCKSTATUS_TOO_LOW_GEAR_SCORE;
         else if (AccessRequirement const* ar = sObjectMgr->GetAccessRequirement(dungeon->map, Difficulty(dungeon->difficulty)))
