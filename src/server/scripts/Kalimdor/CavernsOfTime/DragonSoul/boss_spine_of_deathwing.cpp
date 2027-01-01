@@ -765,7 +765,7 @@ private:
 
         _instance->SetBossState(DATA_SPINE_OF_DEATHWING, DONE);
         // The last tendon ends the encounter without killing a raid boss.
-        if (!_instance->IsLFR() && !me->GetMap()->IsHeroic())
+        if (!_instance->IsLFR())
             _instance->instance->PermBindAllPlayers();
 
         // movie + dungeon-encounter credit + achievement criteria all ride 104574
