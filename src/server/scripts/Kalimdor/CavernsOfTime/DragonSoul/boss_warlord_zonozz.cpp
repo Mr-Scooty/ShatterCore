@@ -58,7 +58,7 @@ enum Spells
     SPELL_TANTRUM                     = 103953, // detonation package: strips Focused Anger, 6x shadow burst
     SPELL_DARKNESS                    = 109413, // Phase Two marker visual
     SPELL_BLACK_BLOOD_OF_GORATH       = 104378, // fork: 110322 (30s raid-wide 1s pulse, all modes)
-    SPELL_BLACK_BLOOD_ERUPTION        = 104377, // fork: 110306 (heroic: stacks with each living Eye of Go'rath)
+    SPELL_BLACK_BLOOD_ERUPTION        = 104377, // fork: 110306 (heroic: one stack per living tentacle)
     SPELL_BERSERK                     = 26662,
 
     // Void of the Unmaking
@@ -365,7 +365,7 @@ private:
     }
 
     // The 30 second flood: everyone is pulsed with Black Blood of Go'rath
-    // regardless of position. On heroic, the Eyes of Go'rath add a stacking
+    // regardless of position. On heroic, all three tentacle types add a stacking
     // eruption that weakens as the raid kills them.
     void StartBlackBlood()
     {
@@ -375,12 +375,13 @@ private:
 
         _scheduler.Schedule(1ms, [this, bloodSpellId, eruptionSpellId, heroic](TaskContext context)
         {
-            uint8 eyes = 0;
+            uint8 tentacles = 0;
             if (heroic)
                 for (ObjectGuid guid : summons)
                     if (Creature* summon = ObjectAccessor::GetCreature(*me, guid))
-                        if (summon->GetEntry() == NPC_EYE_OF_GORATH && summon->IsAlive())
-                            ++eyes;
+                        if (summon->IsAlive() && (summon->GetEntry() == NPC_EYE_OF_GORATH
+                            || summon->GetEntry() == NPC_FLAIL_OF_GORATH || summon->GetEntry() == NPC_CLAW_OF_GORATH))
+                            ++tentacles;
 
             for (MapReference const& ref : me->GetMap()->GetPlayers())
             {
@@ -395,12 +396,12 @@ private:
                 if (!heroic)
                     continue;
 
-                if (!eyes)
+                if (!tentacles)
                     player->RemoveAurasDueToSpell(eruptionSpellId);
                 else if (Aura* eruption = player->GetAura(eruptionSpellId))
-                    eruption->SetStackAmount(eyes);
+                    eruption->SetStackAmount(tentacles);
                 else if (Aura* eruption = me->AddAura(eruptionSpellId, player))
-                    eruption->SetStackAmount(eyes);
+                    eruption->SetStackAmount(tentacles);
             }
 
             context.Repeat(2s);
@@ -411,7 +412,9 @@ private:
     {
         _scheduler.CancelAll();
         RemoveBlackBloodFromPlayers();
-        DespawnTentacles();
+        // Heroic survivors continue attacking and count again on the next flood.
+        if (!IsHeroicZonozz(me->GetMap()))
+            DespawnTentacles();
 
         me->SetReactState(REACT_AGGRESSIVE);
         if (Unit* victim = me->GetVictim())
@@ -447,13 +450,13 @@ private:
         if (!IsHeroicZonozz(me->GetMap()))
             return;
 
-        summonRing(FlailPositions, is25 ? 4 : 1);
+        summonRing(FlailPositions, is25 ? 4 : 2);
         summonRing(ClawPositions, is25 ? 2 : 1);
     }
 
     void DespawnTentacles()
     {
-        // Survivors sink back into the blood - they do not persist into Phase One
+        // Normal-mode eyes sink back into the blood at the end of the phase.
         for (ObjectGuid guid : summons)
             if (Creature* summon = ObjectAccessor::GetCreature(*me, guid))
                 switch (summon->GetEntry())
