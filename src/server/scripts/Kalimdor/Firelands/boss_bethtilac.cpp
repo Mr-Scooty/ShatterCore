@@ -662,6 +662,13 @@ struct npc_cinderweb_spinner : public ScriptedAI
         me->SetDisableGravity(true);
     }
 
+    bool CanAIAttack(Unit const* target) const override
+    {
+        // The player who pulled us down may ride the very same filament.
+        // Keep the ground threat list usable instead of chasing them up.
+        return !IsOnWeb(target);
+    }
+
     void JustEngagedWith(Unit* /*who*/) override
     {
         _events.ScheduleEvent(EVENT_SPINNER_BURNING_ACID, 3s, 8s);
@@ -833,6 +840,11 @@ struct npc_cinderweb_drone : public ScriptedAI
         me->SetPowerType(POWER_ENERGY);
         me->SetMaxPower(POWER_ENERGY, MAX_DRONE_ENERGY);
         me->SetPower(POWER_ENERGY, MAX_DRONE_ENERGY);
+    }
+
+    bool CanAIAttack(Unit const* target) const override
+    {
+        return _ascending || !IsOnWeb(target);
     }
 
     void JustEngagedWith(Unit* /*who*/) override
