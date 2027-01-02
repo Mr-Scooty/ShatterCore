@@ -1143,8 +1143,16 @@ struct npc_terrastra final : public ScriptedAI
 {
     npc_terrastra(Creature* creature) : ScriptedAI(creature), _instance(creature->GetInstanceScript()), _summons(me) { }
 
+    void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason /*reason*/) override
+    {
+        if (!IsHeroic() && spell->Id == sSpellMgr->GetSpellIdForDifficulty(SPELL_HARDEN_SKIN, me))
+            me->MakeInterruptable(false);
+    }
+
     void Reset() override
     {
+        if (!IsHeroic())
+            me->MakeInterruptable(false);
         me->SetReactState(REACT_PASSIVE);
         me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
         _events.SetPhase(PHASE_FELUDIUS_IGNACIOUS);
@@ -1249,7 +1257,11 @@ struct npc_terrastra final : public ScriptedAI
                     _events.Repeat(17s);
                     break;
                 case EVENT_HARDEN_SKIN:
-                    DoCastSelf(SPELL_HARDEN_SKIN);
+                    // Open only the one-second Harden Skin cast window.
+                    if (!IsHeroic())
+                        me->MakeInterruptable(true);
+                    if (DoCastSelf(SPELL_HARDEN_SKIN) != SPELL_CAST_OK && !IsHeroic())
+                        me->MakeInterruptable(false);
                     _events.Repeat(43s + 800ms);
                     break;
                 case EVENT_QUAKE:
