@@ -5759,6 +5759,13 @@ void SpellMgr::LoadSpellInfoCorrections()
         spellInfo->Attributes &= ~SPELL_ATTR0_SCALES_WITH_CREATURE_LEVEL;
     });
 
+    // Staghelm's normal Leaping Flames stores its 12-yard area on the
+    // destination's enemy selector. EffectPersistentAA reads target A.
+    ApplySpellFix({ 98535, 100206 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->Effects[EFFECT_0].TargetARadiusEntry = spellInfo->Effects[EFFECT_0].TargetBRadiusEntry;
+    });
+
     // Ultraxion: Twilight Shift - the DBC stores the legacy 4.3.4 phasemask (16) in MiscValue,
     // but HandlePhase on this core reads the phase id from MiscValueB
     ApplySpellFix({ 106368 }, [](SpellInfo* spellInfo)
