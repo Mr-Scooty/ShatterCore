@@ -718,6 +718,7 @@ enum EncounterSpells
     // Stage 1 hazards and adds
     SPELL_INCENDIARY_CLOUD              = 99426,
     SPELL_FIEROBLAST                    = 101223,
+    SPELL_BRUSHFIRE                     = 98868,
     SPELL_BRUSHFIRE_SUMMON              = 98879,
     SPELL_BRUSHFIRE_PULSE               = 98884,
     SPELL_IMPRINTED                     = 99389,
@@ -1558,14 +1559,14 @@ float const TORNADO_Z               = 55.5f;
 void boss_alysrazor::SummonInitiateWave(uint8 side)
 {
     // Entry pair 1 (53896, table slots 0-1) plays "East", pair 2 (53369,
-    // slots 2-3) plays "West" for the DBM side rotation. 10-player: one
-    // initiate per active side (alternating slot); 25-player: both slots.
+    // slots 2-3) plays "West" for the DBM side rotation. Normal has one
+    // Initiate per active side in both raid sizes.
     for (uint8 s = 0; s < 2; ++s)
     {
         if (side != SIDE_BOTH && side != s + 1)
             continue;
 
-        if (Is25ManRaid())
+        if (IsHeroic() && Is25ManRaid())
         {
             me->SummonCreature(InitiateSpawns[s * 2].Entry, InitiateSpawns[s * 2].AirSpawn);
             me->SummonCreature(InitiateSpawns[s * 2 + 1].Entry, InitiateSpawns[s * 2 + 1].AirSpawn);
@@ -1668,8 +1669,13 @@ struct npc_alysrazor_blazing_talon_initiate : public ScriptedAI
         me->SetReactState(REACT_AGGRESSIVE);
         Talk(SAY_ADD_SPAWN);
         DoZoneInCombat();
-        _events.ScheduleEvent(EVENT_INITIATE_FIEROBLAST, 2s);
-        _events.ScheduleEvent(EVENT_INITIATE_BRUSHFIRE, 15s);
+        if (IsHeroic())
+        {
+            _events.ScheduleEvent(EVENT_INITIATE_FIEROBLAST, 2s);
+            _events.ScheduleEvent(EVENT_INITIATE_BRUSHFIRE, 15s);
+        }
+        else
+            _events.ScheduleEvent(EVENT_INITIATE_BRUSHFIRE, 2s);
     }
 
     void UpdateAI(uint32 diff) override
@@ -1684,6 +1690,19 @@ struct npc_alysrazor_blazing_talon_initiate : public ScriptedAI
 
         while (uint32 eventId = _events.ExecuteEvent())
         {
+            // Brushfire has its own cast time and triggers the moving flame
+            // through 98879. Alternate it with the interruptible Fieroblast.
+            if (!IsHeroic())
+            {
+                bool brushfire = eventId == EVENT_INITIATE_BRUSHFIRE;
+                Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 0.0f, true);
+                if (target && DoCast(target, brushfire ? SPELL_BRUSHFIRE : SPELL_FIEROBLAST) == SPELL_CAST_OK)
+                    _events.ScheduleEvent(brushfire ? EVENT_INITIATE_FIEROBLAST : EVENT_INITIATE_BRUSHFIRE, 1500ms);
+                else
+                    _events.ScheduleEvent(eventId, 500ms);
+                return;
+            }
+
             switch (eventId)
             {
                 case EVENT_INITIATE_FIEROBLAST:
