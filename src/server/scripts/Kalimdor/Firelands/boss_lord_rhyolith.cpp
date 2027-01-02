@@ -895,7 +895,16 @@ struct npc_rhyolith_foot : public NullCreatureAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        _damagePerSecond[0] += CalculatePct(damage, 100.f + _damageReductionModifier);
+        // DamageTaken sees the hit after Obsidian Armor. On normal, undo
+        // that reduction for steering alone. At 80 stacks a 10,000 hit
+        // contributes 10,000 to steering and removes 2,000 health.
+        if (me->GetMap()->IsHeroic())
+            _damagePerSecond[0] += CalculatePct(damage, 100.f + _damageReductionModifier);
+        else
+        {
+            float const remaining = std::max(1.f, 100.f - _damageReductionModifier);
+            _damagePerSecond[0] += uint32(std::round(100.0 * std::min(damage, me->GetMaxHealth()) / remaining));
+        }
 
         if (damage >= me->GetHealth())
             damage = me->GetHealth() - 1;
