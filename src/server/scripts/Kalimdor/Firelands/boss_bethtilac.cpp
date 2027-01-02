@@ -30,8 +30,8 @@
  *    Devastation with Widow's Kiss at ~47s then every 32s.
  *
  * Level model: the room is split by the web. Floor is at Z ~74, the web rim ring
- * (filament arrival, Spiderling Stalker markers) at Z ~110.5, and the web sags
- * funnel-like to Beth'tilac's perch at Z ~88.4 in the middle. Everything at
+ * (filament arrival, Spiderling Stalker markers) at Z ~110.5, and the web
+ * surface at the centre of the room at Z ~109.5. Everything at
  * Z >= 87 counts as "on the web"; the same-level spell filters below and all
  * target selection use this single threshold.
  */
@@ -61,7 +61,7 @@ enum Spells
     SPELL_VENOM_RAIN                = 99333,  // Ground raid damage while nobody shares her level. Difficulty chained.
     SPELL_EMBER_FLARE               = 98934,  // Web-level pulse during phase one. Difficulty chained.
     SPELL_EMBER_FLARE_GROUND        = 99859,  // Ground-level pulse during phase two. Difficulty chained.
-    SPELL_METEOR_BURN               = 99076,  // Cast by the Web Rip controller: summons NPC 53450 + impact damage at dest
+    SPELL_METEOR_BURN               = 99073,  // Five-second missile triggers the impact (99076) at the marked destination
     SPELL_METEOR_FLAME              = 99039,  // Persistent flame left on the web at the impact point
     SPELL_SMOLDERING_DEVASTATION    = 99052,  // 8s cast, web level only; eff2 triggers her energize (99193)
     SPELL_CONSUME_BOSS              = 99857,  // Eats a Spiderling: eff2 = 10% max HP heal on caster (DBC native)
@@ -171,10 +171,10 @@ enum Misc
 // Devastation at 82s and the 90s cycle (8s cast + 82s drain).
 Milliseconds const EnergyTickPeriod = 820ms;
 
-float const WEB_THRESHOLD_Z = 87.0f;   // ground tops out at ~86.2 (cave ledges), her perch is 88.4
+float const WEB_THRESHOLD_Z = 87.0f;   // ground tops out at ~86.2 (cave ledges)
 float const WEB_RIM_Z       = 110.5f;  // filament arrival height (Spiderling Stalker ring)
 
-Position const BethtilacPerchPos  = { 63.7014f, 387.3229f, 88.4215f, 1.9324f };
+Position const BethtilacPerchPos  = { 63.7014f, 387.3229f, 109.53f, 1.9324f };
 Position const BethtilacGroundPos = { 58.1748f, 397.6250f, 74.1896f, 1.9324f };
 Position const DroneSpawnPos      = { 41.7000f, 371.6900f, 75.0400f, 0.0f };
 
@@ -253,8 +253,9 @@ struct boss_bethtilac : public BossAI
         BossAI::JustEngagedWith(who);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
 
-        me->SetPower(POWER_ENERGY, MAX_FIRE_ENERGY);
+        // 72242 sets energy to zero when applied. Fill the bar afterwards.
         DoCastSelf(SPELL_ZERO_POWER_REGEN, true);
+        me->SetPower(POWER_ENERGY, MAX_FIRE_ENERGY);
 
         // Climb to the web; the phase-one machinery starts on arrival.
         _phase = PHASE_ASCEND;
@@ -544,8 +545,7 @@ private:
             return;
 
         Position dest = Trinity::Containers::SelectRandomContainerElement(webPlayers)->GetPosition();
-        // The Web Rip controller casts Meteor Burn (summon + damage) at its feet;
-        // she marks the burning hole in the web herself.
+        // Mark the destination when the missile launches, before damage is resolved.
         me->SummonCreature(NPC_WEB_RIP, dest, TEMPSUMMON_TIMED_DESPAWN, 30000);
         me->CastSpell(dest, SPELL_METEOR_FLAME, true);
     }
@@ -812,7 +812,9 @@ struct npc_spiderweb_filament : public ScriptedAI
             {
                 Position dest = me->GetPosition();
                 dest.m_positionZ = WEB_RIM_Z;
-                me->GetMotionMaster()->MovePoint(POINT_FILAMENT_TOP, dest, false);
+                // The control aura lasts four seconds including the boarding
+                // delay. At run speed it expires below the web.
+                me->GetMotionMaster()->MovePoint(POINT_FILAMENT_TOP, dest, false, 13.0f);
             }
         }
     }
@@ -836,6 +838,7 @@ struct npc_cinderweb_drone : public ScriptedAI
     void JustEngagedWith(Unit* /*who*/) override
     {
         DoCastSelf(SPELL_ZERO_POWER_REGEN, true);
+        me->SetPower(POWER_ENERGY, MAX_DRONE_ENERGY);
         _events.ScheduleEvent(EVENT_DRONE_ENERGY_TICK, 1s);
         _events.ScheduleEvent(EVENT_BOILING_SPATTER, 8s, 12s);
         _events.ScheduleEvent(EVENT_DRONE_BURNING_ACID, 6s, 10s);
@@ -1155,7 +1158,7 @@ struct npc_web_rip : public NullCreatureAI
 
     void IsSummonedBy(Unit* /*summoner*/) override
     {
-        DoCastSelf(SPELL_METEOR_BURN, true);
+        me->CastSpell(me->GetPosition(), SPELL_METEOR_BURN, true);
     }
 };
 
