@@ -616,6 +616,23 @@ class spell_shards_of_torment : public SpellScript
             if (Unit* victim = GetCaster()->GetVictim())
                 targets.remove(victim);
 
+        // On 25-player normal, put one shard in each group when possible.
+        // Two crystals on the same stack would both channel at its nearest player.
+        if (GetCaster()->GetMap()->GetDifficulty() == RAID_DIFFICULTY_25MAN_NORMAL && targets.size() > count)
+        {
+            std::list<WorldObject*> melee;
+            std::list<WorldObject*> ranged;
+            for (WorldObject* target : targets)
+                (GetCaster()->IsWithinMeleeRange(target->ToUnit()) ? melee : ranged).push_back(target);
+
+            if (!melee.empty() && !ranged.empty())
+            {
+                targets = { Trinity::Containers::SelectRandomContainerElement(melee),
+                    Trinity::Containers::SelectRandomContainerElement(ranged) };
+                return;
+            }
+        }
+
         if (targets.size() > count)
             Trinity::Containers::RandomResize(targets, count);
     }
