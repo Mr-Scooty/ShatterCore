@@ -1023,8 +1023,15 @@ class npc_rageface : public CreatureScript
             {
                 for (uint32 data : { DATA_SHANNOX, DATA_RIPLIMB })
                     if (Creature* creature = _instance->GetCreature(data))
+                    {
                         if (creature->GetVictim() == player)
                             return true;
+                        // Fetching calls AttackStop, but Riplimb's tank still
+                        // has to pick him up again as soon as he delivers.
+                        if (data == DATA_RIPLIMB && creature->IsAlive() && creature->IsAIEnabled() &&
+                            creature->AI()->GetData(DATA_RIPLIMB_FETCHING) && creature->GetThreatManager().GetLastVictim() == player)
+                            return true;
+                    }
                 return false;
             }
 
