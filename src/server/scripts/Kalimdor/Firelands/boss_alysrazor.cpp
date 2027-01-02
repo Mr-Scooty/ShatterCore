@@ -706,12 +706,11 @@ enum EncounterSpells
     SPELL_MOLTING                       = 99464,   // self aura, natively triggers 99465 feather summons; 25N variant 100698
     SPELL_BERSERK                       = 26662,
 
-    // Player flight system (alternate-power driven: bar aura 101410, clicks
-    // grant 97128 -> 98734 energize +1 feather power; bar click casts 98624)
+    // Each 97128 pickup energizes the alternate power bar via 98734.
     SPELL_MOLTEN_FEATHER_AURA           = 97128,
     SPELL_MOLTEN_FEATHER_BAR            = 101410,
-    SPELL_WINGS_FLY_CARRIER             = 98619,   // FLY + flight speed, periodically re-applied by 98624
-    SPELL_WINGS_OF_FLAME                = 98624,
+    SPELL_WINGS_OF_FLAME                = 98619,
+    SPELL_WINGS_LAUNCH                  = 98624,
     SPELL_BLAZING_POWER                 = 99461,   // stacking haste, triggered on players by orb aura 99462
     SPELL_BLAZING_POWER_PULSE           = 99462,   // orb self-aura, pulses 99461 every 500ms
     SPELL_ALYSRAS_RAZOR                 = 100029,
@@ -831,7 +830,8 @@ enum EncounterPoints
 
 enum EncounterData
 {
-    DATA_BARREL_ROLL = 1
+    DATA_BARREL_ROLL = 1,
+    DATA_FIERY_VORTEX_TIMER = 2
 };
 
 enum EncounterActions
@@ -987,6 +987,8 @@ struct boss_alysrazor : public BossAI
         {
             case DATA_BARREL_ROLL:
                 return _barrelRoll ? 1 : 0;
+            case DATA_FIERY_VORTEX_TIMER:
+                return events.GetTimeUntilEvent(EVENT_STAGE_TWO);
             default:
                 return 0;
         }
@@ -1023,7 +1025,12 @@ struct boss_alysrazor : public BossAI
         while (uint32 eventId = events.ExecuteEvent())
             HandleEvent(eventId);
 
-        if (events.IsInPhase(PHASE_REIGNITED) || (events.IsInPhase(PHASE_FLIGHT) && !me->IsFlying()))
+        if (events.IsInPhase(PHASE_REIGNITED))
+        {
+            if (Unit* tank = me->GetVictim(); tank && !me->HasInArc(0.04f, tank))
+                me->SetFacingToObject(tank);
+        }
+        else if (events.IsInPhase(PHASE_FLIGHT) && !me->IsFlying())
             DoMeleeAttackIfReady();
     }
 
@@ -1253,7 +1260,7 @@ private:
         {
             float x = FlightRingCenter.GetPositionX() + FLIGHT_RING_RADIUS * std::cos(angle);
             float y = FlightRingCenter.GetPositionY() + FLIGHT_RING_RADIUS * std::sin(angle);
-            me->SummonCreature(NPC_BLAZING_POWER, x, y, BLAZING_POWER_Z, 0.0f, TEMPSUMMON_TIMED_DESPAWN, 20000);
+            me->SummonCreature(NPC_BLAZING_POWER, x, y, BLAZING_POWER_Z, 0.0f, TEMPSUMMON_TIMED_DESPAWN, 3000);
         }
         else
         {
@@ -1301,6 +1308,7 @@ private:
         me->InterruptNonMeleeSpells(false);
         me->GetMotionMaster()->Clear();
         me->GetMotionMaster()->MovePoint(0, VortexHoverPos, false);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WINGS_LAUNCH);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WINGS_OF_FLAME);
         ClearMeteors();
         summons.DespawnEntry(NPC_HERALD_OF_THE_BURNING_END);
@@ -1340,11 +1348,16 @@ private:
         if (!_ignited && me->GetPower(POWER_MANA) >= IGNITED_ENERGY)
         {
             _ignited = true;
+            float groundReach = me->GetCombatReach();
             me->RemoveAurasDueToSpell(SPELL_BURNOUT);
             me->RemoveAurasDueToSpell(SPELL_SPARK);
             me->RemoveAurasDueToSpell(SPELL_IGNITION);
             summons.DespawnEntry(NPC_BLAZING_TALON_CLAWSHAPER);
             DoCastSelf(SPELL_IGNITED);
+            // The Ignited display has zero reach. She stays in the centre
+            // and turns to cleave her tank instead of chasing into the raid.
+            me->SetFloatValue(UNIT_FIELD_COMBATREACH, groundReach);
+            SetCombatMovement(false);
             Talk(EMOTE_IGNITED);
             events.SetPhase(PHASE_REIGNITED);
             me->SetReactState(REACT_AGGRESSIVE);
@@ -1833,6 +1846,9 @@ struct npc_alysrazor_voracious_hatchling : public ScriptedAI
 
     void IsSummonedBy(Unit* /*summoner*/) override
     {
+        // Imprinted (99389) increases damage against aura state 22. The
+        // imprinted player must be able to kill their own hatchling.
+        me->ModifyAuraState(AURA_STATE_UNKNOWN22, true);
         me->SetReactState(REACT_AGGRESSIVE);
         DoZoneInCombat();
         ImprintOnNearest();
@@ -1873,7 +1889,18 @@ struct npc_alysrazor_voracious_hatchling : public ScriptedAI
         // A stale imprint also prevents UpdateVictim from finding a replacement.
         Unit* imprinted = ObjectAccessor::GetUnit(*me, _imprintTarget);
         if (!imprinted || !imprinted->IsAlive())
+        {
             ImprintOnNearest();
+            imprinted = ObjectAccessor::GetUnit(*me, _imprintTarget);
+        }
+
+        // The open terrace has holes in the movement mesh around the egg
+        // drops. Chase directly only across visible ground in the arena.
+        if (imprinted && imprinted->GetExactDist2d(ArenaCenterGround) < 75.0f &&
+            std::abs(imprinted->GetPositionZ() - ARENA_GROUND_Z) < 6.0f && me->IsWithinLOSInMap(imprinted))
+            me->AddUnitState(UNIT_STATE_IGNORE_PATHFINDING);
+        else
+            me->ClearUnitState(UNIT_STATE_IGNORE_PATHFINDING);
 
         if (!UpdateVictim())
             return;
@@ -1999,8 +2026,8 @@ struct npc_alysrazor_incendiary_cloud : public PassiveAI
 };
 
 // Blazing Power (53554): flight ring. Its self-aura 99462 natively pulses
-// 99461 (stacking haste) onto players in range every 500ms; the ring pops
-// once a flying player takes it.
+// 99461 every 500ms. Each flyer can benefit once during the three seconds
+// the ring is open. A proximity check can fire before the first pulse.
 struct npc_alysrazor_blazing_power : public PassiveAI
 {
     npc_alysrazor_blazing_power(Creature* creature) : PassiveAI(creature) { }
@@ -2010,34 +2037,7 @@ struct npc_alysrazor_blazing_power : public PassiveAI
         DoCastSelf(SPELL_BLAZING_POWER_PULSE, true);
     }
 
-    void UpdateAI(uint32 diff) override
-    {
-        if (_granted)
-            return;
-
-        if (_checkTimer <= diff)
-        {
-            _checkTimer = 250;
-            std::list<Player*> players;
-            Trinity::AnyPlayerInObjectRangeCheck check(me, 5.0f);
-            Trinity::PlayerListSearcher<Trinity::AnyPlayerInObjectRangeCheck> searcher(me, players, check);
-            Cell::VisitWorldObjects(me, searcher, 5.0f);
-            for (Player* player : players)
-            {
-                if (!player->HasAura(SPELL_WINGS_OF_FLAME))
-                    continue;
-                _granted = true;
-                me->DespawnOrUnsummon(500ms);
-                break;
-            }
-        }
-        else
-            _checkTimer -= diff;
-    }
-
-private:
-    uint32 _checkTimer = 250;
-    bool _granted = false;
+    GuidSet Recipients;
 };
 
 // ----- Stage 2 support NPCs ----------------------------------------------
@@ -2279,39 +2279,65 @@ private:
 
 // ----- Encounter spell scripts -------------------------------------------
 
-// 97128 - Molten Feather (spellclick on feather creature 53089).
-// The DBC chain does the real work (97128 -> 98734 energize +1 feather
-// alternate power, bar aura 101410 shows it, clicking the full bar casts
-// 98624). This script enforces the 3-feather cap - a capped player leaves
-// the feather on the ground for someone else - and despawns the pickup.
-class spell_alysrazor_molten_feather_pickup : public SpellScript
+// 99465 uses TARGET_DEST_CASTER_RADIUS. The default calculation includes
+// Alysrazor's 60-yard combat reach and preserves her flight altitude.
+class spell_alysrazor_drop_feather : public SpellScript
 {
-    SpellCastResult CheckFeatherCap()
+    void Drop(SpellDestination& target)
     {
-        if (Unit* caster = GetCaster())
-            if (caster->GetPower(POWER_ALTERNATE_POWER) >= 3)
-                return SPELL_FAILED_CASTER_AURASTATE;
-        return SPELL_CAST_OK;
-    }
-
-    void HandlePickup()
-    {
-        if (Unit* feather = GetExplTargetUnit())
-            if (Creature* featherCreature = feather->ToCreature())
-                if (featherCreature->GetEntry() == NPC_MOLTEN_FEATHER)
-                    featherCreature->DespawnOrUnsummon(500ms);
+        Unit* boss = GetCaster();
+        float angle = boss->GetAngle(target._position);
+        Position point = boss->GetPosition();
+        float distance = point.GetExactDist2d(ArenaCenterGround);
+        if (distance > 42.0f)
+        {
+            float direction = ArenaCenterGround.GetAngle(point);
+            point.m_positionX = ArenaCenterGround.GetPositionX() + 42.0f * std::cos(direction);
+            point.m_positionY = ArenaCenterGround.GetPositionY() + 42.0f * std::sin(direction);
+        }
+        point.m_positionX += 3.0f * std::cos(angle);
+        point.m_positionY += 3.0f * std::sin(angle);
+        point.m_positionZ = boss->GetMapHeight(point.GetPositionX(), point.GetPositionY(), ARENA_GROUND_Z + 15.0f, true, 35.0f);
+        if (std::abs(point.GetPositionZ() - ARENA_GROUND_Z) < 15.0f)
+            target.Relocate(point);
     }
 
     void Register() override
     {
-        OnCheckCast.Register(&spell_alysrazor_molten_feather_pickup::CheckFeatherCap);
-        AfterCast.Register(&spell_alysrazor_molten_feather_pickup::HandlePickup);
+        OnDestinationTargetSelect.Register(&spell_alysrazor_drop_feather::Drop, EFFECT_0, TARGET_DEST_CASTER_RADIUS);
     }
 };
 
-// 98624 - Wings of Flame: launches the player (native knockback) and
-// periodically applies the 98619 fly carrier. Consumes the feathers on
-// apply; soft landing on expiry.
+// 97128 targets the clicker, so a spell script cannot recover the clicked
+// feather from the spell's explicit target. Consume it here exactly once.
+struct npc_alysrazor_molten_feather : public PassiveAI
+{
+    using PassiveAI::PassiveAI;
+
+    void IsSummonedBy(Unit* /*summoner*/) override
+    {
+        me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+    }
+
+    void OnSpellClick(Unit* clicker, bool& result) override
+    {
+        if (!clicker->IsPlayer() || !me->HasFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK) ||
+            !clicker->HasAura(SPELL_MOLTEN_FEATHER_BAR) || clicker->GetPower(POWER_ALTERNATE_POWER) >= 3 ||
+            clicker->HasAura(SPELL_WINGS_LAUNCH) || clicker->HasAura(SPELL_WINGS_OF_FLAME))
+            return;
+
+        if (clicker->CastSpell(clicker, SPELL_MOLTEN_FEATHER_AURA, true) != SPELL_CAST_OK)
+            return;
+
+        result = true;
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+        me->DespawnOrUnsummon(500ms);
+        if (clicker->GetPower(POWER_ALTERNATE_POWER) == 3)
+            clicker->CastSpell(clicker, SPELL_WINGS_LAUNCH, true);
+    }
+};
+
+// The launch applies the real flight aura after 2.5 seconds.
 class spell_alysrazor_wings_of_flame : public AuraScript
 {
     void HandleApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
@@ -2323,10 +2349,8 @@ class spell_alysrazor_wings_of_flame : public AuraScript
 
     void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
-        // Drop the fly carrier and give Slow Fall so mid-air expiry at ring
-        // height isn't lethal
-        GetTarget()->RemoveAurasDueToSpell(SPELL_WINGS_FLY_CARRIER);
-        GetTarget()->CastSpell(GetTarget(), 130, true);
+        if (GetTarget()->IsAlive())
+            GetTarget()->CastSpell(GetTarget(), 130, true);
     }
 
     void Register() override
@@ -2341,12 +2365,30 @@ class spell_alysrazor_wings_of_flame : public AuraScript
 // at 25 stacks.
 class spell_alysrazor_blazing_power : public SpellScript
 {
+    npc_alysrazor_blazing_power* GetRing()
+    {
+        Creature* caster = GetCaster()->ToCreature();
+        return caster ? dynamic_cast<npc_alysrazor_blazing_power*>(caster->AI()) : nullptr;
+    }
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        if (auto* ring = GetRing())
+            targets.remove_if([ring](WorldObject* target)
+            {
+                Player* player = target->ToPlayer();
+                return !player || !player->HasAura(SPELL_WINGS_OF_FLAME) || ring->Recipients.count(player->GetGUID());
+            });
+    }
+
     void HandleBuff()
     {
         Unit* player = GetHitUnit();
         if (!player || !player->IsPlayer())
             return;
 
+        if (auto* ring = GetRing())
+            ring->Recipients.insert(player->GetGUID());
         if (Aura* wings = player->GetAura(SPELL_WINGS_OF_FLAME))
             wings->RefreshDuration();
 
@@ -2357,6 +2399,8 @@ class spell_alysrazor_blazing_power : public SpellScript
 
     void Register() override
     {
+        OnObjectAreaTargetSelect.Register(&spell_alysrazor_blazing_power::FilterTargets, EFFECT_0, TARGET_UNIT_SRC_AREA_ENTRY);
+        OnObjectAreaTargetSelect.Register(&spell_alysrazor_blazing_power::FilterTargets, EFFECT_1, TARGET_UNIT_SRC_AREA_ENTRY);
         AfterHit.Register(&spell_alysrazor_blazing_power::HandleBuff);
     }
 };
@@ -2518,7 +2562,8 @@ void AddSC_boss_alysrazor()
     RegisterFirelandsCreatureAI(npc_alysrazor_herald_of_the_burning_end);
     RegisterFirelandsCreatureAI(npc_alysrazor_meteor_caller);
     RegisterFirelandsCreatureAI(npc_alysrazor_molten_meteor);
-    RegisterSpellScript(spell_alysrazor_molten_feather_pickup);
+    RegisterFirelandsCreatureAI(npc_alysrazor_molten_feather);
+    RegisterSpellScript(spell_alysrazor_drop_feather);
     RegisterSpellScript(spell_alysrazor_wings_of_flame);
     RegisterSpellScript(spell_alysrazor_blazing_power);
     RegisterSpellScript(spell_alysrazor_barrel_roll);
