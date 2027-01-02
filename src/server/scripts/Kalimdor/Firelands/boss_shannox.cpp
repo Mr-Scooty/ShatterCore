@@ -1395,8 +1395,9 @@ class npc_crystal_prison : public CreatureScript
 
                 if (Creature* dog = prisoner->ToCreature())
                 {
-                    // An encased dog cannot be attacked and breaks free after 10 seconds
-                    dog->SetImmuneToPC(true);
+                    // Immunity must preserve threat even if the hound was
+                    // chasing a player when the prison caught it.
+                    dog->SetImmuneToPC(true, true);
                     _events.ScheduleEvent(EVENT_PRISON_AUTO_BREAK, PRISON_DOG_AUTO_BREAK);
                 }
                 else if (prisoner->HasAura(SPELL_FACE_RAGE_AURA))
