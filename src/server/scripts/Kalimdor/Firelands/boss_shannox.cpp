@@ -84,7 +84,7 @@ enum Spells
 };
 
 // Face Rage self-aura difficulty variants (100129 chain) - needed for manual removal
-uint32 const FaceRageSelfSpells[4] = { 100129, 101212, 101213, 101214 };
+uint32 const FaceRageSelfSpells[4] = { SPELL_FACE_RAGE_SELF, 101212, 101213, 101214 };
 // Wary difficulty variants (100167 chain) - trap scan must see all of them
 uint32 const WarySpells[4] = { 100167, 101215, 101216, 101217 };
 
@@ -110,6 +110,7 @@ enum Events
     // Rageface
     EVENT_CHANGE_TARGET,
     EVENT_FACE_RAGE,
+    EVENT_CHECK_FACE_RAGE,
 
     // Spear of Shannox
     EVENT_SPEAR_LAND,
@@ -502,19 +503,20 @@ class boss_shannox : public CreatureScript
                     if (Creature* dog = instance->GetCreature(data))
                         if (dog->IsAlive() && dog->IsAIEnabled() && !dog->AI()->GetData(DATA_HOUND_COLLAPSED))
                         {
-                            me->CastSpell(dog->GetPosition(), SPELL_THROW_IMMOLATION_TRAP, true);
-                            return;
+                            // This destination spell normally requires an enemy.
+                            if (me->CastSpell(dog, SPELL_THROW_IMMOLATION_TRAP, TRIGGERED_FULL_MASK | TRIGGERED_IGNORE_TARGET_CHECK) == SPELL_CAST_OK)
+                                return;
                         }
                 }
 
                 if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
-                    me->CastSpell(target->GetPosition(), SPELL_THROW_IMMOLATION_TRAP, true);
+                    me->CastSpell(target, SPELL_THROW_IMMOLATION_TRAP, true);
             }
 
             void DoThrowCrystalPrisonTrap()
             {
                 if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
-                    me->CastSpell(target->GetPosition(), SPELL_THROW_CRYSTAL_TRAP, true);
+                    me->CastSpell(target, SPELL_THROW_CRYSTAL_TRAP, true);
             }
         };
 
@@ -927,8 +929,20 @@ class npc_rageface : public CreatureScript
             void DamageTaken(Unit* attacker, uint32& damage) override
             {
                 // Face Rage breaks on a single hit above the threshold (30k/45k by raid size)
-                if (_faceRageActive && damage >= FaceRageBreakThreshold(me))
+                if (_faceRageActive && damage >= FaceRageBreakThreshold(me) && me->FindCurrentSpellBySpellId(SPELL_FACE_RAGE_AURA))
                     EndFaceRage(attacker);
+            }
+
+            void MovementInform(uint32 type, uint32 id) override
+            {
+                if (type != EFFECT_MOTION_TYPE || id != EVENT_JUMP || !_faceRageActive)
+                    return;
+
+                // Movement interrupts the channel. Wait for the leap to land.
+                // Effect 2 of the victim spell applies the crit aura to Rageface.
+                Unit* target = ObjectAccessor::GetUnit(*me, _faceRageTargetGUID);
+                if (!target || !target->IsAlive() || me->CastSpell(target, SPELL_FACE_RAGE_AURA, true) != SPELL_CAST_OK)
+                    EndFaceRage(nullptr);
             }
 
             void DoAction(int32 action) override
@@ -979,6 +993,12 @@ class npc_rageface : public CreatureScript
                             if (!_faceRageActive)
                                 StartFaceRage();
                             _events.ScheduleEvent(EVENT_FACE_RAGE, FACE_RAGE_TIMER);
+                            break;
+                        case EVENT_CHECK_FACE_RAGE:
+                            // A failed leap or an immune target must not leave Rageface passive.
+                            if (Unit* target = ObjectAccessor::GetUnit(*me, _faceRageTargetGUID);
+                                !target || !target->HasAura(SPELL_FACE_RAGE_AURA, me->GetGUID()))
+                                EndFaceRage(nullptr);
                             break;
                         default:
                             break;
@@ -1069,9 +1089,10 @@ class npc_rageface : public CreatureScript
                 if (me->GetMap()->IsHeroic())
                     me->RemoveAurasDueToSpell(SPELL_FEEDING_FRENZY);
 
-                me->CastSpell(target, SPELL_FACE_RAGE, false);           // leap + knockdown
-                me->CastSpell(target, SPELL_FACE_RAGE_AURA, true);       // stun + ramping maul
-                DoCastSelf(SPELL_FACE_RAGE_SELF, true);                  // all attacks against Rageface crit
+                if (me->CastSpell(target, SPELL_FACE_RAGE, false) != SPELL_CAST_OK)
+                    EndFaceRage(nullptr);
+                else
+                    _events.ScheduleEvent(EVENT_CHECK_FACE_RAGE, 2000);
             }
 
             void EndFaceRage(Unit* breaker)
@@ -1080,6 +1101,7 @@ class npc_rageface : public CreatureScript
                     return;
                 _faceRageActive = false;
 
+                _events.CancelEvent(EVENT_CHECK_FACE_RAGE);
                 if (Unit* victim = ObjectAccessor::GetUnit(*me, _faceRageTargetGUID))
                     victim->RemoveAurasDueToSpell(SPELL_FACE_RAGE_AURA);
                 _faceRageTargetGUID.Clear();
@@ -1179,7 +1201,9 @@ class npc_spear_of_shannox : public CreatureScript
                 // the hit is attributed and scaled correctly)
                 if (Creature* shannox = ObjectAccessor::GetCreature(*me, _shannoxGUID))
                 {
-                    shannox->CastSpell(me->GetPosition(), SPELL_HURL_SPEAR, true);
+                    // The spell derives its destination from the explicit unit.
+                    // Passing coordinates alone makes it hit the current tank.
+                    shannox->CastSpell(me, SPELL_HURL_SPEAR, true);
                     SpawnEruptionCascade(shannox, me->GetPosition());
                 }
 
@@ -1459,7 +1483,7 @@ class spell_shannox_face_rage : public AuraScript
     {
         // Each tick hits harder than the last (8k -> 16k -> 24k ...)
         int32 base = GetSpellInfo()->Effects[EFFECT_1].CalcValue();
-        const_cast<AuraEffect*>(aurEff)->SetAmount(aurEff->GetAmount() + base);
+        const_cast<AuraEffect*>(aurEff)->SetAmount(int32(aurEff->GetTickNumber()) * base);
     }
 
     void OnRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
